@@ -1959,6 +1959,63 @@ Primary and scoped reports record each evaluated rule in
 An ID in that array can still appear in `selectedTests` through another
 helper, fixture, lifecycle dependency, or runtime fallback.
 
+#### Sharing reviewed groups and fixture state
+
+Version 3 mappings can use the existing `fixtures` dictionary to share lists
+between rules. An `excludingGroups` entry must expand to exact method IDs.
+An `observerGroups` entry inside `sharedState` may also expand to suite IDs.
+For a fixture with persistent state, name the state written by the helper and
+declare the methods whose setup isolates them from that write.
+
+```json
+{
+  "version": 3,
+  "features": [],
+  "fixtures": {
+    "calendar": ["UI/Calendar/testDay()", "UI/Calendar/testWeek()"],
+    "receiptReaders": ["UI/Notes", "UI/Calendar/testWeek()"],
+    "noReceipts": ["UI/Calendar/testDay()"],
+    "freshReceipts": ["UI/Calendar/testWeek()"]
+  },
+  "fixtureStates": {
+    "noteReceipts": {
+      "readerGroups": ["receiptReaders"],
+      "neverReadsGroups": ["noReceipts"],
+      "resetBeforeReadGroups": ["freshReceipts"],
+      "resetSources": {"UI/CalendarSetup.swift": "0f33c3cf38f48de474fbcfb2c7a431a81511be44"},
+      "rationale": "Day never opens notes. Week clears the receipt store before launching the app and reading notes."
+    }
+  },
+  "helperOwnershipRules": [{
+    "target": "UI",
+    "source": "UI/Notes.swift",
+    "declaration": "Notes.seedReceipts",
+    "callers": ["UI/Notes"],
+    "writesFixtureState": ["noteReceipts"],
+    "excludingGroups": ["calendar"],
+    "rationale": "These calendar cases have independently reviewed receipt setup."
+  }]
+}
+```
+
+A method must be explicitly listed for exclusion and have a reviewed
+`neverReadsGroups` or `resetBeforeReadGroups` entry for **every** state the
+helper writes. Reset groups contain exact reader methods whose setup resets
+the state before any observation, including across app relaunches. Pin the
+reviewed setup and reset implementation files in `resetSources` using their
+Git blob IDs (`git rev-parse HEAD:UI/CalendarSetup.swift`). Changing a pinned
+file anywhere in the comparison restores coverage for reset-dependent methods.
+Unknown
+readers and methods with unknown reset behavior keep their fallback. Direct
+callers and unconditional `sharedState` observers remain protected. The selector
+compares expanded declarations across Git revisions and checks exact exclusions
+against the compiled head inventory. The consumer supplies the fixture lifecycle
+evidence in the rationale. A fixture name or launch argument alone establishes
+no isolation.
+
+Use [mapping review](Documentation/MappingMaintenance.md#reviewing-head-only-rules-and-execution-tiers)
+to inspect group membership and compare final execution lists.
+
 ### Independent selection scopes for execution tiers
 
 Head-only selection accepts `--selection-scopes /absolute/path/scopes.json`:

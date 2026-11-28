@@ -1,0 +1,105 @@
+// SPDX-FileCopyrightText: 2026 Zachary Gorak
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+import Foundation
+
+/// Execution tiers are supplied by the consumer after it applies its own policy.
+public struct MappingRunComparison: Codable, Sendable {
+    public struct Delta: Codable, Sendable {
+        public var beforeCount: Int
+        public var afterCount: Int
+        public var added: [String]
+        public var removed: [String]
+
+        init(_ before: Set<String>, _ after: Set<String>) {
+            beforeCount = before.count
+            afterCount = after.count
+            added = after.subtracting(before).sorted()
+            removed = before.subtracting(after).sorted()
+        }
+    }
+
+    public struct Selection: Codable, Sendable {
+        public var delta: Delta
+        /// Includes independent positive paths and fallback reasons for proposed exclusions still selected.
+        public var retainedCandidates: [String: [TestExplanation]]
+
+        init(before: ImpactReport, after: ImpactReport, candidates: Set<String>) {
+            let selected = Set(after.selectedTests)
+            delta = Delta(Set(before.selectedTests), selected)
+            let retained = candidates.intersection(selected)
+            let reasons = Dictionary(grouping: after.explanations.filter { retained.contains($0.test) }, by: \.test)
+            retainedCandidates = Dictionary(uniqueKeysWithValues: retained.map { ($0, reasons[$0] ?? []) })
+        }
+    }
+
+    public var primary: Selection
+    public var scopes: [String: Selection]
+    public var executionTiers: [String: Delta]?
+    public var finalExecution: Delta?
+    public var retainedByExecutionTiers: [String: [String]]?
+
+    init(before: ImpactReport, after: ImpactReport, candidates: Set<String>,
+         tiersBefore: [String: [String]]?, tiersAfter: [String: [String]]?, inventory: Set<String>) throws {
+        primary = Selection(before: before, after: after, candidates: candidates)
+        scopes = [:]
+        for (old, new) in zip(before.selectionScopes ?? [], after.selectionScopes ?? []) {
+            scopes[new.scope.name] = Selection(before: old.report, after: new.report, candidates: candidates)
+        }
+        guard let tiersBefore, let tiersAfter else {
+            guard tiersBefore == nil && tiersAfter == nil else { throw ImpactError("Supply both execution tier lists") }
+            return
+        }
+        func verify(_ tiers: [String: [String]]) throws {
+            for (name, tests) in tiers {
+                guard !name.isEmpty, Set(tests).isSubset(of: inventory) else {
+                    throw ImpactError("Execution tier contains an empty name or an unknown test: " + name)
+                }
+            }
+        }
+        try verify(tiersBefore)
+        try verify(tiersAfter)
+        var tiers: [String: Delta] = [:]
+        for name in Set(tiersBefore.keys).union(tiersAfter.keys) {
+            tiers[name] = Delta(Set(tiersBefore[name] ?? []), Set(tiersAfter[name] ?? []))
+        }
+        executionTiers = tiers
+        finalExecution = Delta(Set(tiersBefore.values.joined()), Set(tiersAfter.values.joined()))
+        var retained: [String: [String]] = [:]
+        for name in tiersAfter.keys.sorted() {
+            for test in candidates.intersection(tiersAfter[name] ?? []) { retained[test, default: []].append(name) }
+        }
+        retainedByExecutionTiers = retained
+    }
+}
+
+extension MappingMaintenance {
+    /// Replay the captured and proposed policies against the same Git changes and head build.
+    public static func reviewHeadOnly(graph: XcodeTestGraph, proposed: UIFeatureMappings, repository: URL, base: String,
+                                      scopes: SelectionScopes? = nil, tiersBefore: [String: [String]]? = nil,
+                                      tiersAfter: [String: [String]]? = nil) throws -> Self {
+        guard let artifact = graph.buildArtifact, let kind = artifact.context["container"].flatMap(XcodeConfiguration.Container.init),
+              let path = artifact.context["path"], let scheme = artifact.context["scheme"],
+              let destination = artifact.context["destination"], let mappings = artifact.context["mappings"] else {
+            throw ImpactError("Head-only mapping review requires a captured Xcode build context")
+        }
+        let root = try GitChanges.repositoryRoot(at: repository)
+        _ = try UIFeatureMappings.fileURL(path: path, root: root)
+        _ = try UIFeatureMappings.fileURL(path: mappings, root: root)
+        func optional(_ key: String) -> String? { artifact.context[key].flatMap { $0.isEmpty ? nil : $0 } }
+        var config = XcodeConfiguration(container: kind, path: root.appendingPathComponent(path), scheme: scheme,
+                                        destination: destination, configuration: optional("configuration"), testPlan: optional("testPlan"))
+        config.mappingsPath = mappings
+        let analysis = XcodeAnalysis(options: config)
+        try proposed.validate()
+        var result = review(current: graph, proposed: proposed)
+        let before = try analysis.replayHeadOnly(base: base, head: artifact.revision, headGraph: graph, selectionScopes: scopes)
+        let after = try analysis.replayHeadOnly(base: base, head: artifact.revision, headGraph: graph,
+                                                selectionScopes: scopes, reviewPolicy: proposed)
+        result.preview = Preview(before: before, after: after)
+        let candidates = try Set((proposed.helperOwnershipRules ?? []).flatMap { try proposed.expanded($0).rule.excluding })
+        result.runComparison = try .init(before: before, after: after, candidates: candidates, tiersBefore: tiersBefore,
+                                         tiersAfter: tiersAfter, inventory: Set(graph.tests))
+        result.previewLimitation = "Head-only replay overlays the proposed policy at both revisions for review. Execution tier counts use the consumer-supplied lists when present."
+        return result
+    }
+}

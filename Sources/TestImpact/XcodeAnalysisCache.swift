@@ -226,7 +226,7 @@ final class XcodeGraphCache {
 
     func load(_ identity: [String: String], onMiss: (String) -> Void = { _ in }) throws -> XcodeTestGraph? {
         try load(identity, as: XcodeTestGraph.self, onMiss: onMiss) { graph in
-            guard graph.schemaVersion == 4, graph.analysisKind == "xcode-sil-and-ui-mappings", graph.dependencies != nil,
+            guard (4...5).contains(graph.schemaVersion), graph.hasSupportedMappingSchema, graph.analysisKind == "xcode-sil-and-ui-mappings", graph.dependencies != nil,
                   !graph.tests.isEmpty, graph.buildArtifact == nil else { throw ImpactError("unsupported or incomplete graph") }
         }
     }

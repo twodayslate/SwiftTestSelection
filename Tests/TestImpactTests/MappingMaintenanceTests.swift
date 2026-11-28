@@ -111,3 +111,39 @@ private func maintenanceGraph(value: Int = 1) -> XcodeTestGraph {
         }
     }
 }
+
+@Test func mappingReviewDistinguishesLocalScopeAndExecutionTierRemovals() throws {
+    let graph = maintenanceGraph()
+    let tests = graph.tests.sorted(), retained = tests[0], removed = tests[1], moved = tests[2]
+    var before = ImpactReport(baseRevision: "base", totalTests: 3, selectedTests: tests, explanations: [],
+        fullRunReasons: [], changedFiles: [], unreferencedChanges: [], limitations: [])
+    var after = before
+    after.selectedTests = [retained, moved]
+    after.explanations = [.init(test: retained, reason: "Independent checkout fixture", revision: "head", path: [], kind: "explicitMapping")]
+    let scope = SelectionScope(name: "regression", paths: [])
+    before.selectionScopes = [.init(scope: scope, report: before)]
+    var scoped = after
+    scoped.selectedTests = [moved]
+    scoped.explanations = []
+    after.selectionScopes = [.init(scope: scope, report: scoped)]
+    let comparison = try MappingRunComparison(before: before, after: after, candidates: Set(tests),
+        tiersBefore: ["base": [retained, moved], "regression": [moved, removed]],
+        tiersAfter: ["base": [retained], "regression": [moved]], inventory: Set(tests))
+    #expect(comparison.primary.delta.removed == [removed])
+    #expect(comparison.primary.retainedCandidates[retained]?.first?.kind == "explicitMapping")
+    #expect(comparison.scopes["regression"]?.delta.removed == [retained, removed])
+    #expect(comparison.executionTiers?["base"]?.removed == [moved])
+    #expect(comparison.finalExecution?.beforeCount == 3)
+    #expect(comparison.finalExecution?.removed == [removed])
+    #expect(comparison.retainedByExecutionTiers?[moved] == ["regression"])
+    #expect(throws: ImpactError.self) {
+        try MappingRunComparison(before: before, after: after, candidates: [], tiersBefore: [:],
+                                 tiersAfter: ["base": ["stale"]], inventory: Set(tests))
+    }
+    var proposed = try #require(graph.mappings)
+    proposed.fixtures?["checkout"] = [retained]
+    let changed = MappingMaintenance.review(current: graph, proposed: proposed)
+    #expect(changed.groupChanges?["checkout"]?.selectors.removed == ["UI/Checkout"])
+    #expect(changed.groupChanges?["checkout"]?.selectors.added == [retained])
+    #expect(changed.groupChanges?["checkout"]?.methods.removed.isEmpty == true)
+}

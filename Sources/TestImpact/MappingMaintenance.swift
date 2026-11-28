@@ -35,7 +35,28 @@ public struct MappingMaintenance: Codable, Sendable {
         public var addedSuites: [String]
         public var removedSuites: [String]
         public var newFallbacks: [String]
+
+        init(before: ImpactReport, after: ImpactReport) {
+            let old = Set(before.selectedTests), new = Set(after.selectedTests)
+            func suites(_ tests: Set<String>) -> Set<String> { Set(tests.map { $0.split(separator: "/").prefix(2).joined(separator: "/") }) }
+            func fallbacks(_ report: ImpactReport) -> Set<String> {
+                Set(report.diagnostics.map { $0.code + ": " + $0.message }).union(report.fullRunReasons)
+            }
+            self.before = before
+            self.after = after
+            addedTests = new.subtracting(old).sorted()
+            removedTests = old.subtracting(new).sorted()
+            addedSuites = suites(new).subtracting(suites(old)).sorted()
+            removedSuites = suites(old).subtracting(suites(new)).sorted()
+            newFallbacks = fallbacks(after).subtracting(fallbacks(before)).sorted()
+        }
     }
+    public var runComparison: MappingRunComparison?
+    public struct GroupChange: Codable, Sendable {
+        public var selectors: MappingRunComparison.Delta
+        public var methods: MappingRunComparison.Delta
+    }
+    public var groupChanges: [String: GroupChange]?
     public var current: Audit
     public var proposed: Audit?
     public var preview: Preview?
@@ -56,6 +77,20 @@ public struct MappingMaintenance: Codable, Sendable {
         if let mappings = combined.mappings {
             do {
                 try mappings.validate()
+                let inventory = Set(snapshot.tests)
+                for (name, definition) in mappings.fixtureStates ?? [:] {
+                    do { try mappings.expanded(definition).validateInventory(inventory) }
+                    catch { errors.append(name + ": " + String(describing: error)) }
+                }
+                for original in mappings.helperOwnershipRules ?? [] {
+                    let rule = try mappings.expanded(original).rule
+                    do {
+                        _ = try HelperOwnershipRule.matching(Set(rule.selectors), in: inventory)
+                        for test in rule.excluding where !inventory.contains(test) || graph.tests[test]?.isEmpty != false {
+                            errors.append(rule.declaration + ": missing compiled exclusion " + test)
+                        }
+                    } catch { errors.append(rule.declaration + ": " + String(describing: error)) }
+                }
                 let index = MappingIndex(mappings, snapshot: combined, graph: graph, index: DependencyIndex(graph))
                 for feature in mappings.features.sorted(by: { $0.name < $1.name }) {
                     let tests = index.tests[feature.name] ?? []
@@ -95,6 +130,17 @@ public struct MappingMaintenance: Codable, Sendable {
                           previewLimitation: "No representative comparison supplied. Audit results are not a behavioral completeness proof.")
         var candidate = current
         if let proposed {
+            var changes: [String: GroupChange] = [:]
+            let existing = current.mappings?.fixtures ?? [:], updated = proposed.fixtures ?? [:]
+            for name in Set(existing.keys).union(updated.keys) {
+                let old = Set(existing[name] ?? []), new = Set(updated[name] ?? [])
+                guard old != new else { continue }
+                func members(_ selectors: Set<String>) -> Set<String> {
+                    Set(current.tests.filter { test in selectors.contains { UIFeatureMappings.selects(test, selector: $0) } })
+                }
+                changes[name] = GroupChange(selectors: .init(old, new), methods: .init(members(old), members(new)))
+            }
+            result.groupChanges = changes
             candidate.mappings = proposed
             candidate.mappingLoadError = nil
             candidate.diagnostics.removeAll { $0.hasPrefix("Invalid UI mappings: ") }
@@ -116,14 +162,7 @@ public struct MappingMaintenance: Codable, Sendable {
             }
             let before = XcodeFineSelector.select(current: current, previous: oldBase, changes: changes, baseRevision: "preview-base")
             let after = XcodeFineSelector.select(current: candidate, previous: newBase, changes: changes, baseRevision: "preview-base")
-            let old = Set(before.selectedTests), new = Set(after.selectedTests)
-            func suites(_ tests: Set<String>) -> Set<String> { Set(tests.map { $0.split(separator: "/").prefix(2).joined(separator: "/") }) }
-            func fallbacks(_ report: ImpactReport) -> Set<String> {
-                Set(report.diagnostics.map { $0.code + ": " + $0.message }).union(report.fullRunReasons)
-            }
-            result.preview = .init(before: before, after: after, addedTests: new.subtracting(old).sorted(), removedTests: old.subtracting(new).sorted(),
-                addedSuites: suites(new).subtracting(suites(old)).sorted(), removedSuites: suites(old).subtracting(suites(new)).sorted(),
-                newFallbacks: fallbacks(after).subtracting(fallbacks(before)).sorted())
+            result.preview = Preview(before: before, after: after)
             result.previewLimitation = "Evaluated only the supplied comparison using the same compiled graphs. Selection paths, condition decisions, and fallbacks are included; this is not proof of test behavior or mapping completeness."
         }
         return result

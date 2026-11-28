@@ -19,6 +19,28 @@ Each comparison used one fresh head build, consumed ten build-time SIL modules, 
 
 [Download the #380 comparison](Issue101Ownership/380.json.gz) and [the #383 comparison](Issue101Ownership/383.json.gz).
 
+### Replaying the grouped policies
+
+The version 3 overlays for [#380](Issue101Ownership/380-grouped.json) and
+[#383](Issue101Ownership/383-grouped.json) each list the eight calendar methods
+and 74 possible observer suites once. Each rule names the fixture state its
+declaration writes. To prepare a complete proposed policy for a retained
+comparison, merge the matching overlay into the consumer's captured mapping.
+
+```sh
+jq -s '.[0] * .[1]' consumer-mapping.json 383-grouped.json > proposed.json
+swift-test-impact mapping-review --graph retained/head-graph.json \
+  --repository "$consumer" --base "$comparison_base" --mappings proposed.json \
+  --selection-scopes selection-scopes.json --output review.json
+```
+
+Applying the consumer's `regression_policy.apply_policy` to both preview reports
+reproduced the exact Base, Regression and non-UI IDs in the table above. In a
+separate #380 control, removing `testDenseActivityTimeline()` from the methods
+declared independent of note state restored that method to the Regression tier.
+The resulting UI list contained 353 methods. The scoped report retained the
+method, and the final execution diff identified the same single addition.
+
 ## Original consumer policies
 
 Fresh single-head builds at `2175b2a` and independent saved-graph replays produced the following complete policies. Each build consumed all ten captured SIL modules and verified the retained products. Every final test ID matched the earlier original comparison.

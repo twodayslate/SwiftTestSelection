@@ -36,9 +36,10 @@ import Testing
             .text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     try write(before)
+    try Data("func resetReceiptStore() {}\n".utf8).write(to: root.appendingPathComponent("Reset.swift"))
     try JSONEncoder().encode(current.mappings).write(to: root.appendingPathComponent(".swift-test-selection.json"))
     _ = try git(["init", "-q"])
-    _ = try git(["add", "UI.swift", ".swift-test-selection.json"])
+    _ = try git(["add", "UI.swift", "Reset.swift", ".swift-test-selection.json"])
     _ = try git(["commit", "-qm", "base"])
     let base = try git(["rev-parse", "HEAD"])
     try write(after)
@@ -70,6 +71,9 @@ import Testing
     #expect(independent.selectedTests.contains(calendar))
     #expect(independent.diagnostics.contains { $0.code == "head_only_build_input" && $0.tests.contains(calendar) })
 
+    try verifyFixtureStateReview(current: current, evidence: evidence, root: root, base: base, rule: rule,
+                                 observer: observer, calendar: calendar, future: future, expected: report.selectedTests)
+
     for scenario in ["missing policy", "stale head", "unbound exclusion", "shared observer", "historical caller", "no audit", "added to UI", "mismatched added blob"] {
         var graph = current, inputs = evidence, policy = rule
         switch scenario {
@@ -90,6 +94,95 @@ import Testing
         #expect(denied.helperOwnershipDecisions?.first?.status == "unproven", "\(scenario)")
         #expect(denied.selectedTests == tests.sorted(), "\(scenario)")
     }
+}
+
+private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHeadOnlySources,
+                                      root: URL, base: String, rule: HelperOwnershipRule,
+                                      observer: String, calendar: String, future: String, expected: [String]) throws {
+    let tests = current.tests
+    var grouped = try #require(current.mappings)
+    grouped.version = 3
+    grouped.fixtures = ["calendar": [calendar, future], "readers": [observer], "isolated": [calendar]]
+    grouped.fixtureStates = ["note": .init(readerGroups: ["readers"], neverReadsGroups: ["isolated"],
+                                           resetBeforeReadGroups: [], rationale: "The calendar fixture never opens notes.")]
+    var groupedRule = rule
+    groupedRule.excluding = []
+    groupedRule.excludingGroups = ["calendar"]
+    groupedRule.sharedState = [.init(name: "note state", observers: [], observerGroups: ["readers"])]
+    groupedRule.writesFixtureState = ["note"]
+    grouped.helperOwnershipRules = [groupedRule]
+    func groupedReport(base basePolicy: UIFeatureMappings, head: UIFeatureMappings) -> ImpactReport {
+        var graph = current, inputs = evidence
+        graph.mappings = head
+        inputs.mappings = basePolicy
+        return XcodeHeadOnlySelector.select(current: graph, source: inputs, changes: [.init(path: "UI.swift")], baseRevision: base)
+    }
+    let groupedReportResult = groupedReport(base: grouped, head: grouped)
+    #expect(groupedReportResult.selectedTests == expected)
+    #expect(groupedReportResult.helperOwnershipDecisions?.first?.retainedByFixtureState == [future: ["note"]])
+    var reset = grouped
+    reset.fixtures?["readers"] = [observer, calendar]
+    reset.fixtureStates?["note"]?.neverReadsGroups = []
+    reset.fixtureStates?["note"]?.resetBeforeReadGroups = ["isolated"]
+    reset.fixtureStates?["note"]?.resetSources = ["Reset.swift": try #require(evidence.runtimeBoundaryEvidence?.sourceBlobIDs["Reset.swift"])]
+    // An independently declared observer remains protected even if state is reset.
+    #expect(groupedReport(base: reset, head: reset).selectedTests == tests.sorted())
+    reset.helperOwnershipRules?[0].sharedState = []
+    #expect(groupedReport(base: reset, head: reset).selectedTests == expected)
+    var staleReset = reset
+    staleReset.fixtureStates?["note"]?.resetSources = ["Reset.swift": String(repeating: "a", count: 40)]
+    #expect(groupedReport(base: staleReset, head: staleReset).selectedTests == tests.sorted())
+    reset.fixtureStates?["other"] = .init(readerGroups: ["calendar"], neverReadsGroups: [], resetBeforeReadGroups: [],
+                                          rationale: "Both calendar cases can observe a second persistent store.")
+    reset.helperOwnershipRules?[0].writesFixtureState = ["note", "other"]
+    #expect(groupedReport(base: reset, head: reset).selectedTests == tests.sorted())
+
+    for change in ["changed members", "observer expansion", "state drift", "missing group", "suite exclusion", "wildcard",
+                   "obsolete test", "contradictory reader", "missing state", "old version"] {
+        var head = grouped
+        switch change {
+        case "changed members": head.fixtures?["calendar"] = [calendar]
+        case "observer expansion": head.fixtures?["readers"] = [observer, future]
+        case "state drift": head.fixtureStates?["note"]?.neverReadsGroups = []
+        case "missing group": head.fixtures?["isolated"] = nil
+        case "suite exclusion": head.fixtures?["calendar"] = ["UI/Calendar"]
+        case "wildcard": head.fixtures?["calendar"] = ["UI/Calendar/test*"]
+        case "obsolete test": head.fixtures?["isolated"] = ["UI/Calendar/testRemoved()"]
+        case "contradictory reader": head.fixtures?["readers"] = [calendar]
+        case "missing state": head.fixtureStates = [:]
+        default: head.version = 2
+        }
+        let base = ["changed members", "observer expansion", "state drift"].contains(change) ? grouped : head
+        #expect(groupedReport(base: base, head: head).selectedTests == tests.sorted(), "\(change)")
+    }
+    var reordered = grouped
+    reordered.fixtures?["calendar"] = [future, calendar]
+    #expect(groupedReport(base: grouped, head: reordered).selectedTests == expected)
+    var archived = current
+    archived.mappings = grouped
+    #expect(try GraphArchive.decode(GraphArchive.encode(archived)).schemaVersion == 5)
+    archived.schemaVersion = 4
+    #expect(throws: ImpactError.self) { try GraphArchive.decode(GraphArchive.encode(archived)) }
+
+    // Replay both primary and scoped queries through the read-only review entry point.
+    var capture = current
+    capture.mappings?.helperOwnershipRules = nil
+    capture.buildArtifact?.context = ["container": "project", "path": "Fixture.xcodeproj", "scheme": "Fixture",
+        "destination": "fixture", "configuration": "", "testPlan": "", "mappings": ".swift-test-selection.json",
+        "sdkAndArchitecture": "fixture"]
+    capture.buildArtifact?.xctestrun = "Fixture.xctestrun"
+    capture.buildArtifact?.products = ["Fixture.xctestrun": "fixture"]
+    let scopes = SelectionScopes(scopes: [.init(name: "ui", paths: ["UI.swift"])])
+    let review = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root,
+                                                      base: base, scopes: scopes)
+    let preview = try #require(review.preview)
+    let scoped = try #require(preview.after.selectionScopes?.first?.report)
+    #expect(scoped.selectedTests == expected)
+    #expect(scoped.helperOwnershipDecisions?.first?.status == "applied")
+    #expect(review.runComparison?.scopes["ui"]?.delta.removed == [calendar])
+    #expect(review.runComparison?.finalExecution == nil)
+    #expect(review.runComparison?.scopes["ui"]?.retainedCandidates[future]?.isEmpty == false)
+    #expect(capture.mappings?.helperOwnershipRules == nil)
 }
 
 @Test func helperOwnershipRejectsEscapesDynamicDispatchAndLifecycle() throws {

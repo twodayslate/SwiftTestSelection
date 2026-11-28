@@ -10,9 +10,19 @@ public struct HelperOwnershipRule: Codable, Equatable, Sendable {
         public var name: String
         public var observers: [String]
 
-        public init(name: String, observers: [String]) {
+        public var observerGroups: [String]?
+
+        public init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            name = try fields.decode(String.self, forKey: .name)
+            observerGroups = fields.contains(.observerGroups) ? try fields.decode([String].self, forKey: .observerGroups) : nil
+            observers = observerGroups != nil && !fields.contains(.observers) ? [] : try fields.decode([String].self, forKey: .observers)
+        }
+
+        public init(name: String, observers: [String], observerGroups: [String]? = nil) {
             self.name = name
             self.observers = observers
+            self.observerGroups = observerGroups
         }
     }
 
@@ -22,17 +32,35 @@ public struct HelperOwnershipRule: Codable, Equatable, Sendable {
     public var callers: [String]
     public var sharedState: [SharedState]
     public var excluding: [String]
+    public var excludingGroups: [String]?
+    public var writesFixtureState: [String]?
     public var rationale: String
 
     public init(target: String, source: String, declaration: String, callers: [String],
-                sharedState: [SharedState], excluding: [String], rationale: String) {
+                sharedState: [SharedState], excluding: [String], rationale: String,
+                excludingGroups: [String]? = nil, writesFixtureState: [String]? = nil) {
         self.target = target
         self.source = source
         self.declaration = declaration
         self.callers = callers
         self.sharedState = sharedState
         self.excluding = excluding
+        self.excludingGroups = excludingGroups
+        self.writesFixtureState = writesFixtureState
         self.rationale = rationale
+    }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        target = try fields.decode(String.self, forKey: .target)
+        source = try fields.decode(String.self, forKey: .source)
+        declaration = try fields.decode(String.self, forKey: .declaration)
+        callers = try fields.decode([String].self, forKey: .callers)
+        excludingGroups = fields.contains(.excludingGroups) ? try fields.decode([String].self, forKey: .excludingGroups) : nil
+        writesFixtureState = fields.contains(.writesFixtureState) ? try fields.decode([String].self, forKey: .writesFixtureState) : nil
+        excluding = excludingGroups != nil && !fields.contains(.excluding) ? [] : try fields.decode([String].self, forKey: .excluding)
+        sharedState = writesFixtureState != nil && !fields.contains(.sharedState) ? [] : try fields.decode([SharedState].self, forKey: .sharedState)
+        rationale = try fields.decode(String.self, forKey: .rationale)
     }
 
     var selectors: [String] { callers + sharedState.flatMap(\.observers) }
@@ -58,6 +86,8 @@ public struct HelperOwnershipDecision: Codable, Sendable {
     public var fallbackCode: String
     public var status: String
     public var reason: String
+    public var reviewedExclusions: [String]? = nil
+    public var retainedByFixtureState: [String: [String]]? = nil
     public var excludedFromFallback: [String]
 }
 
@@ -100,7 +130,10 @@ extension HelperOwnershipRule {
         }
         guard let baseMapping = sourceEvidence.mappings, let headMapping = current.mappings,
               (try? baseMapping.validate()) != nil, (try? headMapping.validate()) != nil,
-              baseMapping.helperOwnershipRules?.contains(self) == true, headMapping.helperOwnershipRules?.contains(self) == true
+              let base = baseMapping.helperOwnershipRules?.first(where: sameDeclaration),
+              let head = headMapping.helperOwnershipRules?.first(where: sameDeclaration),
+              let policy = try? headMapping.expanded(head), let historical = try? baseMapping.expanded(base),
+              policy == historical
         else { return reject("Both revisions must declare the same reviewed callers and shared-state observers.") }
         guard sourceEvidence.hasAuditedCallerInputs, sourceEvidence.diagnostics.isEmpty, buildFailure == nil,
               let artifact = current.buildArtifact, artifact.headOnlyBuildEvidence?.matches(artifact) == true,
@@ -153,15 +186,13 @@ extension HelperOwnershipRule {
               })
         else { return reject("Both revisions must establish the owning XCTestCase hierarchy.") }
         let inventory = Set(current.tests)
-        var consumers = Set<String>(), direct = Set<String>()
-        for selector in selectors {
-            let matched = inventory.filter { $0 == selector || $0.hasPrefix(selector + "/") }
-            guard !matched.isEmpty else { return reject("No enumerated test matches " + selector) }
-            consumers.formUnion(matched)
-            if callers.contains(selector) { direct.formUnion(matched) }
-        }
+        let direct: Set<String>, consumers: Set<String>
+        do {
+            direct = try Self.matching(Set(policy.rule.callers), in: inventory)
+            consumers = try direct.union(Self.matching(Set(policy.rule.sharedState.flatMap(\.observers)), in: inventory))
+        } catch { return reject(String(describing: error)) }
         var excluded = Set<String>()
-        for selector in excluding {
+        for selector in policy.rule.excluding {
             // Only exact entries may be excluded. New methods remain covered
             // until the consumer reviews them explicitly.
             guard selector.hasPrefix(target + "/"), inventory.contains(selector),
@@ -184,7 +215,7 @@ extension HelperOwnershipRule {
             }
         }
         if let unit = before.first, unit.helperCallableName?.hasPrefix("test") == true,
-           !callers.contains(target + "/" + unit.scope) {
+           !policy.rule.callers.contains(target + "/" + unit.scope) {
             return reject("Historical test entry requires coverage of its surviving suite: " + unit.scope)
         }
         // Audit both sets of lexical references, including calls the optimizer
@@ -210,12 +241,26 @@ extension HelperOwnershipRule {
                         guard reference.sourceKey == sourceKey,
                               let caller = revisionSources.base[sourceKey]?.units.first(where: { $0.key == owner.declaration && $0.region == owner.baseRegion }),
                               caller.reviewedOwnershipMember == true, caller.conditionalBranch == nil, caller.independentAddedTestEntry != nil,
-                              callers.contains(target + "/" + caller.scope)
+                              policy.rule.callers.contains(target + "/" + caller.scope)
                         else { return reject("Historical caller has no covered head entry: " + owner.declaration) }
                     }
                 }
             }
         }
-        return .init(rule: self, fallbackCode: code, status: "applied", reason: rationale, excludedFromFallback: excluded.sorted())
+        var retained: [String: [String]] = [:]
+        for (name, state) in policy.states.sorted(by: { $0.key < $1.key }) {
+            do { try state.validateInventory(inventory) }
+            catch { return reject(name + ": " + String(describing: error)) }
+            let verifiedReset = state.resetSources.allSatisfy { path, expected in
+                evidence.regularSourcePaths.contains(path) && !evidence.changedPaths.contains(path) &&
+                    evidence.sourceBlobIDs[path] == expected
+            }
+            for test in excluded where !state.neverReads.contains(test) && !(verifiedReset && state.resetBeforeRead.contains(test)) {
+                retained[test, default: []].append(name)
+            }
+        }
+        return .init(rule: self, fallbackCode: code, status: "applied", reason: rationale,
+                     reviewedExclusions: policy.rule.excluding, retainedByFixtureState: retained.isEmpty ? nil : retained,
+                     excludedFromFallback: excluded.subtracting(retained.keys).sorted())
     }
 }

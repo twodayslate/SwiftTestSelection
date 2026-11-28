@@ -45,9 +45,11 @@ public struct XcodeTestGraph: Codable, Sendable {
     public var modules: [String: String] = [:]
     public var mappings: UIFeatureMappings? {
         didSet {
-            // Older saved-graph clients do not validate mapping versions before
-            // selecting. Make them reject archives containing conditions too.
-            if mappings?.version == 2 || mappings?.features.contains(where: { $0.when != nil }) == true {
+            // Older clients must reject policies whose conditions or ownership
+            // constraints they cannot interpret when replaying saved graphs.
+            if mappings?.version == 3 {
+                schemaVersion = max(schemaVersion, 5)
+            } else if mappings?.version == 2 || mappings?.features.contains(where: { $0.when != nil }) == true {
                 schemaVersion = max(schemaVersion, 3)
             }
         }
@@ -223,7 +225,12 @@ public struct XcodeTestGraph: Codable, Sendable {
         mappingLoadError = try values.decodeIfPresent(String.self, forKey: .mappingLoadError)
         runtimeInventory = try values.decodeIfPresent(XcodeRuntimeInventory.self, forKey: .runtimeInventory)
         buildArtifact = try values.decodeIfPresent(XcodeBuildArtifact.self, forKey: .buildArtifact)
-        guard [2, 3, 4].contains(schemaVersion) else { throw ImpactError("Unsupported Xcode graph schema: \(schemaVersion)") }
+        guard hasSupportedMappingSchema else { throw ImpactError("Unsupported Xcode graph schema: \(schemaVersion)") }
+    }
+
+    var hasSupportedMappingSchema: Bool {
+        (2...5).contains(schemaVersion) && (mappings?.version != 3 || schemaVersion >= 5) &&
+            (mappings?.version != 2 || schemaVersion >= 3)
     }
 
     public func dot() -> String {

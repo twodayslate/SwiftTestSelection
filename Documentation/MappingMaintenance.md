@@ -62,3 +62,43 @@ Examples to exercise: repair a renamed symbol without changing a sibling rule;
 map a newly discovered suite; inspect a rule covering most of the inventory;
 retain an intentional authentication/checkout overlap; optionally review a
 [coverage proposal](UICoverageMappings.md) and its original provenance.
+
+## Reviewing head-only rules and execution tiers
+
+Use a retained head graph and the consumer Git checkout to review a proposed
+policy against a real change. Supply the resolved comparison base (use the
+merge base for a PR) and the same selection scopes as the consumer.
+
+```sh
+swift-test-impact mapping-review --graph retained/head-graph.json \
+  --repository /path/to/consumer --base "$comparison_base" \
+  --mappings proposed.json --selection-scopes scopes.json --output review.json
+```
+
+The head revision and Xcode configuration come from the capture. The baseline
+replays its captured head policy and Git base policy. The proposal replays the
+same changes with the proposed central policy at both revisions. The preview
+reads the original Git sources and uses the captured compiler and build evidence.
+Normal selection still requires policy agreement across the actual revisions.
+
+* `groupChanges` shows added and removed selectors and their expanded method
+  changes against the captured inventory.
+* `runComparison.primary` and `runComparison.scopes` report added and removed
+  methods. For each proposed exclusion still selected, `retainedCandidates`
+  lists the independent selection reasons and dependency paths.
+* `preview.before` and `preview.after` are complete selection reports. Pass
+  each through the consumer's usual execution policy to obtain its exact
+  per-tier method lists.
+
+To compare those execution lists, repeat the command with
+`--before-tiers before.json --after-tiers after.json`. Each file maps a tier
+name to the complete list of enumerated method IDs scheduled in that tier,
+for example `{"Base":["UI/Calendar/testDay()"],"Regression":[]}`. Supply all
+execution tiers from the corresponding preview. The tool checks identifiers
+against the head inventory. The consumer owns the choice of tiers and IDs.
+
+`runComparison.executionTiers` shows moves into and out of each tier.
+`finalExecution` compares their unions, so moving a test between tiers counts
+once in both runs. `retainedByExecutionTiers` identifies tiers that still run a
+proposed exclusion. Without tier inputs, review reports primary and scoped
+selection only. All results are read-only.

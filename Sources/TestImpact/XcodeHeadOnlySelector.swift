@@ -58,13 +58,16 @@ struct XcodeHeadOnlySources {
     var runtimeBoundaryEvidence: HeadOnlyRuntimeSourceEvidence? = nil
 
     static func read(current: XcodeTestGraph, changes: [FileChange], base: String, root: URL, mappingPath: String, cache: XcodeBaseSourceCache? = nil,
-                     allowHistoricalCallerProofs: Bool = true) throws -> Self {
+                     allowHistoricalCallerProofs: Bool = true, reviewPolicy: UIFeatureMappings? = nil) throws -> Self {
         let cache = try cache ?? XcodeBaseSourceCache(root: root, base: base)
         try cache.validate(root: root, base: base)
         var result = Self(base: current.sources)
         result.mappingPath = mappingPath
         var mappingDiagnostics: [String] = []
-        if let mapping = try cache.content(path: mappingPath) {
+        if let reviewPolicy {
+            try reviewPolicy.validate()
+            result.mappings = reviewPolicy
+        } else if let mapping = try cache.content(path: mappingPath) {
             do {
                 result.mappings = try JSONDecoder().decode(UIFeatureMappings.self, from: mapping)
                 try result.mappings?.validate()

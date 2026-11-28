@@ -26,6 +26,9 @@ USAGE
   its tests, and retains unresolved predictions. --run executes the combined result.
   swift-test-impact mapping-review --graph FILE [--mappings PROPOSED.json]
                            [--base-graph FILE --changes FILE.json] [--output FILE]
+  swift-test-impact mapping-review --graph HEAD.json --mappings PROPOSED.json
+                           --repository DIR --base REV [--selection-scopes FILE]
+                           [--before-tiers FILE --after-tiers FILE] [--output FILE]
   swift-test-impact inline-audit --graph FILE [--output FILE]
   swift-test-impact inline-proposal --source FILE --module MODULE --suite CLASS
                            [--method 'testName()'] --payload FILE.json [--output FILE]
@@ -460,7 +463,7 @@ if arguments.isEmpty || arguments.contains("--help") || arguments.contains("-h")
             var cursor = 1
             while cursor < arguments.count {
                 let key = arguments[cursor]
-                guard ["--graph", "--mappings", "--base-graph", "--changes", "--output"].contains(key),
+                guard ["--graph", "--mappings", "--base-graph", "--changes", "--repository", "--base", "--selection-scopes", "--before-tiers", "--after-tiers", "--output"].contains(key),
                       values[key] == nil, cursor + 1 < arguments.count else { throw ImpactError("Invalid mapping-review option: " + key) }
                 values[key] = arguments[cursor + 1]; cursor += 2
             }
@@ -478,7 +481,24 @@ if arguments.isEmpty || arguments.contains("--help") || arguments.contains("-h")
             let proposed = try values["--mappings"].map { try JSONDecoder().decode(UIFeatureMappings.self, from: data($0)) }
             let base = try values["--base-graph"].map { try GraphArchive.decode(data($0)) }
             let changes = try values["--changes"].map { try JSONDecoder().decode([FileChange].self, from: data($0)) }
-            let review = MappingMaintenance.review(current: graph, proposed: proposed, previous: base, changes: changes)
+            let review: MappingMaintenance
+            if let repository = values["--repository"] {
+                guard let revision = values["--base"], let proposed, base == nil,
+                      (values["--before-tiers"] == nil) == (values["--after-tiers"] == nil) else {
+                    throw ImpactError("Head-only mapping review requires --base and --mappings. Supply execution tiers in pairs and omit --base-graph/--changes.")
+                }
+                let scopes = try values["--selection-scopes"].map { try JSONDecoder().decode(SelectionScopes.self, from: data($0)) }
+                func tiers(_ flag: String) throws -> [String: [String]]? {
+                    try values[flag].map { try JSONDecoder().decode([String: [String]].self, from: data($0)) }
+                }
+                review = try MappingMaintenance.reviewHeadOnly(graph: graph, proposed: proposed, repository: URL(fileURLWithPath: repository),
+                    base: revision, scopes: scopes, tiersBefore: tiers("--before-tiers"), tiersAfter: tiers("--after-tiers"))
+            } else {
+                guard ["--base", "--selection-scopes", "--before-tiers", "--after-tiers"].allSatisfy({ values[$0] == nil }) else {
+                    throw ImpactError("Head-only mapping review options require --repository")
+                }
+                review = MappingMaintenance.review(current: graph, proposed: proposed, previous: base, changes: changes)
+            }
             let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
             try write(encoder.encode(review), to: values["--output"])
             exit(0)

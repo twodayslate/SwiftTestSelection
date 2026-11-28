@@ -55,6 +55,7 @@ public struct UIFeatureMappings: Codable, Sendable {
     /// Non-UI closed-module contracts, checked against compiler imports and hosts.
     public var helperBindingContracts: [HelperBindingContract]? = nil
     public var helperFormattingContracts: [HelperFormattingContract]? = nil
+    public var fixtureStates: [String: FixtureState]? = nil
     public var helperOwnershipRules: [HelperOwnershipRule]? = nil
     public var testRuntimeBoundaries: [TestRuntimeBoundary]? = nil
     public var fixtures: [String: [String]]?
@@ -68,17 +69,23 @@ public struct UIFeatureMappings: Codable, Sendable {
     }
 
     public func validate() throws {
-        guard version == 1 || version == 2 else { throw ImpactError("Unsupported UI mapping version: \(version)") }
+        guard (1...3).contains(version) else { throw ImpactError("Unsupported UI mapping version: \(version)") }
         for pattern in ignoredDocumentation ?? [] {
             guard !pattern.hasPrefix("/"), pattern.hasSuffix(".md"),
                   !pattern.split(separator: "/").contains("..") else {
                 throw ImpactError("Ignored documentation must be a repository-relative Markdown pattern: \(pattern)")
             }
         }
+        for (name, state) in (fixtureStates ?? [:]).sorted(by: { $0.key < $1.key }) {
+            guard version == 3, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw ImpactError("Named fixture state requires mapping version 3 and a nonempty name")
+            }
+            _ = try expanded(state)
+        }
         let ownership = helperOwnershipRules ?? []
         var declarations = Set<[String]>()
         for rule in ownership {
-            try rule.validate()
+            _ = try expanded(rule)
             guard declarations.insert([rule.target, rule.source, rule.declaration]).inserted else {
                 throw ImpactError("Duplicate helper ownership rule for " + rule.declaration)
             }
@@ -99,7 +106,7 @@ public struct UIFeatureMappings: Codable, Sendable {
         let conditionalNames = Set(features.filter { $0.when != nil }.map(\.name))
         for feature in features {
             if let condition = feature.when {
-                guard version == 2 else { throw ImpactError("UI conditions require mapping version 2") }
+                guard version >= 2 else { throw ImpactError("UI conditions require mapping version 2 or later") }
                 guard (feature.sources ?? []).isEmpty, (feature.symbols ?? []).isEmpty,
                       (feature.dependsOn ?? []).isEmpty else {
                     throw ImpactError("Conditional feature \(feature.name) cannot combine when with sources, symbols or dependsOn")

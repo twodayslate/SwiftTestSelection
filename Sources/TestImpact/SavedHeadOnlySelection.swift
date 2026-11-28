@@ -24,6 +24,15 @@ extension XcodeAnalysis {
     public func selectHeadOnly(base: String, head: String, mergeBase: Bool = false, fullSuite: Bool = false,
                               headGraph: XcodeTestGraph, bindingReviews: [HelperBindingContract]? = nil,
                               selectionScopes: SelectionScopes? = nil, retainedGraphPath: String? = nil) throws -> ImpactReport {
+        try replayHeadOnly(base: base, head: head, mergeBase: mergeBase, fullSuite: fullSuite, headGraph: headGraph,
+                           bindingReviews: bindingReviews, selectionScopes: selectionScopes, retainedGraphPath: retainedGraphPath)
+    }
+
+    /// Only the read-only mapping review overlays a proposed policy on both sides.
+    func replayHeadOnly(base: String, head: String, mergeBase: Bool = false, fullSuite: Bool = false,
+                        headGraph: XcodeTestGraph, bindingReviews: [HelperBindingContract]? = nil,
+                        selectionScopes: SelectionScopes? = nil, retainedGraphPath: String? = nil,
+                        reviewPolicy: UIFeatureMappings? = nil) throws -> ImpactReport {
         let root = try GitChanges.repositoryRoot(at: options.path.deletingLastPathComponent())
         let comparison = try RevisionComparison(base: base, head: head, mergeBase: mergeBase, root: root)
         let artifact = try validateArtifactGraph(headGraph, root: root)
@@ -32,6 +41,7 @@ extension XcodeAnalysis {
             throw ImpactError("Saved graph lacks matching head-only build evidence; capture again with --head-only and --retain-build")
         }
         var current = headGraph.comparisonGraph
+        if let reviewPolicy { current.mappings = reviewPolicy }
         if let bindingReviews {
             guard current.mappings != nil else { throw ImpactError("Binding reviews require the captured mapping policy") }
             current.mappings!.helperBindingContracts = bindingReviews
@@ -43,7 +53,7 @@ extension XcodeAnalysis {
         let sourceStart = AnalysisMeasurement()
         try current.refreshLegacyComparisonSyntax(paths: Set(changes.map(\.path)), revision: artifact.revision, root: root)
         let source = try XcodeHeadOnlySources.read(current: current, changes: changes, base: comparison.base,
-            root: root, mappingPath: options.mappingsPath, cache: cache)
+            root: root, mappingPath: options.mappingsPath, cache: cache, reviewPolicy: reviewPolicy)
         events.append(sourceStart.event("baseSourceSyntax", revision: comparison.base))
         let digestCache = HelperBindingDigestCache(current: current)
         let selectionStart = AnalysisMeasurement()
@@ -56,7 +66,7 @@ extension XcodeAnalysis {
             report.selectionScopes = try XcodeHeadOnlySelector.scopedReports(current: current, requests: selectionScopes,
                 changes: changes, baseRevision: comparison.base, headRevision: artifact.revision, root: root,
                 mappingPath: options.mappingsPath, documentation: Set(proof.documentation), buildEvidenceFailure: proof.uncertainty,
-                retainedGraphPath: retainedGraphPath, sourceCache: cache, digestCache: digestCache, measurement: { events.append($0) })
+                retainedGraphPath: retainedGraphPath, sourceCache: cache, digestCache: digestCache, reviewPolicy: reviewPolicy, measurement: { events.append($0) })
             events.append(scopesStart.event("selectionScopes", revision: artifact.revision))
         }
         events.append(.init(phase: "baseSourceCache", revision: comparison.base, seconds: 0, detail: cache.counts.detail))
