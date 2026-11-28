@@ -1,0 +1,200 @@
+// SPDX-FileCopyrightText: 2026 Zachary Gorak
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+
+import Foundation
+import SwiftSyntax
+
+/// The consumer attests that these callers and shared-state observers are exhaustive.
+public struct HelperOwnershipRule: Codable, Equatable, Sendable {
+    public struct SharedState: Codable, Equatable, Sendable {
+        public var name: String
+        public var observers: [String]
+
+        public init(name: String, observers: [String]) {
+            self.name = name
+            self.observers = observers
+        }
+    }
+
+    public var target: String
+    public var source: String
+    public var declaration: String
+    public var callers: [String]
+    public var sharedState: [SharedState]
+    public var excluding: [String]
+    public var rationale: String
+
+    public init(target: String, source: String, declaration: String, callers: [String],
+                sharedState: [SharedState], excluding: [String], rationale: String) {
+        self.target = target
+        self.source = source
+        self.declaration = declaration
+        self.callers = callers
+        self.sharedState = sharedState
+        self.excluding = excluding
+        self.rationale = rationale
+    }
+
+    var selectors: [String] { callers + sharedState.flatMap(\.observers) }
+
+    func validate() throws {
+        let parts = source.components(separatedBy: "/")
+        guard !target.isEmpty, !target.contains("/"), source.hasSuffix(".swift"),
+              parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
+              !declaration.isEmpty, !callers.isEmpty, !excluding.isEmpty,
+              !rationale.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              excluding.allSatisfy({ $0.hasPrefix(target + "/") && $0.components(separatedBy: "/").count == 3 }),
+              Set(sharedState.map(\.name)).count == sharedState.count,
+              sharedState.allSatisfy({ !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.observers.isEmpty }),
+              (selectors + excluding).allSatisfy({ selector in
+                  let fields = selector.components(separatedBy: "/")
+                  return (2...3).contains(fields.count) && fields.allSatisfy { !$0.isEmpty && !$0.contains("*") && !$0.contains("?") }
+              }) else { throw ImpactError("Invalid helper ownership rule for " + declaration) }
+    }
+}
+
+public struct HelperOwnershipDecision: Codable, Sendable {
+    public var rule: HelperOwnershipRule
+    public var fallbackCode: String
+    public var status: String
+    public var reason: String
+    public var excludedFromFallback: [String]
+}
+
+extension HelperOwnershipRule {
+    // Limit the historical projection to instance members of a final class.
+    // A direct call in a chained expression is still identifiable. A stored
+    // function, selector or call inside a deferred closure has no such owner.
+    static func supports(_ function: FunctionDeclSyntax, uses: [TokenSyntax]) -> Bool {
+        let name = function.name.identifier?.name ?? function.name.text
+        guard let type = function.parent?.parent?.parent?.parent?.as(ClassDeclSyntax.self),
+              type.modifiers.contains(where: { $0.name.text == "final" }),
+              type.attributes.allSatisfy({ $0.as(AttributeSyntax.self)?.attributeName.trimmedDescription == "MainActor" }),
+              function.attributes.allSatisfy({ $0.as(AttributeSyntax.self)?.attributeName.trimmedDescription == "MainActor" }),
+              function.modifiers.allSatisfy({ ["private", "fileprivate", "final"].contains($0.name.text) }),
+              !SDKTestHelperSyntax.lifecycle.contains(name), function.body != nil,
+              function.modifiers.contains(where: { $0.name.text == "private" || $0.name.text == "fileprivate" }) ||
+                (name.hasPrefix("test") && function.signature.parameterClause.parameters.isEmpty && function.signature.returnClause == nil)
+        else { return false }
+        return uses.allSatisfy { token in
+            if let declaration = token.parent?.as(FunctionDeclSyntax.self), declaration.name.id == token.id { return true }
+            guard SDKTestHelperSyntax.referenceKey(token) != nil else { return false }
+            var ancestor = token.parent
+            while let node = ancestor {
+                if node.is(FunctionDeclSyntax.self) { return true }
+                if node.is(ClosureExprSyntax.self) || node.is(AccessorDeclSyntax.self) || node.is(DeferStmtSyntax.self) { return false }
+                ancestor = node.parent
+            }
+            return false
+        }
+    }
+
+    func decision(code: String, current: XcodeTestGraph, sourceEvidence: XcodeHeadOnlySources,
+                  baseRevision: String, buildFailure: String?, index: DependencyIndex?,
+                  callerIndex: HeadOnlyDeclarationChange.CallerIndex) -> HelperOwnershipDecision {
+        func reject(_ reason: String) -> HelperOwnershipDecision {
+            .init(rule: self, fallbackCode: code, status: "unproven", reason: reason, excludedFromFallback: [])
+        }
+        guard let baseMapping = sourceEvidence.mappings, let headMapping = current.mappings,
+              (try? baseMapping.validate()) != nil, (try? headMapping.validate()) != nil,
+              baseMapping.helperOwnershipRules?.contains(self) == true, headMapping.helperOwnershipRules?.contains(self) == true
+        else { return reject("Both revisions must declare the same reviewed callers and shared-state observers.") }
+        guard sourceEvidence.hasAuditedCallerInputs, sourceEvidence.diagnostics.isEmpty, buildFailure == nil,
+              let artifact = current.buildArtifact, artifact.headOnlyBuildEvidence?.matches(artifact) == true,
+              artifact.headOnlyBuildEvidence?.uncertainty == nil, let evidence = sourceEvidence.runtimeBoundaryEvidence,
+              evidence.structuralFailure == nil, evidence.baseRevision == baseRevision, evidence.headRevision == artifact.revision,
+              evidence.regularSourcePaths.contains(source), let blob = evidence.sourceBlobIDs[source],
+              let module = current.modules[target], let index, let graph = current.dependencies
+        else { return reject("Incomplete Git, build or caller inventory.") }
+        let confirmed = current.manifestNamedImplementations(in: current.sources)
+            .intersection(current.manifestNamedImplementations(in: sourceEvidence.base))
+        let documentation = Set(artifact.headOnlyBuildEvidence?.documentation ?? []).filter { path in
+            path.hasSuffix(".md") && headMapping.ignoredDocumentation == baseMapping.ignoredDocumentation &&
+                headMapping.ignoredDocumentation?.contains { UIFeatureMappings.matches(path, pattern: $0) } == true &&
+                !current.targets.contains { $0.sourceFiles.contains(path) }
+        }
+        if let failure = evidence.validationFailure(ignoringDocumentation: documentation, confirmedSources: confirmed) { return reject(failure) }
+        let owners = current.targets.filter { $0.sourceFiles.contains(source) }
+        let sourceKey = module + ":" + source
+        guard owners.count == 1, owners[0].name == target, owners[0].isUITest, !owners[0].hasProductionRole,
+              let old = sourceEvidence.base[sourceKey], let new = current.sources[sourceKey],
+              old.receiverPhysicalLocations == true, old.diagnostics.isEmpty, new.diagnostics.isEmpty, old.sourceBlobIDs?.isEmpty == false,
+              new.sourceBlobIDs?.contains(blob) == true, callerIndex.physicalModules.contains(module)
+        else { return reject("The reviewed source lacks unique UI ownership or matching Git and compiler locations.") }
+        func matches(_ u: SourceUnit) -> Bool {
+            u.kind == "function" && u.helperCallableName.map { u.scope + "." + $0 == declaration } == true
+        }
+        for snapshots in [sourceEvidence.base, current.sources] {
+            if snapshots.contains(where: { key, file in
+                key != sourceKey && key.hasPrefix(module + ":") && file.units.contains(where: matches)
+            }) { return reject("The declaration also occurs in another file of the target.") }
+        }
+        let before = old.units.filter(matches), after = new.units.filter(matches)
+        guard before.count <= 1, after.count <= 1, !(before + after).isEmpty,
+              (before + after).allSatisfy({ $0.reviewedOwnershipMember == true && $0.conditionalBranch == nil })
+        else { return reject("A unique unconditional member of a final class with direct uses is required in each revision where it exists.") }
+        let inventory = Set(current.tests)
+        var consumers = Set<String>(), direct = Set<String>()
+        for selector in selectors {
+            let matched = inventory.filter { $0 == selector || $0.hasPrefix(selector + "/") }
+            guard !matched.isEmpty else { return reject("No enumerated test matches " + selector) }
+            consumers.formUnion(matched)
+            if callers.contains(selector) { direct.formUnion(matched) }
+        }
+        var excluded = Set<String>()
+        for selector in excluding {
+            // Only exact entries may be excluded. New methods remain covered
+            // until the consumer reviews them explicitly.
+            guard selector.hasPrefix(target + "/"), inventory.contains(selector),
+                  graph.tests[selector]?.isEmpty == false, graph.testDiagnostics[selector]?.isEmpty != false
+            else { return reject("Excluded test lacks an exact bound inventory entry: " + selector) }
+            excluded.insert(selector)
+        }
+        if let overlap = excluded.intersection(consumers).sorted().first { return reject("Declared consumer also appears in exclusions: " + overlap) }
+        if let unit = after.first {
+            let ids = Set((index.byFile[source] ?? []).filter { id in
+                guard let node = graph.functions[id], node.module == module else { return false }
+                return unit.containsCompilerLocation(of: node, physicalModules: callerIndex.physicalModules)
+            })
+            guard !ids.isEmpty else { return reject("No compiled head definition matches the reviewed declaration.") }
+            let paths = index.paths(to: ids)
+            if let other = inventory.sorted().first(where: { !direct.contains($0) && paths.path(from: graph.tests[$0] ?? []) != nil }) {
+                return reject("Compiled caller outside the declared callers: " + other)
+            }
+        }
+        if let unit = before.first, unit.helperCallableName?.hasPrefix("test") == true,
+           !callers.contains(target + "/" + unit.scope) {
+            return reject("Historical test entry requires coverage of its surviving suite: " + unit.scope)
+        }
+        // Audit both sets of lexical references, including calls the optimizer
+        // did not retain as edges. Never infer the owner of a base-only helper
+        // call from the absence of a surviving compiler edge.
+        let headSources = XcodeHeadOnlySources(base: current.sources)
+        for (units, revisionSources) in [(before, sourceEvidence), (after, headSources)] {
+            guard let unit = units.first else { continue }
+            let audit = HeadOnlyDeclarationChange.describe(key: unit.key, before: units, after: after,
+                source: revisionSources, current: current, index: callerIndex)
+            for reference in audit.historicalReferences {
+                guard reference.sourceKey == sourceKey else { return reject("Unverified reference outside the reviewed file: " + reference.sourceKey) }
+                let owners = reference.possibleCallers ?? []
+                let lines = reference.callerLines + reference.unsupportedLines
+                guard !lines.isEmpty, lines.allSatisfy({ line in owners.filter { $0.baseRegion.startLine <= line && line <= $0.baseRegion.endLine }.count == 1 })
+                else { return reject("Historical reference lacks an identifiable caller in " + reference.sourceKey) }
+                for owner in owners {
+                    if !owner.survivingTestEntries.isEmpty {
+                        if !Set(owner.survivingTestEntries).isSubset(of: direct) { return reject("Historical caller outside the declared callers: " + owner.declaration) }
+                    } else {
+                        // A renamed entry has no surviving method ID. Its entire
+                        // suite must be covered to account for the historical name.
+                        guard reference.sourceKey == sourceKey,
+                              let caller = revisionSources.base[sourceKey]?.units.first(where: { $0.key == owner.declaration && $0.region == owner.baseRegion }),
+                              caller.reviewedOwnershipMember == true, caller.conditionalBranch == nil, caller.helperCallableName?.hasPrefix("test") == true,
+                              callers.contains(target + "/" + caller.scope)
+                        else { return reject("Historical caller has no covered head entry: " + owner.declaration) }
+                    }
+                }
+            }
+        }
+        return .init(rule: self, fallbackCode: code, status: "applied", reason: rationale, excludedFromFallback: excluded.sorted())
+    }
+}

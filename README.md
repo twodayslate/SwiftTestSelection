@@ -1913,6 +1913,52 @@ ownership and diagnostic ordering. Extra staging I/O is the tradeoff; start with
 
 See [release measurements and validation](Documentation/Benchmarks/FastSelection.md).
 
+### Excluding specific tests from a UI helper fallback
+
+A consumer can add `helperOwnershipRules` to its mapping file when it has
+reviewed a helper's callers and the tests that can observe its side effects.
+Use the same rule in the base and head revisions. For example, the following
+rule describes an editor helper and one calendar test with an independent fixture.
+
+```json
+{
+  "version": 1,
+  "features": [],
+  "helperOwnershipRules": [{
+    "target": "AppUITests",
+    "source": "AppUITests/EditorTests.swift",
+    "declaration": "EditorTests.checkSelection",
+    "callers": ["AppUITests/EditorTests"],
+    "sharedState": [{
+      "name": "saved selection",
+      "observers": ["AppUITests/EditorRelaunchTests"]
+    }],
+    "excluding": ["AppUITests/CalendarTests/testToday()"],
+    "rationale": "The calendar fixture starts with its own data and never reads the editor selection."
+  }]
+}
+```
+
+`callers` and `observers` accept exact suites or method IDs. Each exclusion must
+be an exact, compiler-bound method in the named UI target. Unlisted and newly
+discovered tests retain their fallback coverage. The consumer is responsible
+for identifying runtime state shared across tests and for reviewing this
+assertion when its fixtures or dependencies change.
+
+Use `select --head-only --retain-build` to capture the head, or `--head-graph`
+to query that capture. The rule applies to `head_only_helper_callee_effects`
+and `head_only_declaration_change` for the named member. The selector checks
+the Git comparison, build evidence, declaration, base and head references, and
+compiled callers. Supported members are private instance helpers or test
+methods in final classes. Ambiguity, escaping helper references, stale rules,
+and conflicting callers retain the fallback. A removed XCTest entry requires
+coverage of its whole surviving suite.
+
+Primary and scoped reports record each evaluated rule in
+`helperOwnershipDecisions`, including the reason and `excludedFromFallback`.
+An ID in that array can still appear in `selectedTests` through another
+helper, fixture, lifecycle dependency, or runtime fallback.
+
 ### Independent selection scopes for execution tiers
 
 Head-only selection accepts `--selection-scopes /absolute/path/scopes.json`:

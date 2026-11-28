@@ -55,6 +55,7 @@ public struct UIFeatureMappings: Codable, Sendable {
     /// Non-UI closed-module contracts, checked against compiler imports and hosts.
     public var helperBindingContracts: [HelperBindingContract]? = nil
     public var helperFormattingContracts: [HelperFormattingContract]? = nil
+    public var helperOwnershipRules: [HelperOwnershipRule]? = nil
     public var testRuntimeBoundaries: [TestRuntimeBoundary]? = nil
     public var fixtures: [String: [String]]?
     public var features: [Feature]
@@ -72,6 +73,14 @@ public struct UIFeatureMappings: Codable, Sendable {
             guard !pattern.hasPrefix("/"), pattern.hasSuffix(".md"),
                   !pattern.split(separator: "/").contains("..") else {
                 throw ImpactError("Ignored documentation must be a repository-relative Markdown pattern: \(pattern)")
+            }
+        }
+        let ownership = helperOwnershipRules ?? []
+        var declarations = Set<[String]>()
+        for rule in ownership {
+            try rule.validate()
+            guard declarations.insert([rule.target, rule.source, rule.declaration]).inserted else {
+                throw ImpactError("Duplicate helper ownership rule for " + rule.declaration)
             }
         }
         let names = Set(features.map(\.name))
