@@ -109,7 +109,7 @@ extension XcodeTestGraph {
                   let blobs = archived.sourceBlobIDs, !blobs.isEmpty,
                   let id = archived.sourceIdentity(storedAs: key) else { continue }
             let touched = paths.contains(id.path)
-            let refreshOwnership = version < 53 && reviewedFiles.contains(id.path)
+            let refreshOwnership = version < 54 && reviewedFiles.contains(id.path)
             let refreshSelectors = comparingSwift && !reviewedFiles.isEmpty && version < 53 &&
                 XCTestSelectorDispatch.needsSelectorLiterals(archived.identifierNames)
             // An unchanged declaration can supply a default to a changed builder
@@ -155,7 +155,7 @@ extension XcodeTestGraph {
                 let native = parsed.units[match]
                 unitMatches.insert(match)
                 if refreshOwnership {
-                    archived.units[index].reviewedImmediateOwnershipMember = native.reviewedImmediateOwnershipMember
+                    archived.units[index].immediateOwnershipUses = native.immediateOwnershipUses
                 }
                 if native.locationDefaultNames == unit.locationDefaultNames, native.locationDefaultKinds == unit.locationDefaultKinds {
                     archived.units[index].privateLocationDefaultScope = native.privateLocationDefaultScope

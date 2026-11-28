@@ -186,20 +186,30 @@ extension HelperOwnershipRule {
             guard SDKTestHelperSyntax.referenceKey(token) != nil else { return false }
             var ancestor = token.parent
             while let node = ancestor {
-                if let caller = node.as(FunctionDeclSyntax.self) {
-                    return caller.parent?.parent?.parent?.parent?.is(ClassDeclSyntax.self) == true
-                }
-                // An argument may be evaluated later by an escaping autoclosure.
-                // XCTest assertions evaluate their autoclosures during the call.
-                if node.is(LabeledExprSyntax.self) {
+                // Accept only evaluation contexts whose timing is known. A
+                // syntactically direct call may be a lazy initializer, getter,
+                // wrapped value, or argument that another test evaluates later.
+                switch node.kind {
+                case .functionDecl:
+                    return node.parent?.parent?.parent?.parent?.is(ClassDeclSyntax.self) == true
+                case .labeledExpr:
                     guard trustedImports, let wrapper = node.parent?.parent?.as(FunctionCallExprSyntax.self),
                           let name = wrapper.calledExpression.as(DeclReferenceExprSyntax.self)?.baseName.identifier?.name,
                           SDKTestHelperSyntax.assertions.contains(name) else { return false }
                     kind = .assertion
+                case .variableDecl:
+                    guard let binding = node.as(VariableDeclSyntax.self),
+                          binding.attributes.isEmpty, binding.modifiers.isEmpty else { return false }
+                case .declReferenceExpr, .memberAccessExpr, .functionCallExpr, .labeledExprList,
+                     .forceUnwrapExpr, .optionalChainingExpr, .tryExpr, .awaitExpr,
+                     .initializerClause, .patternBinding, .patternBindingList, .returnStmt,
+                     .conditionElement, .conditionElementList, .optionalBindingCondition,
+                     .ifExpr, .forStmt, .whileStmt, .repeatStmt, .guardStmt, .doStmt,
+                     .expressionStmt, .codeBlockItem, .codeBlockItemList, .codeBlock:
+                    break
+                default:
+                    return false
                 }
-                if node.is(FunctionParameterSyntax.self) || node.is(SequenceExprSyntax.self) ||
-                    node.is(InfixOperatorExprSyntax.self) || node.is(ExpressionSegmentSyntax.self) { return false }
-                if node.is(ClosureExprSyntax.self) || node.is(AccessorDeclSyntax.self) || node.is(DeferStmtSyntax.self) { return false }
                 ancestor = node.parent
             }
             return false
@@ -267,7 +277,7 @@ extension HelperOwnershipRule {
         }
         let before = old.units.filter(matches), after = new.units.filter(matches)
         func immediate(_ unit: SourceUnit) -> Bool {
-            switch unit.reviewedImmediateOwnershipMember {
+            switch unit.immediateOwnershipUses {
             case .direct: return true
             case .assertion:
                 guard graph.compilerImplicitImports?[module]?.isSubset(of: SDKTestHelperSyntax.trustedCallerModules) == true else { return false }

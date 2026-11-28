@@ -272,14 +272,14 @@ func removedHelperRetainsIndirectTestCallers(chain: String) throws {
     #expect(!covered.selectedTests.contains(other))
 }
 
-@Test(arguments: ["implicit", "selector", "base selector", "head selector", "autoclosure"])
+@Test(arguments: ["implicit", "selector", "base selector", "head selector", "autoclosure", "lazy local", "computed local"])
 func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let inner = "UI/Notes/testInner()", outer = "UI/Notes/testOuter()"
     let implicit = scenario == "implicit"
-    let deferred = scenario == "autoclosure"
+    let deferred = ["autoclosure", "lazy local", "computed local"].contains(scenario)
     let name = implicit ? "callAsFunction" : "effect"
     let member = "    private func " + name + "() { XCTFail() }"
     func source(base: Bool) -> String {
@@ -288,7 +288,13 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         if implicit { call = "self()" }
         else if deferred { call = "pending?()" }
         else { call = dynamic ? #"_ = perform(NSSelectorFromString("testInner"))"# : "" }
-        let innerCall = deferred ? "store(self.effect())" : (implicit ? "" : "effect()")
+        let innerCall: String
+        switch scenario {
+        case "autoclosure": innerCall = "store(self.effect())"
+        case "lazy local": innerCall = "lazy var value: Void = self.effect(); pending = { value }"
+        case "computed local": innerCall = "var value: Void { self.effect() }; pending = { value }"
+        default: innerCall = implicit ? "" : "effect()"
+        }
 
         return """
         import XCTest
@@ -389,7 +395,7 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         }
         """, path: "UI.swift", module: "UI")
         let helper = try #require(snapshot.units.first { ["helper", "setUp"].contains($0.helperCallableName) })
-        #expect(helper.reviewedImmediateOwnershipMember == nil)
+        #expect(helper.immediateOwnershipUses == nil)
     }
 }
 
