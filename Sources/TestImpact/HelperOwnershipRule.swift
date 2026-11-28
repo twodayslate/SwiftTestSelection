@@ -133,6 +133,12 @@ extension HelperOwnershipRule {
         guard before.count <= 1, after.count <= 1, !(before + after).isEmpty,
               (before + after).allSatisfy({ $0.reviewedOwnershipMember == true && $0.conditionalBranch == nil })
         else { return reject("A unique unconditional member of a final class with direct uses is required in each revision where it exists.") }
+        guard let member = (before + after).first,
+              [sourceEvidence.base, current.sources].allSatisfy({ snapshots in
+                  let files = snapshots.filter { $0.key.hasPrefix(module + ":") }.map(\.value)
+                  return PrivateTestHelperIsolation.safeHierarchy(member.scope, module: module, sources: files)
+              })
+        else { return reject("Both revisions must establish the owning XCTestCase hierarchy.") }
         let inventory = Set(current.tests)
         var consumers = Set<String>(), direct = Set<String>()
         for selector in selectors {
@@ -156,7 +162,9 @@ extension HelperOwnershipRule {
                 guard let node = graph.functions[id], node.module == module else { return false }
                 return unit.containsCompilerLocation(of: node, physicalModules: callerIndex.physicalModules)
             })
-            guard !ids.isEmpty else { return reject("No compiled head definition matches the reviewed declaration.") }
+            guard ids.contains(where: { graph.functions[$0]?.name.hasPrefix(declaration + "(") == true }) else {
+                return reject("No compiled head definition matches the reviewed declaration.")
+            }
             let paths = index.paths(to: ids)
             if let other = inventory.sorted().first(where: { !direct.contains($0) && paths.path(from: graph.tests[$0] ?? []) != nil }) {
                 return reject("Compiled caller outside the declared callers: " + other)

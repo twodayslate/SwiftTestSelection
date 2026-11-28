@@ -46,7 +46,8 @@ public struct HeadOnlyDeclarationChange: Codable, Sendable {
                 references.append(.init(sourceKey: sourceKey, signature: "<missing inventory>", callerLines: [], unsupportedLines: [], incomplete: true))
                 continue
             }
-            for (signature, uses) in inventory.sorted(by: { $0.key < $1.key }) where names.contains(String(signature.prefix { $0 != "(" })) {
+            let matches = inventory.filter { names.contains(String($0.key.prefix { $0 != "(" })) }
+            for (signature, uses) in matches.sorted(by: { $0.key < $1.key }) {
                 if !uses.callers.isEmpty || uses.unsupported || !uses.unsupportedLines.isEmpty {
                     let lines = uses.callers.union(uses.unsupportedLines)
                     let functions = snapshot.units.filter { $0.kind == "function" }
