@@ -164,7 +164,11 @@ extension HelperOwnershipRule {
     // Limit the historical projection to instance members of a final class.
     // A direct call in a chained expression is still identifiable. A stored
     // function, selector or call inside a deferred closure has no such owner.
-    static func supports(_ function: FunctionDeclSyntax, uses: [TokenSyntax]) -> Bool {
+    enum ImmediateUses: String, Codable, Sendable {
+        case direct, assertion
+    }
+
+    static func immediateUses(_ function: FunctionDeclSyntax, uses: [TokenSyntax], trustedImports: Bool) -> ImmediateUses? {
         let name = function.name.identifier?.name ?? function.name.text
         guard let type = function.parent?.parent?.parent?.parent?.as(ClassDeclSyntax.self),
               type.modifiers.contains(where: { $0.name.text == "final" }),
@@ -175,8 +179,9 @@ extension HelperOwnershipRule {
               function.genericParameterClause == nil, function.genericWhereClause == nil,
               function.modifiers.contains(where: { $0.name.text == "private" || $0.name.text == "fileprivate" }) ||
                 (name.hasPrefix("test") && function.signature.parameterClause.parameters.isEmpty && function.signature.returnClause == nil)
-        else { return false }
-        return uses.allSatisfy { token in
+        else { return nil }
+        var kind = ImmediateUses.direct
+        let immediate = uses.allSatisfy { token in
             if let declaration = token.parent?.as(FunctionDeclSyntax.self), declaration.name.id == token.id { return true }
             guard SDKTestHelperSyntax.referenceKey(token) != nil else { return false }
             var ancestor = token.parent
@@ -184,11 +189,22 @@ extension HelperOwnershipRule {
                 if let caller = node.as(FunctionDeclSyntax.self) {
                     return caller.parent?.parent?.parent?.parent?.is(ClassDeclSyntax.self) == true
                 }
+                // An argument may be evaluated later by an escaping autoclosure.
+                // XCTest assertions evaluate their autoclosures during the call.
+                if node.is(LabeledExprSyntax.self) {
+                    guard trustedImports, let wrapper = node.parent?.parent?.as(FunctionCallExprSyntax.self),
+                          let name = wrapper.calledExpression.as(DeclReferenceExprSyntax.self)?.baseName.identifier?.name,
+                          SDKTestHelperSyntax.assertions.contains(name) else { return false }
+                    kind = .assertion
+                }
+                if node.is(FunctionParameterSyntax.self) || node.is(SequenceExprSyntax.self) ||
+                    node.is(InfixOperatorExprSyntax.self) || node.is(ExpressionSegmentSyntax.self) { return false }
                 if node.is(ClosureExprSyntax.self) || node.is(AccessorDeclSyntax.self) || node.is(DeferStmtSyntax.self) { return false }
                 ancestor = node.parent
             }
             return false
         }
+        return immediate ? kind : nil
     }
 
     func decision(code: String, current: XcodeTestGraph, sourceEvidence: XcodeHeadOnlySources,
@@ -244,9 +260,25 @@ extension HelperOwnershipRule {
                 key != sourceKey && key.hasPrefix(module + ":") && file.units.contains(where: matches)
             }) { return reject("The declaration also occurs in another file of the target.") }
         }
+        // Swift can bind these calls without the member name occurring at the
+        // call site. A removed overload leaves no edge in the head compiler graph.
+        if let name = declaration.split(separator: ".").last, ["callAsFunction", "dynamicallyCall"].contains(String(name)) {
+            return reject("Implicit Swift invocation cannot establish historical callers: " + declaration)
+        }
         let before = old.units.filter(matches), after = new.units.filter(matches)
+        func immediate(_ unit: SourceUnit) -> Bool {
+            switch unit.reviewedImmediateOwnershipMember {
+            case .direct: return true
+            case .assertion:
+                guard graph.compilerImplicitImports?[module]?.isSubset(of: SDKTestHelperSyntax.trustedCallerModules) == true else { return false }
+                return [current.sources, sourceEvidence.base].allSatisfy { sources in
+                    sources.allSatisfy { key, file in !key.hasPrefix(module + ":") || file.sdkHelperNamesUnshadowed == true }
+                }
+            case nil: return false
+            }
+        }
         guard before.count <= 1, after.count <= 1, !(before + after).isEmpty,
-              (before + after).allSatisfy({ $0.reviewedOwnershipMember == true && $0.conditionalBranch == nil })
+              (before + after).allSatisfy({ immediate($0) && $0.conditionalBranch == nil })
         else { return reject("A unique unconditional member of a final class with direct uses is required in each revision where it exists.") }
         guard let member = (before + after).first,
               [sourceEvidence.base, current.sources].allSatisfy({ snapshots in
@@ -255,21 +287,15 @@ extension HelperOwnershipRule {
               })
         else { return reject("Both revisions must establish the owning XCTestCase hierarchy.") }
         let inventory = Set(current.tests)
-        let direct: Set<String>, consumers: Set<String>
-        do {
-            direct = try Self.matching(Set(policy.rule.callers), in: inventory)
-            consumers = try direct.union(Self.matching(Set(policy.rule.sharedState.flatMap(\.observers)), in: inventory))
-        } catch { return reject(String(describing: error)) }
-        var excluded = Set<String>()
-        for selector in policy.rule.excluding {
-            // Only exact entries may be excluded. New methods remain covered
-            // until the consumer reviews them explicitly.
-            guard selector.hasPrefix(target + "/"), inventory.contains(selector),
-                  graph.hasCompleteTestRoots(for: selector), graph.testDiagnostics[selector]?.isEmpty != false
-            else { return reject("Excluded test lacks an exact bound inventory entry: " + selector) }
-            excluded.insert(selector)
+        let direct: Set<String>
+        do { direct = try policy.rule.validatedCallers(in: inventory, graph: graph) }
+        catch { return reject(String(describing: error)) }
+        let excluded = Set(policy.rule.excluding)
+        if let reason = XCTestSelectorDispatch.blocker(module: module, current: current, base: sourceEvidence.base,
+                evidence: evidence, names: Set((before + after).compactMap(\.helperCallableName))) ??
+                XCTestSelectorDispatch.compilerBlocker(excluded: excluded, graph: graph) {
+            return reject(reason)
         }
-        if let overlap = excluded.intersection(consumers).sorted().first { return reject("Declared consumer also appears in exclusions: " + overlap) }
         func uncoveredCaller(of symbols: Set<String>) -> String? {
             guard !symbols.isEmpty else { return nil }
             let paths = index.paths(to: symbols)
@@ -311,7 +337,7 @@ extension HelperOwnershipRule {
                     else { return "Historical reference lacks an identifiable caller in " + sourceKey }
                     for owner in owners {
                         guard let caller = revision.base[sourceKey]?.units.first(where: { $0.key == owner.declaration && $0.region == owner.baseRegion }),
-                              caller.reviewedOwnershipMember == true, caller.conditionalBranch == nil, let name = caller.helperCallableName
+                              immediate(caller), caller.conditionalBranch == nil, let name = caller.helperCallableName
                         else { return "Unverified enclosing caller: " + owner.declaration }
                         if !visited.contains(name) { pending.insert(name) }
                         let entries = Set(owner.survivingTestEntries)
@@ -323,7 +349,7 @@ extension HelperOwnershipRule {
                         }
                         guard entries.isSubset(of: direct) else { return "Historical caller outside the declared callers: " + owner.declaration }
                         if historical {
-                            guard new.units.contains(where: { $0.key == caller.key && $0.conditionalBranch == nil && $0.reviewedOwnershipMember == true })
+                            guard new.units.contains(where: { $0.key == caller.key && $0.conditionalBranch == nil && immediate($0) })
                             else { return "Unverified surviving caller: " + owner.declaration }
                             headNames.insert(name)
                         }

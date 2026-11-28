@@ -149,7 +149,7 @@ public struct SourceUnit: Codable, Sendable {
     /// Empty, unconditional extension header with no attributes, modifiers or conformance.
     public var plainExtension: Bool? = nil
     public var helperCallableName: String? = nil
-    var reviewedOwnershipMember: Bool? = nil
+    var reviewedImmediateOwnershipMember: HelperOwnershipRule.ImmediateUses? = nil
     public var helperReferenceSignature: String? = nil
     public var helperCallerSupported: Bool? = nil
     /// Expression bindings for historical caller/lifecycle audits. Nil means
@@ -270,7 +270,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Bump when parsing or supplemental syntax evidence changes; nil archives
     /// must be reparsed from Git rather than substituted for historical syntax.
     var indexedActor: IndexedActorLocations?
-    static let currentParserVersion = 52
+    static let currentParserVersion = 53
     /// Older snapshots can recover this inventory from Git while retaining their original parser version.
     var macroInputVersion: Int? = nil
     /// Ordinary module imports can only look up publicly visible Swift macros.
@@ -397,6 +397,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Older snapshots fall back to the broader inheritance inventory.
     public var superclasses: [String: [String]]? = nil
     /// Optional proof inventory; older captures conservatively decline isolation.
+    var ownershipSelectorLiterals: Set<String>? = nil
     public var identifierNames: Set<String>? = nil
     public var helperSafeClasses: [String: String]? = nil
     public var helperNamesUnshadowed: Bool? = nil
@@ -488,6 +489,9 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
         result.superclasses = [:]
         let identifiers = Dictionary(grouping: tree.tokens(viewMode: .sourceAccurate).filter { $0.identifier != nil }, by: { $0.identifier!.name })
         result.identifierNames = Set(identifiers.keys)
+        if XCTestSelectorDispatch.needsSelectorLiterals(result.identifierNames) {
+            result.ownershipSelectorLiterals = XCTestSelectorDispatch.literalSelectors(identifiers)
+        }
         result.helperNamesUnshadowed = PrivateTestHelperSyntax.reservedNames.allSatisfy { name in
             !(identifiers[name] ?? []).contains(where: PrivateTestHelperSyntax.shadowsReservedName)
         } && SDKReceiverContracts.nestedBindingNames.allSatisfy { name in
@@ -980,8 +984,9 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
                 bodylessProtocolRequirement: PrivateTestHelperSyntax.bodylessProtocolRequirement(node),
                 plainExtension: plainExtension,
                 helperCallableName: node.as(FunctionDeclSyntax.self).map { $0.name.identifier?.name ?? $0.name.text },
-                reviewedOwnershipMember: node.as(FunctionDeclSyntax.self).flatMap { function in
-                    HelperOwnershipRule.supports(function, uses: identifiers[function.name.identifier?.name ?? function.name.text] ?? []) ? true : nil
+                reviewedImmediateOwnershipMember: node.as(FunctionDeclSyntax.self).flatMap { function in
+                    HelperOwnershipRule.immediateUses(function, uses: identifiers[function.name.identifier?.name ?? function.name.text] ?? [],
+                                                      trustedImports: callerImportsSupported)
                 },
                 helperReferenceSignature: node.as(FunctionDeclSyntax.self).flatMap { function in
                     function.signature.parameterClause.parameters.allSatisfy { $0.defaultValue == nil && $0.ellipsis == nil } ? SDKTestHelperSyntax.signature(function) : nil

@@ -119,9 +119,14 @@ public struct XcodeRuntimeInventory: Codable, Sendable {
 
     func requiredModules(for target: String) -> Set<String>? {
         guard diagnostics.isEmpty, unavailableTargets?[target] == nil, let roots = hosts[target], !roots.isEmpty else { return nil }
+        return importedModules(from: roots)
+    }
+
+    func importedModules(from roots: Set<String>) -> Set<String>? {
+        guard diagnostics.isEmpty else { return nil }
         var modules = roots, pending = Array(roots)
         while let module = pending.popLast() {
-            guard let dependencies = imports[module] else { return nil }
+            guard unavailableModules?[module] == nil, let dependencies = imports[module] else { return nil }
             for dependency in dependencies where modules.insert(dependency).inserted { pending.append(dependency) }
         }
         return modules

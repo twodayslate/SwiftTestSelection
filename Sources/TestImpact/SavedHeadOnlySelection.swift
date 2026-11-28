@@ -102,15 +102,19 @@ extension XcodeTestGraph {
     mutating func refreshLegacyComparisonSyntax(paths: Set<String>, revision: String, root: URL) throws {
         var cache: XcodeBaseSourceCache?
         let comparingSwift = paths.contains { $0.hasSuffix(".swift") }
+        let reviewedFiles = Set(mappings?.helperOwnershipRules?.map(\.source) ?? [])
         for (key, var archived) in sources {
             guard let version = archived.parserVersion, version <= SwiftSourceSnapshot.currentParserVersion,
                   version < SwiftSourceSnapshot.currentParserVersion || archived.macroInputVersion != AttachedMacroInputs.version || archived.attachedAttributeInputs == nil || archived.units.contains(where: { $0.builderLocations == nil }),
                   let blobs = archived.sourceBlobIDs, !blobs.isEmpty,
                   let id = archived.sourceIdentity(storedAs: key) else { continue }
             let touched = paths.contains(id.path)
+            let refreshOwnership = version < 53 && reviewedFiles.contains(id.path)
+            let refreshSelectors = comparingSwift && !reviewedFiles.isEmpty && version < 53 &&
+                XCTestSelectorDispatch.needsSelectorLiterals(archived.identifierNames)
             // An unchanged declaration can supply a default to a changed builder
             // body elsewhere. Authenticate the defining file before narrowing its scope.
-            if !touched {
+            if !touched && !refreshOwnership && !refreshSelectors {
                 guard comparingSwift, version < 38,
                       archived.units.contains(where: { unit in
                           !unit.scope.isEmpty && unit.locationDefaultNames?.isEmpty == false
@@ -119,6 +123,11 @@ extension XcodeTestGraph {
             if cache == nil { cache = try XcodeBaseSourceCache(root: root, base: revision) }
             guard let parsed = try cache?.snapshot(path: id.path, module: id.module),
                   parsed.diagnostics.isEmpty, let parsedBlobs = parsed.sourceBlobIDs, !blobs.isDisjoint(with: parsedBlobs) else { continue }
+            if refreshSelectors {
+                archived.ownershipSelectorLiterals = parsed.ownershipSelectorLiterals
+                sources[key] = archived
+                if !touched && !refreshOwnership && version >= 38 { continue }
+            }
             let regions = Dictionary(grouping: parsed.units.indices, by: { parsed.units[$0].region })
             if touched {
                 archived.ordinaryManifestNamedSource = parsed.ordinaryManifestNamedSource
@@ -145,6 +154,9 @@ extension XcodeTestGraph {
                 }
                 let native = parsed.units[match]
                 unitMatches.insert(match)
+                if refreshOwnership {
+                    archived.units[index].reviewedImmediateOwnershipMember = native.reviewedImmediateOwnershipMember
+                }
                 if native.locationDefaultNames == unit.locationDefaultNames, native.locationDefaultKinds == unit.locationDefaultKinds {
                     archived.units[index].privateLocationDefaultScope = native.privateLocationDefaultScope
                 }

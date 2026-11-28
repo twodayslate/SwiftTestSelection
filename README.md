@@ -1942,8 +1942,8 @@ rule describes an editor helper and one calendar test with an independent fixtur
 `callers` and `observers` accept exact suites or method IDs. Each exclusion must
 be an exact method in the named UI target, and every compiler root for that
 method must resolve. Unlisted and newly discovered tests retain their fallback
-coverage. The consumer is responsible
-for identifying runtime state shared across tests and for reviewing this
+coverage. The consumer is responsible for identifying runtime state shared
+across tests and for reviewing this
 assertion when its fixtures or dependencies change.
 
 Use `select --head-only --retain-build` to capture the head, or `--head-graph`
@@ -1952,8 +1952,10 @@ and `head_only_declaration_change` for the named member. The selector checks
 the Git comparison, build evidence, declaration, base and head references, and
 compiled callers. If one XCTest method calls another, `callers` must cover
 the entire chain, including calls present only in the base revision.
-Supported members are private instance helpers or test
-methods in final classes. Ambiguity, escaping helper references, stale rules,
+Implicit Swift calls such as `callAsFunction` and unresolved Objective-C
+selector dispatch in the UI runner retain fallback coverage. The audit checks
+both source revisions and the compiled paths from the proposed exclusions.
+Supported members are private instance helpers or test methods in final classes. Ambiguity, escaping helper references, stale rules,
 and conflicting callers retain the fallback. A removed XCTest entry requires
 coverage of its whole surviving suite.
 

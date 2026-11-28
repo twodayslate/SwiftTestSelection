@@ -85,10 +85,7 @@ public struct MappingMaintenance: Codable, Sendable {
                 for original in mappings.helperOwnershipRules ?? [] {
                     let rule = try mappings.expanded(original).rule
                     do {
-                        _ = try HelperOwnershipRule.matching(Set(rule.selectors), in: inventory)
-                        for test in rule.excluding where !inventory.contains(test) || !graph.hasCompleteTestRoots(for: test) {
-                            errors.append(rule.declaration + ": missing compiled exclusion " + test)
-                        }
+                        _ = try rule.validatedCallers(in: inventory, graph: graph)
                     } catch { errors.append(rule.declaration + ": " + String(describing: error)) }
                 }
                 let index = MappingIndex(mappings, snapshot: combined, graph: graph, index: DependencyIndex(graph))

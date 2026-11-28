@@ -49,6 +49,23 @@ extension HelperOwnershipRule {
         target == other.target && source == other.source && declaration == other.declaration
     }
 
+    /// Expand the same inventory constraints for selection and mapping review.
+    func validatedCallers(in inventory: Set<String>, graph: DependencyGraph) throws -> Set<String> {
+        let direct = try Self.matching(Set(callers), in: inventory)
+        let observers = try Self.matching(Set(sharedState.flatMap(\.observers)), in: inventory)
+        let excluded = Set(excluding)
+        if let overlap = excluded.intersection(direct.union(observers)).sorted().first {
+            throw ImpactError("Declared consumer also appears in exclusions: " + overlap)
+        }
+        for test in excluded.sorted() {
+            guard test.hasPrefix(target + "/"), inventory.contains(test), graph.hasCompleteTestRoots(for: test),
+                  graph.testDiagnostics[test]?.isEmpty != false else {
+                throw ImpactError("missing compiled exclusion " + test)
+            }
+        }
+        return direct
+    }
+
     static func matching(_ selectors: Set<String>, in inventory: Set<String>) throws -> Set<String> {
         var tests = Set<String>()
         for selector in selectors.sorted() {

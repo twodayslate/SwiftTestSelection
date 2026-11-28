@@ -125,6 +125,20 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
     let groupedReportResult = groupedReport(base: grouped, head: grouped)
     #expect(groupedReportResult.selectedTests == expected)
     #expect(groupedReportResult.helperOwnershipDecisions?.first?.retainedByFixtureState == [future: ["note"]])
+    for directOverlap in [true, false] {
+        var conflict = grouped
+        if directOverlap {
+            conflict.helperOwnershipRules?[0].callers = ["UI/Calendar"]
+        } else {
+            conflict.fixtures?["readers"] = ["UI/Calendar"]
+        }
+        var head = current
+        head.mappings = conflict
+        let audit = MappingMaintenance.inspect(head)
+        #expect(!audit.valid)
+        #expect(audit.errors.contains { $0.contains("Declared consumer also appears in exclusions: " + calendar) })
+        #expect(groupedReport(base: conflict, head: conflict).helperOwnershipDecisions?.first?.status == "unproven")
+    }
     var reset = grouped
     reset.fixtures?["readers"] = [observer, calendar]
     reset.fixtureStates?["note"]?.neverReadsGroups = []
@@ -258,8 +272,109 @@ func removedHelperRetainsIndirectTestCallers(chain: String) throws {
     #expect(!covered.selectedTests.contains(other))
 }
 
+@Test(arguments: ["implicit", "selector", "base selector", "head selector", "autoclosure"])
+func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let inner = "UI/Notes/testInner()", outer = "UI/Notes/testOuter()"
+    let implicit = scenario == "implicit"
+    let deferred = scenario == "autoclosure"
+    let name = implicit ? "callAsFunction" : "effect"
+    let member = "    private func " + name + "() { XCTFail() }"
+    func source(base: Bool) -> String {
+        let dynamic = base ? scenario != "head selector" : scenario != "base selector"
+        let call: String
+        if implicit { call = "self()" }
+        else if deferred { call = "pending?()" }
+        else { call = dynamic ? #"_ = perform(NSSelectorFromString("testInner"))"# : "" }
+        let innerCall = deferred ? "store(self.effect())" : (implicit ? "" : "effect()")
+
+        return """
+        import XCTest
+        private func effect() {}
+        \(deferred ? "private var pending: (() -> Void)?\nprivate func store(_ body: @autoclosure @escaping () -> Void) { pending = body }" : "")
+        \(deferred ? "extension XCTestCase { func effect(_ count: Int = 0) {} }" : "")
+        extension XCTestCase { func callAsFunction(_ count: Int = 0) {} }
+        final class Notes: XCTestCase {
+        \(base ? member : "")
+            func testInner() { \(innerCall) }
+            func testOuter() { \(call) }
+        }
+        """
+    }
+    let base = try boundaryGraph(["UI.swift": source(base: true)], tests: [inner, outer], root: root)
+    var head = try boundaryGraph(["UI.swift": source(base: false)], tests: [inner, outer], root: root)
+    if implicit {
+        let graph = try #require(base.dependencies)
+        let ids = Set(graph.functions.values.filter { $0.name == "Notes.callAsFunction()" }.map(\.id))
+        #expect(DependencyIndex(graph).paths(to: ids).path(from: graph.tests[outer] ?? []) != nil)
+    }
+    head.buildArtifact = .init(revision: "head", context: [:], toolchain: "fixture", buildLogDigest: "log",
+        buildSettingsDigest: "settings", productsDirectory: "", xctestrun: "", products: [:])
+    head.buildArtifact?.headOnlyBuildEvidence = .init(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [])
+    head.mappings?.helperOwnershipRules = [.init(target: "UI", source: "UI.swift", declaration: "Notes." + name,
+        callers: [inner], sharedState: [], excluding: [outer], rationale: "Separate fixtures.")]
+    var inputs = XcodeHeadOnlySources(base: base.sources, mappings: head.mappings)
+    let blob = try #require(head.sources["UI:UI.swift"]?.sourceBlobIDs?.first)
+    inputs.runtimeBoundaryEvidence = .init(baseRevision: "base", headRevision: "head", changedPaths: ["UI.swift"],
+        sourcePaths: ["UI.swift"], regularSourcePaths: ["UI.swift"], sourceBlobIDs: ["UI.swift": blob],
+        structuralFailure: nil, buildInputPaths: [])
+    let report = XcodeHeadOnlySelector.select(current: head, source: inputs, changes: [.init(path: "UI.swift")], baseRevision: "base")
+    let decision = try #require(report.helperOwnershipDecisions?.first)
+    #expect(decision.status == "unproven")
+    let expectedReason = implicit ? "Implicit Swift invocation" : (deferred ? "direct uses" : "selector")
+    #expect(decision.reason.contains(expectedReason), "\(decision.reason)")
+    #expect(decision.excludedFromFallback.isEmpty)
+    #expect(report.selectedTests.contains(outer))
+}
+
+@Test func helperOwnershipAuditsSelectorsInRunnerDependencies() {
+    func snapshot(_ text: String, module: String) -> SwiftSourceSnapshot {
+        SwiftSourceSnapshot.parse(text, path: module + ".swift", module: module)
+    }
+    let runner = snapshot("import Support", module: "UI")
+    let lookup = snapshot(#"let selectors: [(Int, [Selector])] = [(0, [NSSelectorFromString("layout:")])]"#, module: "Support")
+    #expect(lookup.ownershipSelectorLiterals == ["layout:"])
+    let computed = snapshot("let dispatch = NSSelectorFromString", module: "Support")
+    let target = XcodeTarget(name: "UI", productType: "com.apple.product-type.bundle.ui-testing", sourceFiles: ["UI.swift"])
+    var graph = XcodeTestGraph(targets: [target], tests: [])
+    graph.modules = ["UI": "UI"]
+    graph.runtimeInventory = .init(imports: ["UI": ["Support"], "Support": [], "App": []], hosts: [:])
+    graph.sources = ["UI:UI.swift": runner, "Support:Support.swift": lookup, "App:App.swift": computed]
+    let blobs = Dictionary(uniqueKeysWithValues: graph.sources.map { key, file in
+        (String(key.split(separator: ":")[1]), file.sourceBlobIDs!.first!)
+    })
+    let evidence = HeadOnlyRuntimeSourceEvidence(baseRevision: "base", headRevision: "head", changedPaths: [],
+        sourcePaths: Set(blobs.keys), regularSourcePaths: Set(blobs.keys), sourceBlobIDs: blobs, structuralFailure: nil, buildInputPaths: [])
+    func blocker(_ old: [String: SwiftSourceSnapshot]) -> String? {
+        XCTestSelectorDispatch.blocker(module: "UI", current: graph, base: old, evidence: evidence, names: ["helper"])
+    }
+    #expect(blocker(graph.sources) == nil)
+    for expression in [#"let s: Selector = "testInner""#, "let s = NSSelectorFromString(name)",
+                       #"let s: Selector = "helper""#, "func relay(_ s: Selector) {}", "let send = service.perform"] {
+        var old = graph.sources
+        old["Support:Support.swift"] = snapshot(expression, module: "Support")
+        #expect(blocker(old) != nil, "\(expression)")
+    }
+    var old = graph.sources
+    old["UI:UI.swift"] = snapshot("import App", module: "UI")
+    #expect(blocker(old) != nil)
+
+    // Imported or generated adapters can carry selector signatures absent from
+    // the project source. Only excluded roots reaching the adapter are affected.
+    var dependencies = DependencyGraph()
+    var adapter = FunctionNode(id: "adapter", module: "Support", name: "adapter()")
+    adapter.dynamicCallSignatures = ["objc_method Runtime.send.foreign : (Runtime) -> (Selector) -> Void"]
+    dependencies.functions = ["adapter": adapter, "other": .init(id: "other", module: "UI", name: "Other.testDay()")]
+    dependencies.tests = ["UI/Notes/testOuter()": ["adapter"], "UI/Other/testDay()": ["other"]]
+    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Other/testDay()"], graph: dependencies) == nil)
+    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Notes/testOuter()"], graph: dependencies) != nil)
+}
+
 @Test func helperOwnershipRejectsEscapesDynamicDispatchAndLifecycle() throws {
     for (definition, use) in [
+        ("private func helper() {}", "store(helper())"),
         ("private func helper() {}", "let escaped = helper; escaped()"),
         ("private func helper() {}", "let delayed = { self.helper() }; delayed()"),
         ("private func helper() {}", "func later() { helper() }; register(later)"),
@@ -274,7 +389,7 @@ func removedHelperRetainsIndirectTestCallers(chain: String) throws {
         }
         """, path: "UI.swift", module: "UI")
         let helper = try #require(snapshot.units.first { ["helper", "setUp"].contains($0.helperCallableName) })
-        #expect(helper.reviewedOwnershipMember != true)
+        #expect(helper.reviewedImmediateOwnershipMember == nil)
     }
 }
 
