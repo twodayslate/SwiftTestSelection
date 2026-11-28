@@ -74,7 +74,7 @@ import Testing
     try verifyFixtureStateReview(current: current, evidence: evidence, root: root, base: base, rule: rule,
                                  observer: observer, calendar: calendar, future: future, expected: report.selectedTests)
 
-    for scenario in ["missing policy", "stale head", "unbound exclusion", "shared observer", "historical caller", "no audit", "added to UI", "mismatched added blob"] {
+    for scenario in ["missing policy", "stale head", "unbound exclusion", "dangling root", "partially bound exclusion", "shared observer", "historical caller", "no audit", "added to UI", "mismatched added blob"] {
         var graph = current, inputs = evidence, policy = rule
         switch scenario {
         case "added to UI": graph.targets[0].sourceFiles.insert("Added.swift")
@@ -82,6 +82,8 @@ import Testing
         case "missing policy": inputs.mappings?.helperOwnershipRules = nil
         case "stale head": graph.buildArtifact?.revision = base
         case "unbound exclusion": graph.dependencies?.tests[calendar] = []
+        case "dangling root": graph.dependencies?.tests[calendar] = ["missing.compiler.root"]
+        case "partially bound exclusion": graph.dependencies?.tests[calendar]?.insert("missing.compiler.root")
         case "no audit": inputs.hasAuditedCallerInputs = false
         case "shared observer": policy.sharedState[0].observers = [calendar]
         default: policy.callers = [observer]
@@ -93,6 +95,9 @@ import Testing
         let denied = select(graph, inputs, changes: changes)
         #expect(denied.helperOwnershipDecisions?.first?.status == "unproven", "\(scenario)")
         #expect(denied.selectedTests == tests.sorted(), "\(scenario)")
+        if ["unbound exclusion", "dangling root", "partially bound exclusion"].contains(scenario) {
+            #expect(MappingMaintenance.inspect(graph).errors.contains(rule.declaration + ": missing compiled exclusion " + calendar))
+        }
     }
 }
 
@@ -183,6 +188,74 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
     #expect(review.runComparison?.finalExecution == nil)
     #expect(review.runComparison?.scopes["ui"]?.retainedCandidates[future]?.isEmpty == false)
     #expect(capture.mappings?.helperOwnershipRules == nil)
+
+    capture.mappings = nil
+    capture.mappingLoadError = "Malformed JSON"
+    let loadError = "Invalid UI mappings: Malformed JSON"
+    capture.diagnostics.append(loadError)
+    let repair = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root,
+                                                      base: base, scopes: scopes)
+    let repaired = try #require(repair.preview)
+    #expect(repair.proposed?.valid == true)
+    #expect(repaired.before.diagnostics.contains { $0.message.contains(loadError) })
+    #expect(!repaired.after.diagnostics.contains { $0.message.contains(loadError) })
+    #expect(repaired.after.selectedTests == preview.after.selectedTests)
+    #expect(repaired.after.selectionScopes?.first?.report.selectedTests == expected)
+    #expect(capture.mappingLoadError == "Malformed JSON")
+    capture.diagnostics.append("Unresolved compiler input")
+    capture.applyReviewMappings(grouped)
+    #expect(capture.diagnostics.contains("Unresolved compiler input"))
+}
+
+@Test(arguments: ["surviving", "historical only", "compiler only"])
+func removedHelperRetainsIndirectTestCallers(chain: String) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let inner = "UI/Notes/testInner()", middle = "UI/Notes/testMiddle()", outer = "UI/Notes/testOuter()"
+    let other = "UI/Calendar/testOther()"
+    // Removing the member rebinds the unchanged call to the file-level function.
+    let member = "    private func effect() { XCTFail() }\n"
+    let base = """
+    import XCTest
+    private func effect() {}
+    final class Notes: XCTestCase {
+        private func effect() { XCTFail() }
+        func testInner() { effect() }
+        func testMiddle() { testInner() }
+        func testOuter() { \(chain == "compiler only" ? "" : "testMiddle()") }
+    }
+    final class Calendar: XCTestCase { func testOther() {} }
+    """
+    var head = base.replacingOccurrences(of: member, with: "")
+    if chain == "historical only" {
+        head = head.replacingOccurrences(of: "testOuter() { testMiddle() }", with: "testOuter() {}")
+    }
+    var graph = try boundaryGraph(["UI.swift": head], tests: [inner, middle, outer, other], root: root)
+    if chain == "compiler only" {
+        let outerID = try #require(graph.dependencies?.tests[outer]?.first { graph.dependencies?.functions[$0]?.name == "Notes.testOuter()" })
+        let innerID = try #require(graph.dependencies?.tests[inner]?.first { graph.dependencies?.functions[$0]?.name == "Notes.testInner()" })
+        graph.dependencies?.functions[outerID]?.dependencies.insert(innerID)
+    }
+    graph.buildArtifact = .init(revision: "head", context: [:], toolchain: "fixture", buildLogDigest: "log",
+        buildSettingsDigest: "settings", productsDirectory: "", xctestrun: "", products: [:])
+    graph.buildArtifact?.headOnlyBuildEvidence = .init(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [])
+    var inputs = XcodeHeadOnlySources(base: ["UI:UI.swift": SwiftSourceSnapshot.parse(base, path: "UI.swift", module: "UI")])
+    let blob = try #require(graph.sources["UI:UI.swift"]?.sourceBlobIDs?.first)
+    inputs.runtimeBoundaryEvidence = .init(baseRevision: "base", headRevision: "head", changedPaths: ["UI.swift"],
+        sourcePaths: ["UI.swift"], regularSourcePaths: ["UI.swift"], sourceBlobIDs: ["UI.swift": blob], structuralFailure: nil, buildInputPaths: [])
+    func select(callers: [String], excluding: String) -> ImpactReport {
+        graph.mappings?.helperOwnershipRules = [.init(target: "UI", source: "UI.swift", declaration: "Notes.effect",
+            callers: callers, sharedState: [], excluding: [excluding], rationale: "Separate fixture.")]
+        inputs.mappings = graph.mappings
+        return XcodeHeadOnlySelector.select(current: graph, source: inputs, changes: [.init(path: "UI.swift")], baseRevision: "base")
+    }
+    let denied = select(callers: [inner, middle], excluding: outer)
+    #expect(denied.helperOwnershipDecisions?.first?.status == "unproven")
+    #expect(denied.selectedTests.contains(outer))
+    let covered = select(callers: [inner, middle, outer], excluding: other)
+    #expect(covered.helperOwnershipDecisions?.first?.excludedFromFallback == [other])
+    #expect(!covered.selectedTests.contains(other))
 }
 
 @Test func helperOwnershipRejectsEscapesDynamicDispatchAndLifecycle() throws {

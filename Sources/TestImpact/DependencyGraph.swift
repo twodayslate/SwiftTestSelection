@@ -207,6 +207,11 @@ public struct DependencyGraph: Codable, Sendable {
     /// empty. Nil or a missing module entry denotes absent compiler-option proof.
     public var compilerImplicitImports: [String: Set<String>]? = nil
 
+    func hasCompleteTestRoots(for test: String) -> Bool {
+        guard let roots = tests[test], !roots.isEmpty else { return false }
+        return roots.allSatisfy { functions[$0] != nil }
+    }
+
     public init(
         toolchain: String = "", functions: [String: FunctionNode] = [:],
         tests: [String: Set<String>] = [:], diagnostics: [String] = []

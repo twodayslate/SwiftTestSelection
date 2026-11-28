@@ -265,11 +265,16 @@ extension HelperOwnershipRule {
             // Only exact entries may be excluded. New methods remain covered
             // until the consumer reviews them explicitly.
             guard selector.hasPrefix(target + "/"), inventory.contains(selector),
-                  graph.tests[selector]?.isEmpty == false, graph.testDiagnostics[selector]?.isEmpty != false
+                  graph.hasCompleteTestRoots(for: selector), graph.testDiagnostics[selector]?.isEmpty != false
             else { return reject("Excluded test lacks an exact bound inventory entry: " + selector) }
             excluded.insert(selector)
         }
         if let overlap = excluded.intersection(consumers).sorted().first { return reject("Declared consumer also appears in exclusions: " + overlap) }
+        func uncoveredCaller(of symbols: Set<String>) -> String? {
+            guard !symbols.isEmpty else { return nil }
+            let paths = index.paths(to: symbols)
+            return inventory.sorted().first { !direct.contains($0) && paths.path(from: graph.tests[$0] ?? []) != nil }
+        }
         if let unit = after.first {
             let ids = Set((index.byFile[source] ?? []).filter { id in
                 guard let node = graph.functions[id], node.module == module else { return false }
@@ -278,8 +283,7 @@ extension HelperOwnershipRule {
             guard ids.contains(where: { graph.functions[$0]?.name.hasPrefix(declaration + "(") == true }) else {
                 return reject("No compiled head definition matches the reviewed declaration.")
             }
-            let paths = index.paths(to: ids)
-            if let other = inventory.sorted().first(where: { !direct.contains($0) && paths.path(from: graph.tests[$0] ?? []) != nil }) {
+            if let other = uncoveredCaller(of: ids) {
                 return reject("Compiled caller outside the declared callers: " + other)
             }
         }
@@ -287,34 +291,63 @@ extension HelperOwnershipRule {
            !policy.rule.callers.contains(target + "/" + unit.scope) {
             return reject("Historical test entry requires coverage of its surviving suite: " + unit.scope)
         }
-        // Audit both sets of lexical references, including calls the optimizer
-        // did not retain as edges. Never infer the owner of a base-only helper
-        // call from the absence of a surviving compiler edge.
-        let headSources = XcodeHeadOnlySources(base: current.sources)
-        for (units, revisionSources) in [(before, sourceEvidence), (after, headSources)] {
-            guard let unit = units.first else { continue }
-            let audit = HeadOnlyDeclarationChange.describe(key: unit.key, before: units, after: after,
-                source: revisionSources, current: current, index: callerIndex)
-            for reference in audit.historicalReferences {
-                guard reference.sourceKey == sourceKey else { return reject("Unverified reference outside the reviewed file: " + reference.sourceKey) }
-                let owners = reference.possibleCallers ?? []
-                let lines = reference.callerLines + reference.unsupportedLines
-                guard !lines.isEmpty, lines.allSatisfy({ line in owners.filter { $0.baseRegion.startLine <= line && line <= $0.baseRegion.endLine }.count == 1 })
-                else { return reject("Historical reference lacks an identifiable caller in " + reference.sourceKey) }
-                for owner in owners {
-                    if !owner.survivingTestEntries.isEmpty {
-                        if !Set(owner.survivingTestEntries).isSubset(of: direct) { return reject("Historical caller outside the declared callers: " + owner.declaration) }
-                    } else {
-                        // A renamed entry has no surviving method ID. Its entire
-                        // suite must be covered to account for the historical name.
-                        guard reference.sourceKey == sourceKey,
-                              let caller = revisionSources.base[sourceKey]?.units.first(where: { $0.key == owner.declaration && $0.region == owner.baseRegion }),
-                              caller.reviewedOwnershipMember == true, caller.conditionalBranch == nil, caller.independentAddedTestEntry != nil,
-                              policy.rule.callers.contains(target + "/" + caller.scope)
-                        else { return reject("Historical caller has no covered head entry: " + owner.declaration) }
+        // XCTest methods can call other XCTest methods. Walk callers back to
+        // their entries in each source revision, including edges absent at head.
+        // Surviving historical callers also need their head compiler consumers
+        // checked when the original helper no longer exists in the binary.
+        var headNames = Set(after.compactMap(\.helperCallableName))
+        var callerSymbols = Set<String>()
+        func auditCallers(of names: Set<String>, in revision: XcodeHeadOnlySources, historical: Bool) -> String? {
+            var pending = names, visited = Set<String>()
+            while !pending.isEmpty {
+                let references = HeadOnlyDeclarationChange.references(to: pending, in: revision, current: current, index: callerIndex)
+                visited.formUnion(pending)
+                pending.removeAll()
+                for reference in references {
+                    guard reference.sourceKey == sourceKey else { return "Unverified reference outside the reviewed file: " + reference.sourceKey }
+                    let owners = reference.possibleCallers ?? []
+                    let lines = reference.callerLines + reference.unsupportedLines
+                    guard !lines.isEmpty, lines.allSatisfy({ line in owners.filter { $0.baseRegion.startLine <= line && line <= $0.baseRegion.endLine }.count == 1 })
+                    else { return "Historical reference lacks an identifiable caller in " + sourceKey }
+                    for owner in owners {
+                        guard let caller = revision.base[sourceKey]?.units.first(where: { $0.key == owner.declaration && $0.region == owner.baseRegion }),
+                              caller.reviewedOwnershipMember == true, caller.conditionalBranch == nil, let name = caller.helperCallableName
+                        else { return "Unverified enclosing caller: " + owner.declaration }
+                        if !visited.contains(name) { pending.insert(name) }
+                        let entries = Set(owner.survivingTestEntries)
+                        if entries.isEmpty {
+                            guard historical, !new.units.contains(where: { $0.key == caller.key }),
+                                  caller.independentAddedTestEntry != nil, policy.rule.callers.contains(target + "/" + caller.scope)
+                            else { return "Historical caller has no covered head entry: " + owner.declaration }
+                            continue
+                        }
+                        guard entries.isSubset(of: direct) else { return "Historical caller outside the declared callers: " + owner.declaration }
+                        if historical {
+                            guard new.units.contains(where: { $0.key == caller.key && $0.conditionalBranch == nil && $0.reviewedOwnershipMember == true })
+                            else { return "Unverified surviving caller: " + owner.declaration }
+                            headNames.insert(name)
+                        }
+                        // Entries can share setup and discovery roots. Follow
+                        // only the bound implementation of the enclosing method.
+                        let qualified = caller.scope + "." + name + "()"
+                        let roots = entries.flatMap { graph.tests[$0] ?? [] }.filter {
+                            graph.functions[$0]?.module == module && graph.functions[$0]?.name == qualified
+                        }
+                        guard !roots.isEmpty else { return "Missing compiled caller implementation: " + qualified }
+                        callerSymbols.formUnion(roots)
                     }
                 }
             }
+            return nil
+        }
+        if let failure = auditCallers(of: Set(before.compactMap(\.helperCallableName)), in: sourceEvidence, historical: true) {
+            return reject(failure)
+        }
+        if let failure = auditCallers(of: headNames, in: XcodeHeadOnlySources(base: current.sources), historical: false) {
+            return reject(failure)
+        }
+        if let other = uncoveredCaller(of: callerSymbols) {
+            return reject("Compiled caller outside the declared callers: " + other)
         }
         var retained: [String: [String]] = [:]
         for (name, state) in policy.states.sorted(by: { $0.key < $1.key }) {

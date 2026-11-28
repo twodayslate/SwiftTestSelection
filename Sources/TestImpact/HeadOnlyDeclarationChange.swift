@@ -39,6 +39,17 @@ public struct HeadOnlyDeclarationChange: Codable, Sendable {
 
     static func describe(key: String, before: [SourceUnit], after: [SourceUnit], source: XcodeHeadOnlySources, current: XcodeTestGraph, index: CallerIndex) -> Self {
         let names = Set(before.compactMap(\.helperCallableName))
+        let references = references(to: names, in: source, current: current, index: index)
+        return .init(key: key, change: before.isEmpty ? "added" : after.isEmpty ? "removed" : "ambiguous",
+            baseRegions: regions(before), headRegions: regions(after), historicalReferences: references,
+            missingEvidence: [
+                "Exact historical declaration/module ownership and overload bindings, including callers outside changed files",
+                "Historical escaped/stored references, dynamic selectors/macros and lifecycle/shared effects",
+                "A verified mapping of every historical consumer to surviving or independently executed head entries; absence of head callers is insufficient"
+            ])
+    }
+
+    static func references(to names: Set<String>, in source: XcodeHeadOnlySources, current: XcodeTestGraph, index: CallerIndex) -> [Reference] {
         let sources = source.base.map { ($0.key, $0.value) } + source.unownedBaseSources.map { ("unowned:" + $0.key, $0.value) }
         var references: [Reference] = []
         for (sourceKey, snapshot) in sources.sorted(by: { $0.0 < $1.0 }) {
@@ -66,13 +77,7 @@ public struct HeadOnlyDeclarationChange: Codable, Sendable {
                 }
             }
         }
-        return .init(key: key, change: before.isEmpty ? "added" : after.isEmpty ? "removed" : "ambiguous",
-            baseRegions: regions(before), headRegions: regions(after), historicalReferences: references,
-            missingEvidence: [
-                "Exact historical declaration/module ownership and overload bindings, including callers outside changed files",
-                "Historical escaped/stored references, dynamic selectors/macros and lifecycle/shared effects",
-                "A verified mapping of every historical consumer to surviving or independently executed head entries; absence of head callers is insufficient"
-            ])
+        return references
     }
 
     private static func survivingEntries(for historical: SourceUnit, baseBlobIDs: Set<String>?, sourceKey: String,

@@ -41,7 +41,7 @@ extension XcodeAnalysis {
             throw ImpactError("Saved graph lacks matching head-only build evidence; capture again with --head-only and --retain-build")
         }
         var current = headGraph.comparisonGraph
-        if let reviewPolicy { current.mappings = reviewPolicy }
+        if let reviewPolicy { current.applyReviewMappings(reviewPolicy) }
         if let bindingReviews {
             guard current.mappings != nil else { throw ImpactError("Binding reviews require the captured mapping policy") }
             current.mappings!.helperBindingContracts = bindingReviews

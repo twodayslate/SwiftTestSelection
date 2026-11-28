@@ -86,7 +86,7 @@ public struct MappingMaintenance: Codable, Sendable {
                     let rule = try mappings.expanded(original).rule
                     do {
                         _ = try HelperOwnershipRule.matching(Set(rule.selectors), in: inventory)
-                        for test in rule.excluding where !inventory.contains(test) || graph.tests[test]?.isEmpty != false {
+                        for test in rule.excluding where !inventory.contains(test) || !graph.hasCompleteTestRoots(for: test) {
                             errors.append(rule.declaration + ": missing compiled exclusion " + test)
                         }
                     } catch { errors.append(rule.declaration + ": " + String(describing: error)) }
@@ -141,9 +141,7 @@ public struct MappingMaintenance: Codable, Sendable {
                 changes[name] = GroupChange(selectors: .init(old, new), methods: .init(members(old), members(new)))
             }
             result.groupChanges = changes
-            candidate.mappings = proposed
-            candidate.mappingLoadError = nil
-            candidate.diagnostics.removeAll { $0.hasPrefix("Invalid UI mappings: ") }
+            candidate.applyReviewMappings(proposed)
             result.proposed = inspect(candidate)
         }
         if let previous, let changes {
@@ -156,9 +154,7 @@ public struct MappingMaintenance: Codable, Sendable {
             oldBase.diagnostics += current.diagnostics.filter { $0.hasPrefix("Invalid UI mappings: ") }
             newBase = oldBase
             if let proposed {
-                newBase.mappings = proposed
-                newBase.mappingLoadError = nil
-                newBase.diagnostics.removeAll { $0.hasPrefix("Invalid UI mappings: ") }
+                newBase.applyReviewMappings(proposed)
             }
             let before = XcodeFineSelector.select(current: current, previous: oldBase, changes: changes, baseRevision: "preview-base")
             let after = XcodeFineSelector.select(current: candidate, previous: newBase, changes: changes, baseRevision: "preview-base")
@@ -166,5 +162,13 @@ public struct MappingMaintenance: Codable, Sendable {
             result.previewLimitation = "Evaluated only the supplied comparison using the same compiled graphs. Selection paths, condition decisions, and fallbacks are included; this is not proof of test behavior or mapping completeness."
         }
         return result
+    }
+}
+
+extension XcodeTestGraph {
+    mutating func applyReviewMappings(_ proposed: UIFeatureMappings) {
+        mappings = proposed
+        mappingLoadError = nil
+        diagnostics.removeAll { $0.hasPrefix("Invalid UI mappings: ") }
     }
 }
