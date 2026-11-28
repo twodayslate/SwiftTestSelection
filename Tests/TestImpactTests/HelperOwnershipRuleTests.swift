@@ -213,7 +213,11 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
     import XCTest
     final class Notes: XCTestCase {
         private func inspect() { XCTAssertTrue(true) }
-        func testRead() { inspect() }
+        private func readOnly() { XCTAssertTrue(true) }
+        func testRead() {
+            inspect()
+            readOnly()
+        }
         func testOtherReader() { inspect() }
     }
     final class Calendar: XCTestCase { func testDay() {} }
@@ -231,15 +235,64 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
     inputs.runtimeBoundaryEvidence = .init(baseRevision: "base", headRevision: "head", changedPaths: ["UI.swift"],
         sourcePaths: ["UI.swift"], regularSourcePaths: ["UI.swift"], sourceBlobIDs: ["UI.swift": blob], structuralFailure: nil, buildInputPaths: [])
     func evaluate(_ rule: HelperOwnershipRule) throws -> HelperOwnershipDecision {
-        current.mappings?.helperOwnershipRules = [rule]
-        inputs.mappings = current.mappings
-        return rule.decision(code: "head_only_declaration_change", current: current, sourceEvidence: inputs, baseRevision: "base",
+        rule.decision(code: "head_only_declaration_change", current: current, sourceEvidence: inputs, baseRevision: "base",
             buildFailure: nil, index: DependencyIndex(try #require(current.dependencies)), callerIndex: .init(current))
     }
-    let rejected = try evaluate(rule)
-    #expect(rejected.reason == "Compiled caller outside the declared callers: " + other)
+    let grouped = try ownershipMapping(#""declarations":["Notes.inspect","Notes.readOnly"]"#)
+    let singles = try ownershipMapping(#""declaration":"Notes.inspect""#, #""declaration":"Notes.readOnly""#, version: 1)
+    for (base, head) in [(singles, grouped), (grouped, singles)] {
+        inputs.mappings = base
+        current.mappings = head
+        let decisions = try #require(head.helperOwnershipRules).map(evaluate)
+        try #require(decisions.map(\.rule.declaration) == ["Notes.inspect", "Notes.readOnly"])
+        #expect(decisions[0].reason == "Compiled caller outside the declared callers: " + other)
+        #expect(decisions[0].excludedFromFallback.isEmpty)
+        #expect(decisions[1].status == "applied", "\(decisions[1].reason)")
+        #expect(decisions[1].excludedFromFallback == [day])
+    }
     rule.callers = ["UI/Notes"]
+    current.mappings?.helperOwnershipRules = [rule]
+    inputs.mappings = current.mappings
     let applied = try evaluate(rule)
     #expect(applied.status == "applied", "\(applied.reason)")
     #expect(applied.excludedFromFallback == [day])
+}
+
+private func ownershipMapping(_ members: String..., version: Int = 3) throws -> UIFeatureMappings {
+    let rules = members.map {
+        """
+        {\($0),"target":"UI","source":"UI.swift","callers":["UI/Notes/testRead()"],
+         "excluding":["UI/Calendar/testDay()"],"sharedState":[],"rationale":"Separate fixture."}
+        """
+    }.joined(separator: ",")
+    let data = Data("""
+    {"version":\(version),"features":[],"helperOwnershipRules":[\(rules)]}
+    """.utf8)
+    let mapping = try JSONDecoder().decode(UIFeatureMappings.self, from: data)
+    try mapping.validate()
+    return mapping
+}
+
+@Test func ownershipDeclarationListsRoundTripAndRejectAmbiguousRules() throws {
+    let pair = #""declarations":["Notes.inspect","Notes.readOnly"]"#
+    let mapping = try ownershipMapping(pair)
+    let data = try JSONEncoder().encode(mapping)
+    let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let entries = try #require(object["helperOwnershipRules"] as? [[String: Any]])
+    #expect(entries.count == 1)
+    #expect(entries.first?["declarations"] as? [String] == ["Notes.inspect", "Notes.readOnly"])
+    #expect(entries.first?["declaration"] == nil)
+    let restored = try JSONDecoder().decode(UIFeatureMappings.self, from: data)
+    #expect(restored.helperOwnershipRules == mapping.helperOwnershipRules)
+
+    for invalid in [
+        #""declarations":[]"#, #""declarations":null"#, #""declarations":"Notes.inspect""#,
+        #""declarations":["Notes.inspect","Notes.inspect"]"#, #""declarations":["Notes.*"]"#,
+        #""declarations":["Notes."]"#, #""declarations":[""]"#, #""declarations":["inspect"]"#,
+        #""declaration":"Notes.inspect","declarations":["Notes.readOnly"]"#,
+    ] {
+        #expect(throws: (any Error).self, "\(invalid)") { try ownershipMapping(invalid) }
+    }
+    #expect(throws: ImpactError.self) { try ownershipMapping(pair, #""declaration":"Notes.readOnly""#) }
+    #expect(throws: ImpactError.self) { try ownershipMapping(pair, version: 2) }
 }

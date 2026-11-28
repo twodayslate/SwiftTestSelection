@@ -115,52 +115,12 @@
       "callers": [
         "ChainOfCustodyUITests/NoteConvertedBlockUITests"
       ],
-      "declaration": "NoteConvertedBlockUITests.testConvertedRowBadgesTrackSourceAndConverterVisitsIndependently",
-      "rationale": "Each named calendar snapshot launches its own calendar fixture with note badges disabled. Retain all other suites for note, launch and persisted state.",
-      "source": "ChainOfCustodyUITests/NoteConversionUITests.swift",
-      "target": "ChainOfCustodyUITests",
-      "excludingGroups": [
-        "calendarSnapshots"
+      "declarations": [
+        "NoteConvertedBlockUITests.testConvertedRowBadgesTrackSourceAndConverterVisitsIndependently",
+        "NoteConvertedBlockUITests.testParentInspectorAcknowledgesOnlyVisitedBlockActivity",
+        "NoteConvertedBlockUITests.checkConvertedRowBadges",
+        "NoteConvertedBlockUITests.checkConvertedRowReading"
       ],
-      "writesFixtureState": [
-        "converted note read receipts and launch state"
-      ]
-    },
-    {
-      "callers": [
-        "ChainOfCustodyUITests/NoteConvertedBlockUITests"
-      ],
-      "declaration": "NoteConvertedBlockUITests.testParentInspectorAcknowledgesOnlyVisitedBlockActivity",
-      "rationale": "Each named calendar snapshot launches its own calendar fixture with note badges disabled. Retain all other suites for note, launch and persisted state.",
-      "source": "ChainOfCustodyUITests/NoteConversionUITests.swift",
-      "target": "ChainOfCustodyUITests",
-      "excludingGroups": [
-        "calendarSnapshots"
-      ],
-      "writesFixtureState": [
-        "converted note read receipts and launch state"
-      ]
-    },
-    {
-      "callers": [
-        "ChainOfCustodyUITests/NoteConvertedBlockUITests"
-      ],
-      "declaration": "NoteConvertedBlockUITests.checkConvertedRowBadges",
-      "rationale": "Each named calendar snapshot launches its own calendar fixture with note badges disabled. Retain all other suites for note, launch and persisted state.",
-      "source": "ChainOfCustodyUITests/NoteConversionUITests.swift",
-      "target": "ChainOfCustodyUITests",
-      "excludingGroups": [
-        "calendarSnapshots"
-      ],
-      "writesFixtureState": [
-        "converted note read receipts and launch state"
-      ]
-    },
-    {
-      "callers": [
-        "ChainOfCustodyUITests/NoteConvertedBlockUITests"
-      ],
-      "declaration": "NoteConvertedBlockUITests.checkConvertedRowReading",
       "rationale": "Each named calendar snapshot launches its own calendar fixture with note badges disabled. Retain all other suites for note, launch and persisted state.",
       "source": "ChainOfCustodyUITests/NoteConversionUITests.swift",
       "target": "ChainOfCustodyUITests",

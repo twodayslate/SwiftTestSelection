@@ -56,7 +56,16 @@ public struct UIFeatureMappings: Codable, Sendable {
     public var helperBindingContracts: [HelperBindingContract]? = nil
     public var helperFormattingContracts: [HelperFormattingContract]? = nil
     public var fixtureStates: [String: FixtureState]? = nil
-    public var helperOwnershipRules: [HelperOwnershipRule]? = nil
+    private enum CodingKeys: String, CodingKey {
+        case version, sourceLocationPolicy, runtimeDependencyPolicy, ignoredDocumentation, helperBindingContracts
+        case helperFormattingContracts, fixtureStates, testRuntimeBoundaries, fixtures, features
+        case ownershipEntries = "helperOwnershipRules"
+    }
+    private var ownershipEntries: [HelperOwnershipRuleEntry]?
+    public var helperOwnershipRules: [HelperOwnershipRule]? {
+        get { ownershipEntries?.flatMap(\.rules) }
+        set { ownershipEntries = newValue?.map(HelperOwnershipRuleEntry.init) }
+    }
     public var testRuntimeBoundaries: [TestRuntimeBoundary]? = nil
     public var fixtures: [String: [String]]?
     public var features: [Feature]
@@ -81,6 +90,9 @@ public struct UIFeatureMappings: Codable, Sendable {
                 throw ImpactError("Named fixture state requires mapping version 3 and a nonempty name")
             }
             _ = try expanded(state)
+        }
+        if version < 3, ownershipEntries?.contains(where: { $0.declarations != nil }) == true {
+            throw ImpactError("Ownership declaration lists require mapping version 3")
         }
         let ownership = helperOwnershipRules ?? []
         var declarations = Set<[String]>()

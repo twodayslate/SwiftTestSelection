@@ -50,17 +50,44 @@ public struct HelperOwnershipRule: Codable, Equatable, Sendable {
         self.rationale = rationale
     }
 
+    fileprivate enum CodingKeys: String, CodingKey {
+        case target, source, declaration, declarations, callers, sharedState, excluding, excludingGroups, writesFixtureState, rationale
+    }
+
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
+        guard !fields.contains(.declarations) else { throw ImpactError("Expected one ownership declaration") }
+        try self.init(fields: fields, declaration: fields.decode(String.self, forKey: .declaration))
+    }
+
+    fileprivate init(fields: KeyedDecodingContainer<CodingKeys>, declaration: String) throws {
+        self.declaration = declaration
         target = try fields.decode(String.self, forKey: .target)
         source = try fields.decode(String.self, forKey: .source)
-        declaration = try fields.decode(String.self, forKey: .declaration)
         callers = try fields.decode([String].self, forKey: .callers)
         excludingGroups = fields.contains(.excludingGroups) ? try fields.decode([String].self, forKey: .excludingGroups) : nil
         writesFixtureState = fields.contains(.writesFixtureState) ? try fields.decode([String].self, forKey: .writesFixtureState) : nil
         excluding = excludingGroups != nil && !fields.contains(.excluding) ? [] : try fields.decode([String].self, forKey: .excluding)
         sharedState = writesFixtureState != nil && !fields.contains(.sharedState) ? [] : try fields.decode([SharedState].self, forKey: .sharedState)
         rationale = try fields.decode(String.self, forKey: .rationale)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        try encode(to: encoder, declarations: nil)
+    }
+
+    fileprivate func encode(to encoder: Encoder, declarations: [String]?) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        if let declarations { try fields.encode(declarations, forKey: .declarations) }
+        else { try fields.encode(declaration, forKey: .declaration) }
+        try fields.encode(target, forKey: .target)
+        try fields.encode(source, forKey: .source)
+        try fields.encode(callers, forKey: .callers)
+        try fields.encode(sharedState, forKey: .sharedState)
+        try fields.encode(excluding, forKey: .excluding)
+        try fields.encodeIfPresent(excludingGroups, forKey: .excludingGroups)
+        try fields.encodeIfPresent(writesFixtureState, forKey: .writesFixtureState)
+        try fields.encode(rationale, forKey: .rationale)
     }
 
     var selectors: [String] { callers + sharedState.flatMap(\.observers) }
@@ -78,6 +105,48 @@ public struct HelperOwnershipRule: Codable, Equatable, Sendable {
                   let fields = selector.components(separatedBy: "/")
                   return (2...3).contains(fields.count) && fields.allSatisfy { !$0.isEmpty && !$0.contains("*") && !$0.contains("?") }
               }) else { throw ImpactError("Invalid helper ownership rule for " + declaration) }
+    }
+}
+
+/// The mapping file can share fields across declarations. Selection and its
+/// reports always consume individual rules, each subject to its own proof.
+struct HelperOwnershipRuleEntry: Codable, Sendable {
+    private let template: HelperOwnershipRule
+    let declarations: [String]?
+
+    init(_ rule: HelperOwnershipRule) {
+        template = rule
+        declarations = nil
+    }
+
+    init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: HelperOwnershipRule.CodingKeys.self)
+        guard fields.contains(.declarations) else {
+            declarations = nil
+            template = try HelperOwnershipRule(from: decoder)
+            return
+        }
+        guard !fields.contains(.declaration) else { throw ImpactError("Supply either declaration or declarations") }
+        let names = try fields.decode([String].self, forKey: .declarations)
+        guard let first = names.first, names.allSatisfy({ name in
+            let parts = name.components(separatedBy: ".")
+            return parts.count >= 2 && !parts.contains("") && !name.contains(where: { $0.isWhitespace || $0 == "*" || $0 == "?" })
+        }) else { throw ImpactError("declarations requires a nonempty list of exact qualified member names") }
+        template = try HelperOwnershipRule(fields: fields, declaration: first)
+        declarations = names
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try template.encode(to: encoder, declarations: declarations)
+    }
+
+    var rules: [HelperOwnershipRule] {
+        guard let declarations else { return [template] }
+        return declarations.map { name in
+            var rule = template
+            rule.declaration = name
+            return rule
+        }
     }
 }
 

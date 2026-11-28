@@ -1961,6 +1961,13 @@ helper, fixture, lifecycle dependency, or runtime fallback.
 
 #### Sharing reviewed groups and fixture state
 
+In version 3, helpers in the same source and target with identical callers,
+state, exclusions and rationale can share a rule. Use either `declaration` or
+a nonempty list such as `"declarations": ["Notes.seedReceipts", "Notes.clearReceipts"]`.
+Each exact member receives its own caller checks and report decision. A
+declaration may occur only once for a given source and target. Base and head
+may use different spellings of the same expanded policy.
+
 Version 3 mappings can use the existing `fixtures` dictionary to share lists
 between rules. An `excludingGroups` entry must expand to exact method IDs.
 An `observerGroups` entry inside `sharedState` may also expand to suite IDs.

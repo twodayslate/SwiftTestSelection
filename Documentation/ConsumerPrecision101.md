@@ -23,9 +23,11 @@ Each comparison used one fresh head build, consumed ten build-time SIL modules, 
 
 The version 3 overlays for [#380](Issue101Ownership/380-grouped.json) and
 [#383](Issue101Ownership/383-grouped.json) each list the eight calendar methods
-and 74 possible observer suites once. Each rule names the fixture state its
-declaration writes. To prepare a complete proposed policy for a retained
-comparison, merge the matching overlay into the consumer's captured mapping.
+and 74 possible observer suites once. The #383 overlay uses two authored rules
+for five declarations. Four declarations in the note conversion suite share one
+policy. Each declaration still receives a separate ownership decision. To
+prepare a complete policy for a retained comparison, merge the matching overlay
+into the consumer's captured mapping.
 
 ```sh
 jq -s '.[0] * .[1]' consumer-mapping.json 383-grouped.json > proposed.json
