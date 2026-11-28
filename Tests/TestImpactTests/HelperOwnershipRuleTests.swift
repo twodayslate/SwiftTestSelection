@@ -42,7 +42,13 @@ import Testing
     _ = try git(["commit", "-qm", "base"])
     let base = try git(["rev-parse", "HEAD"])
     try write(after)
+    let added = "public struct Added {}"
+    try Data(added.utf8).write(to: root.appendingPathComponent("Added.swift"))
+    _ = try git(["add", "Added.swift"])
     _ = try git(["commit", "-qam", "head"])
+    current.targets.append(.init(name: "App", productType: "com.apple.product-type.application", sourceFiles: ["Added.swift"]))
+    current.modules["App"] = "App"
+    current.sources["App:Added.swift"] = SwiftSourceSnapshot.parse(added, path: "Added.swift", module: "App")
     let head = try git(["rev-parse", "HEAD"])
     current.buildArtifact = .init(revision: head, context: [:], toolchain: "fixture", buildLogDigest: "log",
         buildSettingsDigest: "settings", productsDirectory: "", xctestrun: "", products: [:])
@@ -52,6 +58,9 @@ import Testing
     func select(_ graph: XcodeTestGraph, _ source: XcodeHeadOnlySources, changes: [FileChange]) -> ImpactReport {
         XcodeHeadOnlySelector.select(current: graph, source: source, changes: changes, baseRevision: base)
     }
+    #expect(evidence.runtimeBoundaryEvidence?.addedOnlySourcePaths == ["Added.swift"])
+    // Other runtime contracts still see the complete structural uncertainty.
+    #expect(evidence.runtimeBoundaryEvidence?.failure != nil)
     let report = select(current, evidence, changes: changes)
     let decision = try #require(report.helperOwnershipDecisions?.first)
     #expect(decision.status == "applied", "\(decision.reason)")
@@ -61,9 +70,11 @@ import Testing
     #expect(independent.selectedTests.contains(calendar))
     #expect(independent.diagnostics.contains { $0.code == "head_only_build_input" && $0.tests.contains(calendar) })
 
-    for scenario in ["missing policy", "stale head", "unbound exclusion", "shared observer", "historical caller", "no audit"] {
+    for scenario in ["missing policy", "stale head", "unbound exclusion", "shared observer", "historical caller", "no audit", "added to UI", "mismatched added blob"] {
         var graph = current, inputs = evidence, policy = rule
         switch scenario {
+        case "added to UI": graph.targets[0].sourceFiles.insert("Added.swift")
+        case "mismatched added blob": graph.sources["App:Added.swift"]?.sourceBlobIDs = []
         case "missing policy": inputs.mappings?.helperOwnershipRules = nil
         case "stale head": graph.buildArtifact?.revision = base
         case "unbound exclusion": graph.dependencies?.tests[calendar] = []

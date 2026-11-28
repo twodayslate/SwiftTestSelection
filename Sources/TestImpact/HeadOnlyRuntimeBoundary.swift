@@ -13,10 +13,15 @@ struct HeadOnlyRuntimeSourceEvidence {
     let sourceBlobIDs: [String: String]
     let structuralFailure: String?
     let buildInputPaths: Set<String>
+    /// Populated only when every structural change is a regular Swift file addition.
+    var addedOnlySourcePaths: Set<String> = []
     var failure: String? { validationFailure(ignoringDocumentation: []) }
 
-    func validationFailure(ignoringDocumentation documentation: Set<String>, confirmedSources: Set<String> = []) -> String? {
-        if let structuralFailure { return structuralFailure }
+    func validationFailure(ignoringDocumentation documentation: Set<String>, confirmedSources: Set<String> = [],
+                           allowingAdditions: Set<String> = []) -> String? {
+        if let structuralFailure, addedOnlySourcePaths.isEmpty || !addedOnlySourcePaths.isSubset(of: allowingAdditions) {
+            return structuralFailure
+        }
         return buildInputPaths.subtracting(documentation).subtracting(confirmedSources).sorted().first.map {
             "Changed build, resource or policy input requires historical evidence: " + $0
         }
@@ -43,13 +48,20 @@ struct HeadOnlyRuntimeSourceEvidence {
             }
         }
         let basePaths = try cache.paths().map { Set($0.filter { $0.hasSuffix(".swift") }) }
+        let ambiguous = changes.contains { $0.previousPath != nil || $0.requiresFallback }
+        var additions = Set<String>()
+        if !ambiguous, let basePaths, basePaths.isSubset(of: headPaths) {
+            let added = headPaths.subtracting(basePaths)
+            let newFiles = Set(changes.filter { $0.absentRevision == .base }.map(\.path))
+            if added.isSubset(of: regularPaths) && added.isSubset(of: newFiles) { additions = added }
+        }
         let failure: String?
         if basePaths != headPaths { failure = "Added/deleted/moved Swift sources lack historical module ownership" }
-        else if changes.contains(where: { $0.previousPath != nil || $0.requiresFallback }) {
+        else if ambiguous {
             failure = "Moved or unclassified source lacks historical ownership"
         } else { failure = nil }
         return .init(baseRevision: baseRevision, headRevision: headRevision, changedPaths: paths, sourcePaths: headPaths, regularSourcePaths: regularPaths, sourceBlobIDs: blobIDs, structuralFailure: failure,
-            buildInputPaths: paths.filter { !FileChange.isSwiftImplementation($0) })
+            buildInputPaths: paths.filter { !FileChange.isSwiftImplementation($0) }, addedOnlySourcePaths: additions)
     }
 }
 

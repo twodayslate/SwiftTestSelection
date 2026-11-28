@@ -105,7 +105,7 @@ extension HelperOwnershipRule {
         guard sourceEvidence.hasAuditedCallerInputs, sourceEvidence.diagnostics.isEmpty, buildFailure == nil,
               let artifact = current.buildArtifact, artifact.headOnlyBuildEvidence?.matches(artifact) == true,
               artifact.headOnlyBuildEvidence?.uncertainty == nil, let evidence = sourceEvidence.runtimeBoundaryEvidence,
-              evidence.structuralFailure == nil, evidence.baseRevision == baseRevision, evidence.headRevision == artifact.revision,
+              evidence.baseRevision == baseRevision, evidence.headRevision == artifact.revision,
               evidence.regularSourcePaths.contains(source), let blob = evidence.sourceBlobIDs[source],
               let module = current.modules[target], let index, let graph = current.dependencies
         else { return reject("Incomplete Git, build or caller inventory.") }
@@ -116,7 +116,17 @@ extension HelperOwnershipRule {
                 headMapping.ignoredDocumentation?.contains { UIFeatureMappings.matches(path, pattern: $0) } == true &&
                 !current.targets.contains { $0.sourceFiles.contains(path) }
         }
-        if let failure = evidence.validationFailure(ignoringDocumentation: documentation, confirmedSources: confirmed) { return reject(failure) }
+        // A newly added source in a different compiled module had no base
+        // callers of this private member. Its own change still selects tests.
+        let outsideAdditions = evidence.addedOnlySourcePaths.filter { path in
+            let owners = current.targets.filter { $0.sourceFiles.contains(path) }
+            guard owners.count == 1, let owner = current.modules[owners[0].name], owner != module,
+                  let blob = evidence.sourceBlobIDs[path], let file = current.sources[owner + ":" + path]
+            else { return false }
+            return file.diagnostics.isEmpty && file.sourceBlobIDs?.contains(blob) == true
+        }
+        if let failure = evidence.validationFailure(ignoringDocumentation: documentation, confirmedSources: confirmed,
+                                                    allowingAdditions: outsideAdditions) { return reject(failure) }
         let owners = current.targets.filter { $0.sourceFiles.contains(source) }
         let sourceKey = module + ":" + source
         guard owners.count == 1, owners[0].name == target, owners[0].isUITest, !owners[0].hasProductionRole,
