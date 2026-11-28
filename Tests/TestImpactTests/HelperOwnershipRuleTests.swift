@@ -85,6 +85,7 @@ import Testing
     for (definition, use) in [
         ("private func helper() {}", "let escaped = helper; escaped()"),
         ("private func helper() {}", "let delayed = { self.helper() }; delayed()"),
+        ("private func helper() {}", "func later() { helper() }; register(later)"),
         ("@objc dynamic func helper() {}", "perform(#selector(helper))"),
         ("override func setUp() {}", "setUp()"),
     ] {

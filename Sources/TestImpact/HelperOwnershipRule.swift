@@ -73,6 +73,7 @@ extension HelperOwnershipRule {
               function.attributes.allSatisfy({ $0.as(AttributeSyntax.self)?.attributeName.trimmedDescription == "MainActor" }),
               function.modifiers.allSatisfy({ ["private", "fileprivate", "final"].contains($0.name.text) }),
               !SDKTestHelperSyntax.lifecycle.contains(name), function.body != nil,
+              function.genericParameterClause == nil, function.genericWhereClause == nil,
               function.modifiers.contains(where: { $0.name.text == "private" || $0.name.text == "fileprivate" }) ||
                 (name.hasPrefix("test") && function.signature.parameterClause.parameters.isEmpty && function.signature.returnClause == nil)
         else { return false }
@@ -81,7 +82,9 @@ extension HelperOwnershipRule {
             guard SDKTestHelperSyntax.referenceKey(token) != nil else { return false }
             var ancestor = token.parent
             while let node = ancestor {
-                if node.is(FunctionDeclSyntax.self) { return true }
+                if let caller = node.as(FunctionDeclSyntax.self) {
+                    return caller.parent?.parent?.parent?.parent?.is(ClassDeclSyntax.self) == true
+                }
                 if node.is(ClosureExprSyntax.self) || node.is(AccessorDeclSyntax.self) || node.is(DeferStmtSyntax.self) { return false }
                 ancestor = node.parent
             }
@@ -196,7 +199,7 @@ extension HelperOwnershipRule {
                         // suite must be covered to account for the historical name.
                         guard reference.sourceKey == sourceKey,
                               let caller = revisionSources.base[sourceKey]?.units.first(where: { $0.key == owner.declaration && $0.region == owner.baseRegion }),
-                              caller.reviewedOwnershipMember == true, caller.conditionalBranch == nil, caller.helperCallableName?.hasPrefix("test") == true,
+                              caller.reviewedOwnershipMember == true, caller.conditionalBranch == nil, caller.independentAddedTestEntry != nil,
                               callers.contains(target + "/" + caller.scope)
                         else { return reject("Historical caller has no covered head entry: " + owner.declaration) }
                     }
