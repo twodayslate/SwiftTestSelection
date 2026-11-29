@@ -468,6 +468,11 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     var inherited = graph.sources
     inherited["Support:Support.swift"] = snapshot("func f(_ items: NSArray, _ p: NSPredicate) { _ = items.filtered(using: p) }", module: "Support")
     #expect(blocker(inherited) != nil)
+    var constructor = graph.sources
+    constructor["Support:Support.swift"] = snapshot("func f() { _ = XCTNSPredicateExpectation(predicate: NSPredicate(value: true), object: object) }", module: "Support")
+    #expect(blocker(constructor) == nil)
+    constructor["UI:UI.swift"] = snapshot("import Support\nextension NSPredicate { convenience init(value: CustomValue) { self.init(value: false) } }", module: "UI")
+    #expect(blocker(constructor) != nil)
     let ordinary = #"func render(format: String) -> String { format }; let s = render(format: "compact")"#
     var formatted = graph.sources
     formatted["Support:Support.swift"] = snapshot(ordinary, module: "Support")
@@ -633,6 +638,13 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         #expect(parse(source).ownershipPredicateAudit == nil, "\(source)")
     }
     #expect(parse(#"let w = XCTKVOExpectation(keyPath: "testInner", object: self)"#).ownershipPredicateAudit?.keys == ["testInner"])
+    let methods = parse("struct Rows { func choose(predicate: Bool, object: Int) {} }; func f() { Rows().choose(predicate: true, object: 1) }")
+    let ordinary = XCTestPredicateDispatch.ValueMethod(receiver: "Rows", signature: "choose(predicate:object:)")
+    #expect(methods.ownershipPredicateAudit?.requiredMethods == [ordinary])
+    #expect(XCTestPredicateDispatch.verifies(ordinary, module: "UI", in: ["UI:UI.swift": methods], runnerKeys: ["UI:UI.swift"]))
+    let free = parse("func choose(predicate: Bool, object: Int) {}; func f() { choose(predicate: true, object: 1) }")
+    #expect(free.ownershipPredicateAudit?.namedFormats.first?.isOrdinaryFunction(module: "UI", in: ["UI:UI.swift": free], runnerKeys: ["UI:UI.swift"]) == true)
+    #expect(parse("func f(_ path: KeyPath<Row, Int>) { project(keyPath: path) }").ownershipPredicateAudit != nil)
     let local = parse(#"func f() { let p = NSPredicate(format: "label == nil"); prepare(); _ = XCTNSPredicateExpectation(predicate: p, object: x) }"#)
     #expect(local.ownershipPredicateAudit?.requiredBindings == ["NSPredicate"])
     #expect(local.ownershipPredicateAudit?.keys == ["label"])

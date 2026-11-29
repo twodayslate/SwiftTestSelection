@@ -111,7 +111,7 @@ extension XcodeTestGraph {
             let touched = paths.contains(id.path)
             let refreshOwnership = version < 54 && reviewedFiles.contains(id.path)
             let refreshDispatch = comparingSwift && !reviewedFiles.isEmpty &&
-                ((version < 61 && (archived.identifierNames?.isDisjoint(with: XCTestPredicateDispatch.identifiers.union(XCTestPredicateDispatch.bindingNames)) == false ||
+                ((version < 62 && (archived.identifierNames?.isDisjoint(with: XCTestPredicateDispatch.identifiers.union(XCTestPredicateDispatch.bindingNames)) == false ||
                     archived.hasArchivedAssociatedType)) ||
                  (version < 56 && (archived.identifierNames?.contains("run") == true ||
                     archived.identifierNames?.isDisjoint(with: XCTestSelectorDispatch.dispatchReferenceLabels) == false)) ||

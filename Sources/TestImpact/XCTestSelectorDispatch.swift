@@ -302,6 +302,7 @@ enum XCTestSelectorDispatch {
                             return "Unverified predicate argument factory " + name
                         }
                     }
+                    if proof.requiredBindings.contains("NSPredicate") { requiredSDKMembers.insert("init") }
                     requiredSDKMembers.formUnion(proof.requiredSDKMembers)
                     if !proof.requiredBindings.isEmpty || !proof.requiredMethods.isEmpty {
                         requiredPredicateBindings.formUnion(proof.requiredBindings)
@@ -337,7 +338,7 @@ enum XCTestSelectorDispatch {
         if !requiredSDKMembers.isEmpty {
             let revisions = [base, current.sources].map { revision in keys.compactMap { revision[$0] } }
             guard SDKTestHelperIsolation.memberBindingsUnshadowed(revisions: revisions, members: requiredSDKMembers,
-                sdkOwners: ["XCUIApplication", "XCUIElement", "XCUIElementQuery", "XCUIElementAttributes", "DateFormatter", "NSObject"]) else {
+                sdkOwners: ["XCUIApplication", "XCUIElement", "XCUIElementQuery", "XCUIElementAttributes", "DateFormatter", "NSPredicate", "NSObject"]) else {
                 return "Unverified SDK getter for a predicate argument."
             }
         }
