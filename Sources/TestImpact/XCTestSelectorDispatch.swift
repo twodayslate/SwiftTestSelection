@@ -15,9 +15,8 @@ enum XCTestSelectorDispatch {
         "forwardInvocation", "dlsym", "dictionaryWithValues", "dictionaryWithValuesForKeys"
     ]
     private static let selectorLabels: Set<String> = ["selector", "forSelector", "aSelector", "onMainThread", "forAction"]
-    private static let selectorCalls: Set<String> = ["value(forKey:)", "value(forKeyPath:)", "addTarget(_:action:for:)",
-                                                     "filter(using:)", "filtered(using:)"]
-    static let dispatchReferenceLabels = selectorLabels.union(["forKey", "forKeyPath", "action", "using"])
+    private static let selectorCalls: Set<String> = ["value(forKey:)", "value(forKeyPath:)", "addTarget(_:action:for:)"]
+    static let dispatchReferenceLabels = selectorLabels.union(["forKey", "forKeyPath", "action"])
     private static let selectorConstructors: Set<String> = ["Selector", "NSSelectorFromString", "sel_registerName", "sel_getUid"]
 
     static func needsSelectorLiterals(_ names: Set<String>?) -> Bool {
@@ -167,7 +166,9 @@ enum XCTestSelectorDispatch {
             if !node.dynamicDeclarations.isDisjoint(with: ["NSObject.value", "NSObject.dictionaryWithValues",
                                                           "NSExpression.expressionValue", "NSArray.filtered", "NSSet.filtered",
                                                           "NSMutableArray.filter", "NSMutableSet.filter", "NSOrderedSet.filtered",
-                                                          "NSMutableOrderedSet.filter"]) {
+                                                          "NSMutableOrderedSet.filter", "NSSortDescriptor.compare", "NSArray.sortedArray",
+                                                          "NSMutableArray.sort", "NSSet.sortedArray", "NSOrderedSet.sortedArray",
+                                                          "NSMutableOrderedSet.sort"]) {
                 return "Compiled exclusion can invoke a selector through key-value coding in " + node.name
             }
             if node.dynamicDeclarations.contains("NSPredicate.evaluate"),
@@ -245,12 +246,17 @@ enum XCTestSelectorDispatch {
                 }
                 let possibleShadows = identifiers.intersection(XCTestPredicateDispatch.bindingNames)
                 shadowedPredicateBindings.formUnion(snapshot.ownershipPredicateShadows ?? possibleShadows)
+                // Earlier snapshots recorded only NSPredicate, XCUIElement and map.
+                if (snapshot.parserVersion ?? 0) < 60 {
+                    let newNames = possibleShadows.intersection(["String", "Swift", "Sendable"])
+                    shadowedPredicateBindings.formUnion(snapshot.ownershipDeclaredNames?.intersection(newNames) ?? newNames)
+                }
                 if !identifiers.isDisjoint(with: XCTestPredicateDispatch.identifiers) {
                     func safeKeys(_ keys: Set<String>?) -> Bool {
                         keys?.contains(where: { $0.hasPrefix("test") || names.contains($0) }) == false
                     }
-                    guard let proof = snapshot.ownershipFoundationDispatch, safeKeys(proof.keys),
-                          proof.requiredEvaluatorTypes.allSatisfy({ XCTestPredicateDispatch.verifiesEvaluator($0, module: owner(key), in: revision, runnerKeys: keys) }),
+                    guard let proof = snapshot.ownershipDispatchAudit, safeKeys(proof.keys),
+                          proof.requiredMethods.allSatisfy({ XCTestPredicateDispatch.verifies($0, module: owner(key), in: revision, runnerKeys: keys) }),
                           proof.namedFormats.allSatisfy({ call in
                               if safeKeys(call.keys) { return true }
                               guard call.isOrdinaryFunction(module: owner(key), in: revision, runnerKeys: keys) else { return false }
@@ -259,7 +265,7 @@ enum XCTestSelectorDispatch {
                           }) else {
                         return "Unresolved or matching predicate selector in " + key
                     }
-                    if !proof.requiredBindings.isEmpty || !proof.requiredEvaluatorTypes.isEmpty {
+                    if !proof.requiredBindings.isEmpty || !proof.requiredMethods.isEmpty {
                         requiredPredicateBindings.formUnion(proof.requiredBindings)
                         predicateModules.insert(owner(key))
                     }
@@ -273,7 +279,7 @@ enum XCTestSelectorDispatch {
                 }
             }
             if !excluded.isEmpty, let head = current.sources[key], head.receiverPhysicalLocations == true,
-               let sites = head.ownershipFoundationDispatch?.foundationEvaluationSites {
+               let sites = head.ownershipDispatchAudit?.foundationEvaluationSites {
                 predicateSites[owner(key), default: []].formUnion(sites)
             }
         }

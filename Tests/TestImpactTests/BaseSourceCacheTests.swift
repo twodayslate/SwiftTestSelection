@@ -67,12 +67,12 @@ private struct SourceRepository {
     let repo = try SourceRepository()
     defer { try? FileManager.default.removeItem(at: repo.root) }
     let path = "Runner.swift", key = "UI:Runner.swift"
-    let text = #"let check = NSExpression(forKeyPath: "testInner")"#
+    let text = #"let order = NSSortDescriptor(key: "testInner", ascending: true)"#
     try repo.write(path, text)
     let head = try repo.commit()
     var archived = SwiftSourceSnapshot.parse(text, path: path, module: "UI")
-    archived.parserVersion = 58
-    archived.ownershipFoundationDispatch = nil
+    archived.parserVersion = 59
+    archived.ownershipDispatchAudit = nil
     var graph = XcodeTestGraph(targets: [], tests: [])
     graph.sources[key] = archived
     graph.mappings = .init(features: [])
@@ -81,9 +81,9 @@ private struct SourceRepository {
     try repo.write(path, text + " // different bytes")
     let other = try repo.commit()
     try graph.refreshLegacyComparisonSyntax(paths: ["Tests.swift"], revision: other, root: repo.root)
-    #expect(graph.sources[key]?.ownershipFoundationDispatch?.keys == nil)
+    #expect(graph.sources[key]?.ownershipDispatchAudit?.keys == nil)
     try graph.refreshLegacyComparisonSyntax(paths: ["Tests.swift"], revision: head, root: repo.root)
-    #expect(graph.sources[key]?.ownershipFoundationDispatch?.keys == ["testInner"])
+    #expect(graph.sources[key]?.ownershipDispatchAudit?.keys == ["testInner"])
 }
 
 @Test func legacySourceKeysRequireIndependentModuleOwnership() throws {

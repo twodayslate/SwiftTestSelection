@@ -19,9 +19,15 @@ enum XCTestPredicateDispatch {
         var requiredBindings: Set<String> = []
         var namedFormats: [NamedFormat] = []
         var foundationEvaluationSites: Set<String> = []
-        var evaluatorTypes: Set<String> = []
-        var requiredEvaluatorTypes: Set<String> = []
+        var declaredMethods: Set<ValueMethod> = []
+        var requiredMethods: Set<ValueMethod> = []
+        var markerBindings: [String: String] = [:]
         var defaultedFormatFunctions: [String: [Parameters]] = [:]
+    }
+
+    struct ValueMethod: Codable, Hashable, Sendable {
+        let receiver: String
+        let signature: String
     }
 
     struct Parameters: Codable, Equatable, Sendable {
@@ -65,14 +71,18 @@ enum XCTestPredicateDispatch {
                       !classes.keys.contains(where: { $0.split(separator: ".").last.map(String.init) == name }) else { return false }
                 if isUnqualified, key.hasPrefix(module + ":"), file.helperGlobalDeclarations?[name] == true,
                    (file.helperReferences?[signature]?.declarations.isEmpty == false ||
-                    file.ownershipFoundationDispatch?.defaultedFormatFunctions[name]?.contains { $0.accepts(argumentLabels) } == true) { hasFunction = true }
+                    file.ownershipDispatchAudit?.defaultedFormatFunctions[name]?.contains { $0.accepts(argumentLabels) } == true) { hasFunction = true }
             }
             return hasFunction
         }
     }
 
-    static let bindingNames: Set<String> = ["map", "XCUIElement", "NSPredicate"]
-    static let identifiers: Set<String> = ["format", "evaluate", "forKeyPath", "forFunction", "expressionValue", "using"]
+    static let bindingNames: Set<String> = ["map", "XCUIElement", "NSPredicate", "String", "Swift", "Sendable"]
+    // These APIs can interpret a string key or a supplied descriptor inside Foundation.
+    private static let collectionCalls = ["filter": "using:", "filtered": "using:", "sort": "using:",
+                                          "sortedArray": "using:", "compare": "_:to:"]
+    static let identifiers: Set<String> = Set(collectionCalls.keys).union(
+        ["format", "evaluate", "forKeyPath", "forFunction", "expressionValue", "using", "ascending", "keyPath", "predicate", "evaluatedWith", "XCTNSPredicateExpectation", "expectation"])
 
     // Generated and imported adapters can evaluate a predicate without a
     // matching Swift expression in the audited runner. Pair every compiled
@@ -88,31 +98,52 @@ enum XCTestPredicateDispatch {
         }
     }
 
-    // A predicate supplied by a caller may have no format in the runner. A
-    // block predicate executes its Swift closure, whose edges are already
-    // audited. Accept only an immediate constructor or a local immutable binding.
-    private static func isBlockPredicate(_ receiver: ExprSyntax, at call: FunctionCallExprSyntax) -> Bool {
-        func constructsBlock(_ expression: ExprSyntax?) -> Bool {
-            guard let constructor = expression?.as(FunctionCallExprSyntax.self),
-                  constructor.calledExpression.trimmedDescription == "NSPredicate" else { return false }
-            return constructor.arguments.isEmpty && constructor.trailingClosure != nil
+    // Only immutable locals in an enclosing statement list can carry a constructor
+    // to another expression. A matching declaration in a sibling scope is insufficient.
+    private static func binding(of receiver: ExprSyntax, at use: Syntax) -> TokenSyntax? {
+        guard let name = receiver.as(DeclReferenceExprSyntax.self)?.baseName.identifier?.name else { return nil }
+        var node = use.parent
+        var visibleStatements = Set<SyntaxIdentifier>()
+        while let ancestor = node {
+            if ancestor.is(CodeBlockItemListSyntax.self) { visibleStatements.insert(ancestor.id) }
+            if let function = ancestor.as(FunctionDeclSyntax.self) {
+                let bindings = function.tokens(viewMode: .sourceAccurate).filter {
+                    $0.identifier?.name == name && PrivateTestHelperSyntax.shadowsReservedName($0)
+                }
+                guard bindings.count == 1, let token = bindings.first else { return nil }
+                if function.signature.parameterClause.parameters.contains(where: { ($0.secondName ?? $0.firstName).id == token.id }) {
+                    return token
+                }
+                guard let pattern = token.parent?.as(IdentifierPatternSyntax.self),
+                      let binding = pattern.parent?.as(PatternBindingSyntax.self), binding.accessorBlock == nil,
+                      let variable = binding.parent?.parent?.as(VariableDeclSyntax.self), variable.bindingSpecifier.text == "let",
+                      variable.attributes.isEmpty, variable.endPosition <= use.position,
+                      let list = variable.parent?.parent, visibleStatements.contains(list.id)
+                else { return nil }
+                return token
+            }
+            node = ancestor.parent
         }
-        if constructsBlock(receiver) { return true }
-        guard let name = receiver.as(DeclReferenceExprSyntax.self)?.baseName.identifier?.name else { return false }
-        var ancestor = call.parent
-        while let node = ancestor, !node.is(FunctionDeclSyntax.self) {
-            defer { ancestor = node.parent }
-            guard let statement = node.as(CodeBlockItemSyntax.self),
-                  let statements = statement.parent?.as(CodeBlockItemListSyntax.self) else { continue }
-            let beforeUse = statement.tokens(viewMode: .sourceAccurate).prefix { $0.position < receiver.position }
-            guard !beforeUse.contains(where: { $0.identifier?.name == name }) else { return false }
-            guard let item = statements.prefix(while: { $0.id != statement.id }).last,
-                  let variable = item.item.as(VariableDeclSyntax.self), variable.bindingSpecifier.text == "let",
-                  variable.attributes.isEmpty, variable.bindings.count == 1, let binding = variable.bindings.first,
-                  binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.identifier?.name == name else { continue }
-            return constructsBlock(binding.initializer?.value)
-        }
-        return false
+        return nil
+    }
+
+    private static func localConstructor(_ receiver: ExprSyntax, at use: Syntax) -> FunctionCallExprSyntax? {
+        if let direct = receiver.as(FunctionCallExprSyntax.self) { return direct }
+        guard let local = binding(of: receiver, at: use)?.parent?.parent?.as(PatternBindingSyntax.self),
+              let call = local.initializer?.value.as(FunctionCallExprSyntax.self),
+              local.typeAnnotation == nil || local.typeAnnotation?.type.trimmedDescription == call.calledExpression.trimmedDescription
+        else { return nil }
+        return call
+    }
+
+    private static func isAuditedPredicate(_ predicate: ExprSyntax, at use: Syntax) -> Bool {
+        guard let call = localConstructor(predicate, at: use), call.calledExpression.trimmedDescription == "NSPredicate",
+              call.additionalTrailingClosures.isEmpty else { return false }
+        if call.arguments.isEmpty { return call.trailingClosure != nil }
+        guard call.trailingClosure == nil, let first = call.arguments.first else { return false }
+        // The format pass independently records every key in both source revisions.
+        return first.label?.identifier?.name == "format" ||
+            (call.arguments.count == 1 && first.label?.identifier?.name == "value")
     }
 
     private static func isElementParameter(_ subject: ExprSyntax) -> Bool {
@@ -190,64 +221,59 @@ enum XCTestPredicateDispatch {
 
     // A project value type cannot inherit Foundation's predicate implementation.
     // Its constructor must resolve to this declaration independently in each revision.
-    private static func evaluatorTypes(in identifiers: [String: [TokenSyntax]]) -> Set<String> {
-        Set((identifiers["evaluate"] ?? []).compactMap { token in
-            guard let method = token.parent?.as(FunctionDeclSyntax.self), method.name.id == token.id,
-                  method.signature.parameterClause.parameters.first?.firstName.text == "with",
-                  let type = method.parent?.parent?.parent?.parent?.as(StructDeclSyntax.self),
-                  type.parent?.parent?.parent?.is(SourceFileSyntax.self) == true,
-                  type.attributes.isEmpty, type.inheritanceClause == nil,
+    private static func recordValueMethods(in identifiers: [String: [TokenSyntax]], tree: SourceFileSyntax,
+                                           evidence: inout Evidence) {
+        for item in tree.statements {
+            guard let type = item.item.as(StructDeclSyntax.self), type.attributes.isEmpty,
                   let name = type.name.identifier?.name,
                   identifiers[name]?.filter(PrivateTestHelperSyntax.shadowsReservedName).map(\.id) == [type.name.id]
-            else { return nil }
-            return name
-        })
+            else { continue }
+            if let inherited = type.inheritanceClause {
+                guard inherited.inheritedTypes.count == 1, let protocolType = inherited.inheritedTypes.first?.type,
+                      SDKTestHelperSyntax.callerImportsSupported(tree) else { continue }
+                let spelling = protocolType.trimmedDescription
+                switch spelling {
+                case "Sendable", "@unchecked Sendable": evidence.markerBindings[name] = "Sendable"
+                case "Swift.Sendable", "@unchecked Swift.Sendable": evidence.markerBindings[name] = "Swift"
+                default: continue
+                }
+            }
+            for member in type.memberBlock.members {
+                guard let method = member.decl.as(FunctionDeclSyntax.self), let base = method.name.identifier?.name,
+                      let labels = base == "evaluate" ? "with:" : collectionCalls[base] else { continue }
+                let signature = SDKTestHelperSyntax.signature(method)
+                if signature == base + "(" + labels + ")" {
+                    evidence.declaredMethods.insert(.init(receiver: name, signature: signature))
+                }
+            }
+        }
     }
 
-    static func verifiesEvaluator(_ name: String, module: String, in sources: [String: SwiftSourceSnapshot],
-                                  runnerKeys: Set<String>) -> Bool {
+    static func verifies(_ method: ValueMethod, module: String, in sources: [String: SwiftSourceSnapshot],
+                         runnerKeys: Set<String>) -> Bool {
         var found = false
         for key in runnerKeys {
-            guard let file = sources[key], file.identifierNames?.contains(name) != false,
-                  file.ownershipDeclaredNames?.contains(name) != false else { continue }
-            guard !found, key.hasPrefix(module + ":"), file.ownershipFoundationDispatch?.evaluatorTypes.contains(name) == true
-            else { return false }
+            guard let file = sources[key], file.identifierNames?.contains(method.receiver) != false,
+                  file.ownershipDeclaredNames?.contains(method.receiver) != false else { continue }
+            guard !found, key.hasPrefix(module + ":"), let proof = file.ownershipDispatchAudit,
+                  proof.declaredMethods.contains(method) else { return false }
+            if let marker = proof.markerBindings[method.receiver],
+               runnerKeys.contains(where: { key in
+                   guard let source = sources[key], source.identifierNames?.contains(marker) != false else { return false }
+                   return source.ownershipDeclaredNames?.contains(marker) != false
+               }) { return false }
             found = true
         }
         return found
     }
 
-    private static func receiverType(_ receiver: ExprSyntax?, at call: FunctionCallExprSyntax) -> String? {
-        func constructedType(_ expression: ExprSyntax?) -> String? {
-            expression?.as(FunctionCallExprSyntax.self)?.calledExpression.as(DeclReferenceExprSyntax.self)?.baseName.identifier?.name
+    private static func receiverType(_ receiver: ExprSyntax?, at use: Syntax) -> String? {
+        guard let receiver else { return nil }
+        if let constructor = localConstructor(receiver, at: use) {
+            return constructor.calledExpression.as(DeclReferenceExprSyntax.self)?.baseName.identifier?.name
         }
-        if let type = constructedType(receiver) { return type }
-        guard let name = receiver?.as(DeclReferenceExprSyntax.self)?.baseName.identifier?.name else { return nil }
-        var node = call.parent
-        var visibleStatements = Set<SyntaxIdentifier>()
-        while let ancestor = node {
-            if ancestor.is(CodeBlockItemListSyntax.self) { visibleStatements.insert(ancestor.id) }
-            if let function = ancestor.as(FunctionDeclSyntax.self) {
-                let bindings = function.tokens(viewMode: .sourceAccurate).filter {
-                    $0.identifier?.name == name && PrivateTestHelperSyntax.shadowsReservedName($0)
-                }
-                guard bindings.count == 1, let token = bindings.first else { return nil }
-                if let input = function.signature.parameterClause.parameters.first(where: { ($0.secondName ?? $0.firstName).id == token.id }) {
-                    return input.type.as(IdentifierTypeSyntax.self)?.name.identifier?.name
-                }
-                guard let pattern = token.parent?.as(IdentifierPatternSyntax.self),
-                      let binding = pattern.parent?.as(PatternBindingSyntax.self), binding.accessorBlock == nil,
-                      let variable = binding.parent?.parent?.as(VariableDeclSyntax.self), variable.bindingSpecifier.text == "let",
-                      variable.attributes.isEmpty, variable.endPosition <= call.position,
-                      let list = variable.parent?.parent, visibleStatements.contains(list.id)
-                else { return nil }
-                guard let type = constructedType(binding.initializer?.value),
-                      binding.typeAnnotation == nil || binding.typeAnnotation?.type.trimmedDescription == type else { return nil }
-                return type
-            }
-            node = ancestor.parent
-        }
-        return nil
+        return binding(of: receiver, at: use)?.parent?.as(FunctionParameterSyntax.self)?
+            .type.as(IdentifierTypeSyntax.self)?.name.identifier?.name
     }
 
     private static func hasOpaqueEvaluation(in identifiers: [String: [TokenSyntax]], locations: SourceLocationConverter,
@@ -259,21 +285,21 @@ enum XCTestPredicateDispatch {
             // A stored evaluator can receive the test object at a later call.
             guard let call = expression.parent?.as(FunctionCallExprSyntax.self), call.calledExpression.id == expression.id else {
                 if let labels = reference.argumentNames {
-                    if labels.arguments.first?.name.text == "with" { return true }
+                    if labels.arguments.first?.name.identifier?.name == "with" { return true }
                 } else if member != nil { return true }
                 continue
             }
             guard call.arguments.first?.label?.identifier?.name == "with" else { continue }
             guard let subject = call.arguments.first?.expression, call.arguments.count == 1 else { return true }
-            if let receiver = member?.base, isBlockPredicate(receiver, at: call) {
+            if let receiver = member?.base, isAuditedPredicate(receiver, at: Syntax(call)) {
                 evidence.requiredBindings.insert("NSPredicate")
             } else if isElementParameter(subject) {
                 evidence.requiredBindings.insert("XCUIElement")
             } else if isElementProjection(subject, in: identifiers) {
                 evidence.requiredBindings.formUnion(["XCUIElement", "map"])
             } else {
-                guard let type = receiverType(member?.base, at: call), type != "NSPredicate" else { return true }
-                evidence.requiredEvaluatorTypes.insert(type)
+                guard let type = receiverType(member?.base, at: Syntax(call)), type != "NSPredicate" else { return true }
+                evidence.requiredMethods.insert(.init(receiver: type, signature: "evaluate(with:)"))
                 continue
             }
             evidence.foundationEvaluationSites.insert(SDKReceiverCallSyntax.point(for: token, locations: locations, path: path))
@@ -281,20 +307,86 @@ enum XCTestPredicateDispatch {
         return false
     }
 
+    private static func auditExpectations(in identifiers: [String: [TokenSyntax]], evidence: inout Evidence) -> Bool {
+        // A stored constructor, metatype or XCTestCase method can receive an
+        // opaque predicate later, after the argument labels have disappeared.
+        for token in identifiers["XCTNSPredicateExpectation"] ?? [] {
+            guard let reference = token.parent?.as(DeclReferenceExprSyntax.self) else { return false }
+            let qualified = reference.parent?.as(MemberAccessExprSyntax.self).flatMap { $0.declName.id == reference.id ? Syntax($0) : nil }
+            var factory = qualified ?? Syntax(reference)
+            if let member = factory.parent?.as(MemberAccessExprSyntax.self), member.declName.baseName.text == "init" {
+                factory = Syntax(member)
+            }
+            guard let call = factory.parent?.as(FunctionCallExprSyntax.self), call.calledExpression.id == factory.id else { return false }
+        }
+        for token in identifiers["expectation"] ?? [] {
+            guard let ref = token.parent?.as(DeclReferenceExprSyntax.self), ref.argumentNames == nil else { continue }
+            let qualified = ref.parent?.as(MemberAccessExprSyntax.self).flatMap { $0.declName.id == ref.id ? Syntax($0) : nil }
+            let use = qualified ?? Syntax(ref)
+            if let call = use.parent?.as(FunctionCallExprSyntax.self), call.calledExpression.id == use.id { continue }
+            if qualified != nil || binding(of: ExprSyntax(ref), at: use) == nil { return false }
+        }
+        // XCTest evaluates the supplied predicate internally. An archived or
+        // caller-supplied predicate can hide every selector from the source inventory.
+        for label in ["predicate", "evaluatedWith"] {
+            for token in identifiers[label] ?? [] {
+                if let argument = token.parent?.as(DeclNameArgumentSyntax.self),
+                   let labels = argument.parent?.parent?.as(DeclNameArgumentsSyntax.self),
+                   labels.arguments.contains(where: { $0.name.identifier?.name == "object" || $0.name.identifier?.name == "evaluatedWith" }) {
+                    return false
+                }
+                guard let argument = token.parent?.as(LabeledExprSyntax.self), argument.label?.id == token.id,
+                      let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self), let first = call.arguments.first else { continue }
+                let labels = call.arguments.map { $0.label?.identifier?.name }
+                guard labels.starts(with: ["predicate", "object"]) || labels.starts(with: ["for", "evaluatedWith"]) else { continue }
+                guard isAuditedPredicate(first.expression, at: Syntax(call)) else { return false }
+                evidence.requiredBindings.insert("NSPredicate")
+            }
+        }
+        return true
+    }
+
     static func evidence(in identifiers: [String: [TokenSyntax]], tree: SourceFileSyntax,
                          locations: SourceLocationConverter, path: String) -> Evidence? {
         var evidence = Evidence()
-        evidence.evaluatorTypes = evaluatorTypes(in: identifiers)
+        recordValueMethods(in: identifiers, tree: tree, evidence: &evidence)
+        // A declaration alone performs no dispatch. Bind ordinary Swift calls and
+        // stored methods to their value type; unresolved SDK consumers retain fallback.
+        for (name, labels) in collectionCalls {
+            for token in identifiers[name] ?? [] {
+                guard let reference = token.parent?.as(DeclReferenceExprSyntax.self) else { continue }
+                let member = reference.parent?.as(MemberAccessExprSyntax.self).flatMap { $0.declName.id == reference.id ? $0 : nil }
+                let use = member.map(Syntax.init) ?? Syntax(reference)
+                if let call = use.parent?.as(FunctionCallExprSyntax.self), call.calledExpression.id == use.id {
+                    let supplied = call.arguments.map { ($0.label?.identifier?.name ?? "_") + ":" }.joined()
+                    guard supplied == labels else { continue }
+                } else if let arguments = reference.argumentNames {
+                    guard SDKTestHelperSyntax.canonicalName(arguments.arguments.map { ($0.name.identifier?.name ?? $0.name.text) + ":" }.joined()) == labels else { continue }
+                } else if member == nil { continue }
+                guard let type = receiverType(member?.base, at: use) else { return nil }
+                evidence.requiredMethods.insert(.init(receiver: type, signature: name + "(" + labels + ")"))
+            }
+        }
+        // NSSortDescriptor can be constructed through an alias or contextual .init.
+        // Its string key is also used when a descriptor escapes into a collection.
+        for token in identifiers["ascending"] ?? [] {
+            if let label = token.parent?.as(DeclNameArgumentSyntax.self),
+               let labels = label.parent?.parent?.as(DeclNameArgumentsSyntax.self),
+               labels.arguments.first?.name.identifier?.name == "key" { return nil }
+            guard let argument = token.parent?.as(LabeledExprSyntax.self), argument.label?.id == token.id,
+                  let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self),
+                  let key = call.arguments.first, key.label?.identifier?.name == "key" else { continue }
+            guard let keys = literalKeyPath(key.expression) else { return nil }
+            evidence.keys.formUnion(keys)
+        }
         // Key-path expressions can be evaluated by Foundation inside a collection.
         // Inspect the origin, including contextual initializers and initializer references.
-        for token in identifiers["forKeyPath"] ?? [] {
+        for token in (identifiers["forKeyPath"] ?? []) + (identifiers["keyPath"] ?? []) {
             if token.parent?.is(DeclNameArgumentSyntax.self) == true { return nil }
             guard let argument = token.parent?.as(LabeledExprSyntax.self), argument.label?.id == token.id else { continue }
-            guard let literal = argument.expression.as(StringLiteralExprSyntax.self), literal.segments.count == 1,
-                  let segment = literal.segments.first?.as(StringSegmentSyntax.self) else { return nil }
-            let parts = segment.content.text.components(separatedBy: ".")
-            guard parts.allSatisfy({ $0.range(of: #"^[a-zA-Z_][a-zA-Z_0-9]*$"#, options: .regularExpression) != nil }) else { return nil }
-            evidence.keys.formUnion(parts)
+            if argument.expression.is(KeyPathExprSyntax.self) { continue }
+            guard let keys = literalKeyPath(argument.expression) else { return nil }
+            evidence.keys.formUnion(keys)
         }
         // An expression supplied by another caller or a function expression may invoke an arbitrary selector.
         if identifiers["expressionValue"]?.contains(where: { $0.parent?.is(DeclReferenceExprSyntax.self) == true }) == true ||
@@ -309,7 +401,8 @@ enum XCTestPredicateDispatch {
         }
         guard !hasOpaqueEvaluation(in: identifiers, locations: locations, path: path, evidence: &evidence) else { return nil }
         lazy var supportedImports = SDKTestHelperSyntax.callerImportsSupported(tree)
-        guard (evidence.requiredBindings.isEmpty && evidence.requiredEvaluatorTypes.isEmpty) || supportedImports else { return nil }
+        guard (evidence.requiredBindings.isEmpty && evidence.requiredMethods.isEmpty) || supportedImports else { return nil }
+        guard auditExpectations(in: identifiers, evidence: &evidence) else { return nil }
         for token in identifiers["format"] ?? [] {
             // A stored initializer has no format expression at the reference site.
             if let label = token.parent?.as(DeclNameArgumentSyntax.self),
@@ -317,13 +410,24 @@ enum XCTestPredicateDispatch {
                labels.arguments.first?.id == label.id,
                let reference = labels.parent?.as(DeclReferenceExprSyntax.self), reference.baseName.text == "init" {
                 let type = reference.parent?.as(MemberAccessExprSyntax.self)?.base?.trimmedDescription
-                if type != "String" && type != "Swift.String" { return nil }
+                guard let type, let binding = stringBinding(type), supportedImports else { return nil }
+                evidence.requiredBindings.insert(binding)
             }
             guard let argument = token.parent?.as(LabeledExprSyntax.self), argument.label?.id == token.id,
                   let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self),
                   call.arguments.first?.id == argument.id else { continue }
             // An implicit initializer or a type alias may construct an NSPredicate.
-            if ["String", "Swift.String", "String.init", "Swift.String.init"].contains(call.calledExpression.trimmedDescription) { continue }
+            if let binding = stringBinding(call.calledExpression.trimmedDescription) {
+                // With other imports in scope the spelling alone cannot prove a
+                // String initializer. A plain numeric printf template still
+                // exposes every possible identifier, even through a type alias.
+                if !supportedImports {
+                    guard let words = printfTemplateWords(argument.expression) else { return nil }
+                    evidence.keys.formUnion(words)
+                }
+                evidence.requiredBindings.insert(binding)
+                continue
+            }
             let keys = literalKeys(argument.expression)
             let bare = call.calledExpression.as(DeclReferenceExprSyntax.self)
             if let name = (bare?.baseName ?? call.calledExpression.as(MemberAccessExprSyntax.self)?.declName.baseName)?.identifier?.name,
@@ -344,6 +448,33 @@ enum XCTestPredicateDispatch {
             evidence.keys.formUnion(keys)
         }
         return evidence
+    }
+
+    private static func stringBinding(_ spelling: String) -> String? {
+        switch SDKTestHelperSyntax.canonicalName(spelling) {
+        case "String", "String.init": return "String"
+        case "Swift.String", "Swift.String.init": return "Swift"
+        default: return nil
+        }
+    }
+
+    private static func printfTemplateWords(_ expression: ExprSyntax) -> Set<String>? {
+        guard let literal = expression.as(StringLiteralExprSyntax.self), literal.segments.count == 1,
+              let segment = literal.segments.first?.as(StringSegmentSyntax.self) else { return nil }
+        let template = segment.content.text
+        // Only literal words, punctuation and numeric conversions. This excludes
+        // predicate operators, calls, substitutions, object arguments and escapes.
+        guard template.range(of: #"^(?:[a-zA-Z_0-9.-]|%[0-9]*(?:\.[0-9]+)?[diuf])+$"#,
+                             options: .regularExpression) != nil else { return nil }
+        return Set(template.split { !$0.isLetter && !$0.isNumber && $0 != "_" }.map(String.init))
+    }
+
+    private static func literalKeyPath(_ expression: ExprSyntax) -> Set<String>? {
+        guard let literal = expression.as(StringLiteralExprSyntax.self), literal.segments.count == 1,
+              let segment = literal.segments.first?.as(StringSegmentSyntax.self) else { return nil }
+        let parts = segment.content.text.components(separatedBy: ".")
+        guard parts.allSatisfy({ $0.range(of: #"^[a-zA-Z_][a-zA-Z_0-9]*$"#, options: .regularExpression) != nil }) else { return nil }
+        return Set(parts)
     }
 
     private static func literalKeys(_ expression: ExprSyntax) -> Set<String>? {

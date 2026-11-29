@@ -1966,8 +1966,13 @@ as `%K`, and formats outside the supported literal comparisons retain coverage.
 The audit checks the object supplied to `evaluate(with:)`, including aliases and
 function arguments. It can verify a local block predicate or a stored UI element
 read from a typed array. It also checks Foundation key-path expressions, including
-expressions evaluated inside a collection filter. A Swift struct's own
-`evaluate(with:)` method can be identified from its receiver. Ordinary Swift
+expressions evaluated inside a collection filter, and the string keys of
+`NSSortDescriptor`. A predicate passed to an XCTest expectation must have a
+visible constructor, either at the call or in an immutable local binding.
+An archived or caller-supplied predicate retains coverage. The audit checks for
+shadowed names such as `typealias String = NSPredicate` before accepting string
+formatting. It recognizes a Swift struct's own `evaluate(with:)` and collection
+methods such as `filtered(using:)`, including on structs conforming to `Sendable`. Ordinary Swift
 formatting functions can omit defaulted arguments at the call site.
 Supported members are private instance helpers or test methods in final classes.
 Swift backticks are optional when naming a declaration in the mapping.
