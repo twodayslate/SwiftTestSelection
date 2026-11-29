@@ -270,7 +270,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Bump when parsing or supplemental syntax evidence changes; nil archives
     /// must be reparsed from Git rather than substituted for historical syntax.
     var indexedActor: IndexedActorLocations?
-    static let currentParserVersion = 57
+    static let currentParserVersion = 58
     /// Older snapshots can recover this inventory from Git while retaining their original parser version.
     var macroInputVersion: Int? = nil
     /// Ordinary module imports can only look up publicly visible Swift macros.
@@ -398,7 +398,8 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     public var superclasses: [String: [String]]? = nil
     /// Optional proof inventory; older captures conservatively decline isolation.
     var ownershipReferencesDispatchMethod: Bool? = nil
-    var ownershipPredicateKeys: Set<String>? = nil
+    var ownershipPredicateEvidence: XCTestPredicateDispatch.Evidence? = nil
+    var ownershipPredicateShadows: Set<String>? = nil
     var ownershipMayRunTests: Bool? = nil
     var ownershipSelectorLiterals: Set<String>? = nil
     public var identifierNames: Set<String>? = nil
@@ -496,8 +497,9 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
             result.ownershipReferencesDispatchMethod = XCTestSelectorDispatch.referencesDispatchMethod(identifiers)
         }
         if result.identifierNames?.isDisjoint(with: XCTestPredicateDispatch.identifiers) == false {
-            result.ownershipPredicateKeys = XCTestPredicateDispatch.keys(in: identifiers)
+            result.ownershipPredicateEvidence = XCTestPredicateDispatch.evidence(in: identifiers, tree: tree)
         }
+        result.ownershipPredicateShadows = XCTestPredicateDispatch.shadowedBindings(in: identifiers)
         result.ownershipMayRunTests = identifiers["run"].map(XCTestSelectorDispatch.mayRunTests)
         if XCTestSelectorDispatch.needsSelectorLiterals(result.identifierNames) {
             result.ownershipSelectorLiterals = XCTestSelectorDispatch.literalSelectors(identifiers)
@@ -769,6 +771,9 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
             }
             if let function = node.as(FunctionDeclSyntax.self), ["!", "==", "!=", "&&", "||"].contains(function.name.text) {
                 result.sdkHelperNamesUnshadowed = false
+            }
+            if let associated = node.as(AssociatedTypeDeclSyntax.self) {
+                result.ownershipPredicateShadows?.insert(associated.name.identifier?.name ?? associated.name.text)
             }
             if let alias = node.as(TypeAliasDeclSyntax.self) {
                 result.typeAliases!.insert(([module] + scope + [alias.name.text]).joined(separator: "."))

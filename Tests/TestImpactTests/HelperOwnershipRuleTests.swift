@@ -272,7 +272,7 @@ func removedHelperRetainsIndirectTestCallers(chain: String) throws {
     #expect(!covered.selectedTests.contains(other))
 }
 
-@Test(arguments: ["implicit", "selector", "base selector", "head selector", "base suite", "head suite", "base KVC", "head KVC", "base predicate", "head predicate", "autoclosure", "lazy local", "computed local"])
+@Test(arguments: ["implicit", "selector", "base selector", "head selector", "base suite", "head suite", "base KVC", "head KVC", "base predicate", "head predicate", "base alias", "head alias", "autoclosure", "lazy local", "computed local"])
 func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -297,6 +297,14 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
             } else {
                 call = base ? "" : #"let check = NSPredicate(format: "%K == nil", "testInner").evaluate(with:); _ = check(self)"#
             }
+        }
+        else if scenario.hasSuffix("alias") {
+            call = (base == (scenario == "base alias")) ? """
+                let subject = self
+                let predicate = NSComparisonPredicate(leftExpression: NSExpression(forKeyPath: "testInner"),
+                    rightExpression: NSExpression(forConstantValue: nil), modifier: .direct, type: .equalTo, options: [])
+                _ = predicate.evaluate(with: subject)
+                """ : ""
         }
         else if deferred { call = "pending?()" }
         else { call = dynamic ? #"_ = perform(NSSelectorFromString("testInner"))"# : "" }
@@ -403,7 +411,7 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         ("let evaluate = 1; let text = evaluate.description", []),
         ("func poll() { let p = NSPredicate { _, _ in true }; if p.evaluate(with: self) {} }", []),
     ] {
-        #expect(snapshot(source, module: "Support").ownershipPredicateKeys == expected)
+        #expect(snapshot(source, module: "Support").ownershipPredicateEvidence?.keys == expected)
     }
     for source in [#"let p = NSPredicate(format: "nested.helper == nil")"#,
                    #"let p: NSPredicate = .init(format: "%K == nil", key)"#,
@@ -417,6 +425,15 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         old["Support:Support.swift"] = snapshot(source, module: "Support")
         #expect(blocker(old)?.contains("predicate selector") == true, "\(source)")
     }
+    graph.dependencies = DependencyGraph()
+    graph.dependencies?.compilerImplicitImports = ["UI": [], "Support": []]
+    let ordinary = #"func render(format: String) -> String { format }; let s = render(format: "compact")"#
+    var formatted = graph.sources
+    formatted["Support:Support.swift"] = snapshot(ordinary, module: "Support")
+    #expect(blocker(formatted) == nil)
+    // A nested type alias in another file can shadow a visible free function.
+    formatted["UI:UI.swift"] = snapshot("import Support\nextension Owner { typealias render = NSPredicate }", module: "UI")
+    #expect(blocker(formatted) != nil)
     for expression in [#"let s: Selector = "testInner""#, "let s = NSSelectorFromString(name)",
                        #"let s: Selector = "helper""#, "func relay(_ s: Selector) {}", "let send = service.perform"] {
         var old = graph.sources
@@ -461,6 +478,40 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Other/testDay()"], graph: dependencies) == nil)
     #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Notes/testOuter()"], graph: dependencies,
                                                    predicateSites: ["Support": [point]]) == nil)
+}
+
+@Test func predicateSubjectsRequirePositiveEvidence() {
+    func parse(_ source: String) -> SwiftSourceSnapshot {
+        SwiftSourceSnapshot.parse(source, path: "UI.swift", module: "UI")
+    }
+    let reader = """
+    import XCTest
+    struct Condition { let element: XCUIElement; let predicate: NSPredicate }
+    func checks(_ inputs: [Condition]) -> [() -> Bool] {
+        inputs.map { row in { row.predicate.evaluate(with: row.element) } }
+    }
+    """
+    #expect(parse(reader).ownershipPredicateEvidence?.requiredBindings == ["XCUIElement", "map"])
+    #expect(parse("func check(_ p: NSPredicate, item: XCUIElement) { _ = p.evaluate(with: item) }")
+        .ownershipPredicateEvidence?.requiredBindings == ["XCUIElement"])
+    for source in [reader.replacingOccurrences(of: "element: XCUIElement", with: "element: XCTestCase"),
+                   reader.replacingOccurrences(of: "let element", with: "var element"),
+                   reader.replacingOccurrences(of: "row.predicate.evaluate", with: "let row = makeRow(); return row.predicate.evaluate"),
+                   "func check(_ p: NSPredicate, subject: Any) { _ = p.evaluate(with: subject) }",
+                   "func check(_ p: NSPredicate) { let alias = self; _ = p.evaluate(with: alias) }",
+                   "func check(_ p: NSPredicate) { _ = p.evaluate(with: makeSubject()) }"] {
+        #expect(parse(source).ownershipPredicateEvidence == nil, "\(source)")
+    }
+    let call = parse(#"let text = render(format: "compact")"#).ownershipPredicateEvidence?.namedFormats.first
+    let declarations = ["UI:Caller.swift": parse(#"let text = render(format: "compact")"#),
+                        "UI:Formatter.swift": parse("func render(format: String) -> String { format }")]
+    #expect(call?.isOrdinaryFunction(module: "UI", in: declarations, runnerKeys: Set(declarations.keys)) == true)
+    var conflicting = declarations
+    conflicting["UI:Renderer.swift"] = parse("protocol Renderer { associatedtype render = NSPredicate }")
+    #expect(call?.isOrdinaryFunction(module: "UI", in: conflicting, runnerKeys: Set(conflicting.keys)) == false)
+    #expect(call?.isOrdinaryFunction(module: "Other", in: declarations, runnerKeys: Set(declarations.keys)) == false)
+    #expect(parse("extension Array { func map(_ f: (XCTestCase) -> Bool) {} }").ownershipPredicateShadows == ["map"])
+    #expect(parse("typealias XCUIElement = XCTestCase").ownershipPredicateShadows == ["XCUIElement"])
 }
 
 @Test func helperOwnershipRejectsEscapesDynamicDispatchAndLifecycle() throws {

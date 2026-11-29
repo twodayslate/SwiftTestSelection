@@ -214,6 +214,9 @@ enum XCTestSelectorDispatch {
                 path.hasSuffix(".swift") && current.sources[owner + ":" + path] != nil
             }) else { return "Incomplete source inventory for XCTest selector dispatch in " + target.name }
         }
+        var requiredPredicateBindings = Set<String>()
+        var shadowedPredicateBindings = Set<String>()
+        var predicateModules = Set<String>()
         var predicateSites: [String: Set<String>] = [:]
         for key in keys.sorted() {
             let path = String(key.dropFirst(owner(key).count + 1))
@@ -222,7 +225,8 @@ enum XCTestSelectorDispatch {
                   base[key] != nil || evidence.addedOnlySourcePaths.contains(path) else {
                 return "Missing Git-authenticated runner source for " + key
             }
-            for snapshot in [base[key], current.sources[key]].compactMap({ $0 }) {
+            for revision in [base, current.sources] {
+                guard let snapshot = revision[key] else { continue }
                 guard snapshot.diagnostics.isEmpty, let identifiers = snapshot.identifierNames,
                       let references = snapshot.helperReferences else {
                     return "Missing XCTest selector evidence in " + key
@@ -235,10 +239,24 @@ enum XCTestSelectorDispatch {
                     (!identifiers.isDisjoint(with: dispatchReferenceLabels) && snapshot.ownershipReferencesDispatchMethod != false) {
                     return "Possible runtime XCTest selector invocation in " + key
                 }
+                let possibleShadows = identifiers.intersection(XCTestPredicateDispatch.bindingNames)
+                shadowedPredicateBindings.formUnion(snapshot.ownershipPredicateShadows ?? possibleShadows)
                 if !identifiers.isDisjoint(with: XCTestPredicateDispatch.identifiers) {
-                    guard let keys = snapshot.ownershipPredicateKeys,
-                          !keys.contains(where: { $0.hasPrefix("test") || names.contains($0) }) else {
+                    func safeKeys(_ keys: Set<String>?) -> Bool {
+                        keys?.contains(where: { $0.hasPrefix("test") || names.contains($0) }) == false
+                    }
+                    guard let proof = snapshot.ownershipPredicateEvidence, safeKeys(proof.keys),
+                          proof.namedFormats.allSatisfy({ call in
+                              if safeKeys(call.keys) { return true }
+                              guard call.isOrdinaryFunction(module: owner(key), in: revision, runnerKeys: keys) else { return false }
+                              predicateModules.insert(owner(key))
+                              return true
+                          }) else {
                         return "Unresolved or matching predicate selector in " + key
+                    }
+                    if !proof.requiredBindings.isEmpty {
+                        requiredPredicateBindings.formUnion(proof.requiredBindings)
+                        predicateModules.insert(owner(key))
                     }
                 }
                 if needsSelectorLiterals(identifiers) {
@@ -257,6 +275,9 @@ enum XCTestSelectorDispatch {
                 }
             }
         }
+        guard requiredPredicateBindings.isDisjoint(with: shadowedPredicateBindings),
+              predicateModules.allSatisfy({ current.dependencies?.compilerImplicitImports?[$0]?.isSubset(of: SDKTestHelperSyntax.trustedCallerModules) == true })
+        else { return "Unverified predicate bindings in the XCTest runner." }
         guard !excluded.isEmpty else { return nil }
         guard let graph = current.dependencies else { return "Missing compiled XCTest selector evidence." }
         return compilerBlocker(excluded: excluded, graph: graph, predicateSites: predicateSites)

@@ -111,7 +111,7 @@ extension XcodeTestGraph {
             let touched = paths.contains(id.path)
             let refreshOwnership = version < 54 && reviewedFiles.contains(id.path)
             let refreshDispatch = comparingSwift && !reviewedFiles.isEmpty &&
-                ((version < 57 && archived.identifierNames?.isDisjoint(with: XCTestPredicateDispatch.identifiers) == false) ||
+                ((version < 58 && archived.identifierNames?.isDisjoint(with: XCTestPredicateDispatch.identifiers.union(XCTestPredicateDispatch.bindingNames)) == false) ||
                  (version < 56 && (archived.identifierNames?.contains("run") == true ||
                     archived.identifierNames?.isDisjoint(with: XCTestSelectorDispatch.dispatchReferenceLabels) == false)) ||
                  (version < 53 && XCTestSelectorDispatch.needsSelectorLiterals(archived.identifierNames)))
@@ -128,7 +128,8 @@ extension XcodeTestGraph {
                   parsed.diagnostics.isEmpty, let parsedBlobs = parsed.sourceBlobIDs, !blobs.isDisjoint(with: parsedBlobs) else { continue }
             if refreshDispatch {
                 archived.ownershipReferencesDispatchMethod = parsed.ownershipReferencesDispatchMethod
-                archived.ownershipPredicateKeys = parsed.ownershipPredicateKeys
+                archived.ownershipPredicateEvidence = parsed.ownershipPredicateEvidence
+                archived.ownershipPredicateShadows = parsed.ownershipPredicateShadows
                 archived.ownershipMayRunTests = parsed.ownershipMayRunTests
                 archived.ownershipSelectorLiterals = parsed.ownershipSelectorLiterals
                 sources[key] = archived

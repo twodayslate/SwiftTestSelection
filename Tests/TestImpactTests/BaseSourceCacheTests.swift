@@ -71,8 +71,8 @@ private struct SourceRepository {
     try repo.write(path, text)
     let head = try repo.commit()
     var archived = SwiftSourceSnapshot.parse(text, path: path, module: "UI")
-    archived.parserVersion = 56
-    archived.ownershipPredicateKeys = nil
+    archived.parserVersion = 57
+    archived.ownershipPredicateEvidence = nil
     var graph = XcodeTestGraph(targets: [], tests: [])
     graph.sources[key] = archived
     graph.mappings = .init(features: [])
@@ -81,9 +81,9 @@ private struct SourceRepository {
     try repo.write(path, text + " // different bytes")
     let other = try repo.commit()
     try graph.refreshLegacyComparisonSyntax(paths: ["Tests.swift"], revision: other, root: repo.root)
-    #expect(graph.sources[key]?.ownershipPredicateKeys == nil)
+    #expect(graph.sources[key]?.ownershipPredicateEvidence?.keys == nil)
     try graph.refreshLegacyComparisonSyntax(paths: ["Tests.swift"], revision: head, root: repo.root)
-    #expect(graph.sources[key]?.ownershipPredicateKeys == ["testInner"])
+    #expect(graph.sources[key]?.ownershipPredicateEvidence?.keys == ["testInner"])
 }
 
 @Test func legacySourceKeysRequireIndependentModuleOwnership() throws {
