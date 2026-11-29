@@ -97,8 +97,8 @@ public struct UIFeatureMappings: Codable, Sendable {
         let ownership = helperOwnershipRules ?? []
         var declarations = Set<[String]>()
         for rule in ownership {
-            _ = try expanded(rule)
-            guard declarations.insert([rule.target, rule.source, rule.declaration]).inserted else {
+            let expanded = try expanded(rule).rule
+            guard declarations.insert([expanded.target, expanded.source, expanded.declaration]).inserted else {
                 throw ImpactError("Duplicate helper ownership rule for " + rule.declaration)
             }
         }

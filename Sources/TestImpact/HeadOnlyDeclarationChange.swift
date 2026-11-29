@@ -103,7 +103,8 @@ public struct HeadOnlyDeclarationChange: Codable, Sendable {
         // Restrict this projection to zero-argument test methods. Match the
         // enumerated ID, compiler root, module, and physical declaration.
         let method = name + "()"
-        let qualified = unit.scope.isEmpty ? method : unit.scope + "." + method
+        let ownerScope = SDKTestHelperSyntax.canonicalName(unit.scope)
+        let qualified = ownerScope.isEmpty ? method : ownerScope + "." + method
         return current.tests.filter { entry in
             // XCTest can enumerate this declaration under a subclass, including
             // one in another test module. Verify the bound implementation below.
@@ -122,7 +123,7 @@ public struct HeadOnlyDeclarationChange: Codable, Sendable {
             // Selection retains superclass methods alongside overrides. Report
             // only the first bound implementation on the entry's class chain.
             let scope = parts.dropFirst().dropLast().joined(separator: ".")
-            if scope == unit.scope && entryModule == module { return true }
+            if scope == ownerScope && entryModule == module { return true }
             guard !scope.isEmpty, !unit.scope.isEmpty else { return false }
             var owner = entryModule + "." + scope
             if let slots = graph.testVTableEntries?[owner + "." + name] {
@@ -134,7 +135,7 @@ public struct HeadOnlyDeclarationChange: Codable, Sendable {
             }
             var visited = Set<String>()
             while visited.insert(owner).inserted {
-                if owner == module + "." + unit.scope { return true }
+                if owner == module + "." + ownerScope { return true }
                 if roots.contains(where: { node in
                     let name = node.name.hasPrefix("static ") ? String(node.name.dropFirst(7)) : node.name
                     return !node.regions.isEmpty && node.module + "." + name == owner + "." + method

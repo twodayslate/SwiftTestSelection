@@ -46,7 +46,7 @@ struct ExpandedOwnership: Equatable {
 
 extension HelperOwnershipRule {
     func sameDeclaration(_ other: Self) -> Bool {
-        target == other.target && source == other.source && declaration == other.declaration
+        target == other.target && source == other.source && canonicalDeclaration == other.canonicalDeclaration
     }
 
     /// Expand the same inventory constraints for selection and mapping review.
@@ -134,6 +134,7 @@ extension UIFeatureMappings {
         }
         rule.writesFixtureState = nil
         try rule.validate()
+        rule.declaration = rule.canonicalDeclaration
         return ExpandedOwnership(rule: rule, states: states)
     }
 }

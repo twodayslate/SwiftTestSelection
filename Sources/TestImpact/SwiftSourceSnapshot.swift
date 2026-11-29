@@ -270,7 +270,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Bump when parsing or supplemental syntax evidence changes; nil archives
     /// must be reparsed from Git rather than substituted for historical syntax.
     var indexedActor: IndexedActorLocations?
-    static let currentParserVersion = 55
+    static let currentParserVersion = 56
     /// Older snapshots can recover this inventory from Git while retaining their original parser version.
     var macroInputVersion: Int? = nil
     /// Ordinary module imports can only look up publicly visible Swift macros.
@@ -397,6 +397,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Older snapshots fall back to the broader inheritance inventory.
     public var superclasses: [String: [String]]? = nil
     /// Optional proof inventory; older captures conservatively decline isolation.
+    var ownershipReferencesDispatchMethod: Bool? = nil
     var ownershipMayRunTests: Bool? = nil
     var ownershipSelectorLiterals: Set<String>? = nil
     public var identifierNames: Set<String>? = nil
@@ -490,6 +491,9 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
         result.superclasses = [:]
         let identifiers = Dictionary(grouping: tree.tokens(viewMode: .sourceAccurate).filter { $0.identifier != nil }, by: { $0.identifier!.name })
         result.identifierNames = Set(identifiers.keys)
+        if result.identifierNames?.isDisjoint(with: XCTestSelectorDispatch.dispatchReferenceLabels) == false {
+            result.ownershipReferencesDispatchMethod = XCTestSelectorDispatch.referencesDispatchMethod(identifiers)
+        }
         result.ownershipMayRunTests = identifiers["run"].map(XCTestSelectorDispatch.mayRunTests)
         if XCTestSelectorDispatch.needsSelectorLiterals(result.identifierNames) {
             result.ownershipSelectorLiterals = XCTestSelectorDispatch.literalSelectors(identifiers)

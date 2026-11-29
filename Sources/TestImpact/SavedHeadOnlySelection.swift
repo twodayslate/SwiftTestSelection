@@ -111,7 +111,8 @@ extension XcodeTestGraph {
             let touched = paths.contains(id.path)
             let refreshOwnership = version < 54 && reviewedFiles.contains(id.path)
             let refreshDispatch = comparingSwift && !reviewedFiles.isEmpty &&
-                ((version < 55 && archived.identifierNames?.contains("run") == true) ||
+                ((version < 56 && (archived.identifierNames?.contains("run") == true ||
+                    archived.identifierNames?.isDisjoint(with: XCTestSelectorDispatch.dispatchReferenceLabels) == false)) ||
                  (version < 53 && XCTestSelectorDispatch.needsSelectorLiterals(archived.identifierNames)))
             // An unchanged declaration can supply a default to a changed builder
             // body elsewhere. Authenticate the defining file before narrowing its scope.
@@ -125,6 +126,7 @@ extension XcodeTestGraph {
             guard let parsed = try cache?.snapshot(path: id.path, module: id.module),
                   parsed.diagnostics.isEmpty, let parsedBlobs = parsed.sourceBlobIDs, !blobs.isDisjoint(with: parsedBlobs) else { continue }
             if refreshDispatch {
+                archived.ownershipReferencesDispatchMethod = parsed.ownershipReferencesDispatchMethod
                 archived.ownershipMayRunTests = parsed.ownershipMayRunTests
                 archived.ownershipSelectorLiterals = parsed.ownershipSelectorLiterals
                 sources[key] = archived

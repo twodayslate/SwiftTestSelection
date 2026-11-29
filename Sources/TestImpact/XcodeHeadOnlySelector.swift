@@ -376,9 +376,9 @@ enum XcodeHeadOnlySelector {
         var ownershipDecisions: [HelperOwnershipDecision] = []
         let ownershipRules = (current.mappings?.helperOwnershipRules ?? []) + (source.mappings?.helperOwnershipRules ?? [])
         func reviewedFallback(_ code: String, _ reason: String) {
-            guard !ownershipRules.isEmpty, let unit = fallbackUnits.first, let name = unit.helperCallableName,
+            guard !ownershipRules.isEmpty, let unit = fallbackUnits.first, let declaration = unit.ownershipDeclaration,
                   let rule = ownershipRules.first(where: { current.modules[$0.target] == String(unit.key.prefix { $0 != ":" }) &&
-                      $0.source == unit.region.path && $0.declaration == unit.scope + "." + name }),
+                      $0.source == unit.region.path && $0.canonicalDeclaration == declaration }),
                   fallbackUnits.allSatisfy({ $0.key == unit.key && $0.region.path == unit.region.path })
             else { fallback(code, reason); return }
             let decision = rule.decision(code: code, current: current, sourceEvidence: source, baseRevision: baseRevision,

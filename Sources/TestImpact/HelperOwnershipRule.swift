@@ -92,6 +92,8 @@ public struct HelperOwnershipRule: Codable, Equatable, Sendable {
         try fields.encode(rationale, forKey: .rationale)
     }
 
+    var canonicalDeclaration: String { SDKTestHelperSyntax.canonicalName(declaration) }
+
     var selectors: [String] { callers + sharedState.flatMap(\.observers) }
 
     fileprivate static func validateDeclaration(_ name: String) throws {
@@ -167,6 +169,13 @@ public struct HelperOwnershipDecision: Codable, Sendable {
     public var reviewedExclusions: [String]? = nil
     public var retainedByFixtureState: [String: [String]]? = nil
     public var excludedFromFallback: [String]
+}
+
+extension SourceUnit {
+    var ownershipDeclaration: String? {
+        guard kind == "function", let helperCallableName else { return nil }
+        return SDKTestHelperSyntax.canonicalName(scope + "." + helperCallableName)
+    }
 }
 
 extension HelperOwnershipRule {
@@ -246,6 +255,7 @@ extension HelperOwnershipRule {
               evidence.regularSourcePaths.contains(source), let blob = evidence.sourceBlobIDs[source],
               let module = current.modules[target], let index, let graph = current.dependencies
         else { return reject("Incomplete Git, build or caller inventory.") }
+        let declaration = policy.rule.declaration
         let confirmed = current.manifestNamedImplementations(in: current.sources)
             .intersection(current.manifestNamedImplementations(in: sourceEvidence.base))
         let documentation = Set(artifact.headOnlyBuildEvidence?.documentation ?? []).filter { path in
@@ -272,7 +282,7 @@ extension HelperOwnershipRule {
               new.sourceBlobIDs?.contains(blob) == true, callerIndex.physicalModules.contains(module)
         else { return reject("The reviewed source lacks unique UI ownership or matching Git and compiler locations.") }
         func matches(_ u: SourceUnit) -> Bool {
-            u.kind == "function" && u.helperCallableName.map { u.scope + "." + $0 == declaration } == true
+            u.ownershipDeclaration == declaration
         }
         for snapshots in [sourceEvidence.base, current.sources] {
             if snapshots.contains(where: { key, file in
@@ -333,7 +343,7 @@ extension HelperOwnershipRule {
             }
         }
         if let unit = before.first, unit.helperCallableName?.hasPrefix("test") == true,
-           !policy.rule.callers.contains(target + "/" + unit.scope) {
+           !policy.rule.callers.contains(target + "/" + SDKTestHelperSyntax.canonicalName(unit.scope)) {
             return reject("Historical test entry requires coverage of its surviving suite: " + unit.scope)
         }
         // XCTest methods can call other XCTest methods. Walk callers back to
@@ -362,7 +372,7 @@ extension HelperOwnershipRule {
                         let entries = Set(owner.survivingTestEntries)
                         if entries.isEmpty {
                             guard historical, !new.units.contains(where: { $0.key == caller.key }),
-                                  caller.independentAddedTestEntry != nil, policy.rule.callers.contains(target + "/" + caller.scope)
+                                  caller.independentAddedTestEntry != nil, policy.rule.callers.contains(target + "/" + SDKTestHelperSyntax.canonicalName(caller.scope))
                             else { return "Historical caller has no covered head entry: " + owner.declaration }
                             continue
                         }
@@ -374,7 +384,7 @@ extension HelperOwnershipRule {
                         }
                         // Entries can share setup and discovery roots. Follow
                         // only the bound implementation of the enclosing method.
-                        let qualified = caller.scope + "." + name + "()"
+                        let qualified = SDKTestHelperSyntax.canonicalName(caller.scope + "." + name) + "()"
                         let roots = entries.flatMap { graph.tests[$0] ?? [] }.filter {
                             graph.functions[$0]?.module == module && graph.functions[$0]?.name == qualified
                         }

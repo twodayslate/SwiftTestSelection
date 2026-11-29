@@ -272,7 +272,7 @@ func removedHelperRetainsIndirectTestCallers(chain: String) throws {
     #expect(!covered.selectedTests.contains(other))
 }
 
-@Test(arguments: ["implicit", "selector", "base selector", "head selector", "base suite", "head suite", "autoclosure", "lazy local", "computed local"])
+@Test(arguments: ["implicit", "selector", "base selector", "head selector", "base suite", "head suite", "base KVC", "head KVC", "autoclosure", "lazy local", "computed local"])
 func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -288,6 +288,9 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         let call: String
         if implicit { call = "self()" }
         else if suite { call = (base == (scenario == "base suite")) ? "Notes.defaultTestSuite.run()" : "" }
+        else if scenario.hasSuffix("KVC") {
+            call = (base == (scenario == "base KVC")) ? #"let lookup = self.value(forKey:); _ = lookup("testInner")"# : ""
+        }
         else if deferred { call = "pending?()" }
         else { call = dynamic ? #"_ = perform(NSSelectorFromString("testInner"))"# : "" }
         let innerCall: String
@@ -317,6 +320,10 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     if suite {
         let graph = try #require((scenario == "base suite" ? base : head).dependencies)
         #expect(XCTestSelectorDispatch.compilerBlocker(excluded: [outer], graph: graph)?.contains("run XCTest entries") == true)
+    }
+    if scenario.hasSuffix("KVC") {
+        let graph = try #require((scenario == "base KVC" ? base : head).dependencies)
+        #expect(XCTestSelectorDispatch.compilerBlocker(excluded: [outer], graph: graph)?.contains("key-value coding") == true)
     }
     if implicit {
         let graph = try #require(base.dependencies)
@@ -367,7 +374,20 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         XCTestSelectorDispatch.blocker(module: "UI", current: graph, base: old, evidence: evidence, names: ["helper"])
     }
     #expect(blocker(graph.sources) == nil)
-    #expect(snapshot("Helper.run(points) { finish() }", module: "Support").ownershipMayRunTests == false)
+    for source in ["Helper.run(points) { finish() }", "func f() { let run = 1; consume(run) }",
+                   "func f(_ run: Int) { consume(run: run) }"] {
+        #expect(snapshot(source, module: "Support").ownershipMayRunTests == false, "\(source)")
+    }
+    for source in ["func f() { let run = self.run; consume(run) }", "func f() { let run = run }",
+                   "func f() { if ok { let run = 1 }; consume(run) }",
+                   "func f() { let run = 1; consume(other.run) }"] {
+        #expect(snapshot(source, module: "Support").ownershipMayRunTests == true, "\(source)")
+    }
+    for source in ["let lookup = value(forKey:)", "let lookup = object.value(forKeyPath:)",
+                   "let register = control.addTarget(_:action:for:)"] {
+        #expect(snapshot(source, module: "Support").ownershipReferencesDispatchMethod == true, "\(source)")
+    }
+    #expect(snapshot("let remove = dict.removeValue(forKey:)", module: "Support").ownershipReferencesDispatchMethod == false)
     for expression in [#"let s: Selector = "testInner""#, "let s = NSSelectorFromString(name)",
                        #"let s: Selector = "helper""#, "func relay(_ s: Selector) {}", "let send = service.perform"] {
         var old = graph.sources
@@ -433,12 +453,12 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     import XCTest
     final class Notes: XCTestCase {
         private func inspect() { XCTAssertTrue(true) }
-        private func readOnly() { XCTAssertTrue(true) }
+        private func `repeat`() { XCTAssertTrue(true) }
         func testRead() {
             inspect()
-            readOnly()
+            `repeat`()
         }
-        func testOtherReader() { inspect() }
+        func testOtherReader() { let run: Int = 1; XCTAssertEqual(run, 1); inspect() }
     }
     final class Calendar: XCTestCase { func testDay() {} }
     """
@@ -458,13 +478,13 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         rule.decision(code: "head_only_declaration_change", current: current, sourceEvidence: inputs, baseRevision: "base",
             buildFailure: nil, index: DependencyIndex(try #require(current.dependencies)), callerIndex: .init(current))
     }
-    let grouped = try ownershipMapping(#""declarations":["Notes.inspect","Notes.readOnly"]"#)
-    let singles = try ownershipMapping(#""declaration":"Notes.inspect""#, #""declaration":"Notes.readOnly""#, version: 1)
+    let grouped = try ownershipMapping(#""declarations":["Notes.inspect","Notes.`repeat`"]"#)
+    let singles = try ownershipMapping(#""declaration":"Notes.inspect""#, #""declaration":"Notes.repeat""#, version: 1)
     for (base, head) in [(singles, grouped), (grouped, singles)] {
         inputs.mappings = base
         current.mappings = head
         let decisions = try #require(head.helperOwnershipRules).map(evaluate)
-        try #require(decisions.map(\.rule.declaration) == ["Notes.inspect", "Notes.readOnly"])
+        try #require(decisions.map(\.rule.canonicalDeclaration) == ["Notes.inspect", "Notes.repeat"])
         #expect(decisions[0].reason == "Compiled caller outside the declared callers: " + other)
         #expect(decisions[0].excludedFromFallback.isEmpty)
         #expect(decisions[1].status == "applied", "\(decisions[1].reason)")
@@ -519,5 +539,6 @@ private func ownershipMapping(_ members: String..., version: Int = 3) throws -> 
         }
     }
     #expect(throws: ImpactError.self) { try ownershipMapping(pair, #""declaration":"Notes.readOnly""#) }
+    #expect(throws: ImpactError.self) { try ownershipMapping(pair, #""declaration":"`Notes`.`inspect`""#) }
     #expect(throws: ImpactError.self) { try ownershipMapping(pair, version: 2) }
 }

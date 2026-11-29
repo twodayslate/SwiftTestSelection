@@ -12,9 +12,11 @@ enum XCTestSelectorDispatch {
         "method_getImplementation", "method_setImplementation", "method_exchangeImplementations",
         "method_invoke", "class_getMethodImplementation", "class_replaceMethod", "class_addMethod",
         "objc_msgSend", "objc_msgSendSuper", "sendAction", "tryToPerform", "methodForSelector",
-        "forwardInvocation", "dlsym"
+        "forwardInvocation", "dlsym", "dictionaryWithValues", "dictionaryWithValuesForKeys"
     ]
     private static let selectorLabels: Set<String> = ["selector", "forSelector", "aSelector", "onMainThread", "forAction"]
+    private static let selectorCalls: Set<String> = ["value(forKey:)", "value(forKeyPath:)", "addTarget(_:action:for:)"]
+    static let dispatchReferenceLabels = selectorLabels.union(["forKey", "forKeyPath", "action"])
     private static let selectorConstructors: Set<String> = ["Selector", "NSSelectorFromString", "sel_registerName", "sel_getUid"]
 
     static func needsSelectorLiterals(_ names: Set<String>?) -> Bool {
@@ -79,22 +81,71 @@ enum XCTestSelectorDispatch {
         return selectors
     }
 
+    /// Stored method references carry their labels on the name itself. They have
+    /// no function-call syntax at the point where the selector is chosen.
+    static func referencesDispatchMethod(_ identifiers: [String: [TokenSyntax]]) -> Bool {
+        for label in dispatchReferenceLabels {
+            for token in identifiers[label] ?? [] where token.parent?.is(DeclNameArgumentSyntax.self) == true {
+                if selectorLabels.contains(label) { return true }
+                guard let labels = token.parent?.parent?.parent?.as(DeclNameArgumentsSyntax.self),
+                      let reference = labels.parent?.as(DeclReferenceExprSyntax.self) else { return true }
+                let signature = reference.baseName.text + "(" + labels.arguments.map { $0.name.text + ":" }.joined() + ")"
+                if selectorCalls.contains(SDKTestHelperSyntax.canonicalName(signature)) { return true }
+            }
+        }
+        return false
+    }
+
     /// XCTest.run() dispatches the receiver's test entries inside the framework.
     /// A stored method or an unbound XCTest.run(test) can do the same later.
     static func mayRunTests(_ tokens: [TokenSyntax]) -> Bool {
-        tokens.contains { token in
+        // A bare reference after a local binding resolves to that value. Keep
+        // checking its initializer and every explicitly qualified method use.
+        var localBindings: [SyntaxIdentifier: AbsolutePosition] = [:]
+        for token in tokens {
+            if let parameter = token.parent?.as(FunctionParameterSyntax.self),
+               (parameter.secondName ?? parameter.firstName).id == token.id,
+               let function = parameter.parent?.parent?.parent?.parent?.as(FunctionDeclSyntax.self),
+               let body = function.body {
+                localBindings[body.statements.id] = body.position
+            }
+            guard let pattern = token.parent?.as(IdentifierPatternSyntax.self),
+                  let binding = pattern.parent?.as(PatternBindingSyntax.self),
+                  let variable = binding.parent?.parent?.as(VariableDeclSyntax.self),
+                  let item = variable.parent?.as(CodeBlockItemSyntax.self),
+                  let list = item.parent?.as(CodeBlockItemListSyntax.self),
+                  list.parent?.is(CodeBlockSyntax.self) == true || list.parent?.is(ClosureExprSyntax.self) == true else { continue }
+            localBindings[list.id] = min(localBindings[list.id] ?? binding.endPosition, binding.endPosition)
+        }
+        func isLocalRead(_ reference: DeclReferenceExprSyntax) -> Bool {
+            guard reference.argumentNames == nil else { return false }
+            var ancestor = reference.parent
+            while let node = ancestor {
+                if let start = localBindings[node.id], start <= reference.position { return true }
+                if node.is(FunctionDeclSyntax.self) || node.isProtocol(DeclGroupSyntax.self) { break }
+                ancestor = node.parent
+            }
+            return false
+        }
+        return tokens.contains { token in
+            if token.parent?.is(IdentifierPatternSyntax.self) == true { return false }
             if let function = token.parent?.as(FunctionDeclSyntax.self), function.name.id == token.id { return false }
+            if let parameter = token.parent?.as(FunctionParameterSyntax.self),
+               parameter.firstName.id == token.id || parameter.secondName?.id == token.id { return false }
+            if let argument = token.parent?.as(LabeledExprSyntax.self), argument.label?.id == token.id { return false }
             guard let reference = token.parent?.as(DeclReferenceExprSyntax.self) else { return true }
             let member = reference.parent?.as(MemberAccessExprSyntax.self)
-            let expression = member.flatMap { $0.declName.id == reference.id ? Syntax($0) : nil } ?? Syntax(reference)
-            guard let call = expression.parent?.as(FunctionCallExprSyntax.self), call.calledExpression.id == expression.id else { return true }
+            let qualified = member.flatMap { $0.declName.id == reference.id ? Syntax($0) : nil }
+            let expression = qualified ?? Syntax(reference)
+            guard let call = expression.parent?.as(FunctionCallExprSyntax.self), call.calledExpression.id == expression.id else {
+                return qualified != nil || !isLocalRead(reference)
+            }
             return call.trailingClosure == nil && call.arguments.count <= 1 && call.arguments.first?.label == nil
         }
     }
 
     private static func mayInvokeSelector(_ identifiers: Set<String>, references: [String: SDKTestHelperSyntax.References]) -> Bool {
         if !identifiers.isDisjoint(with: invocationNames) { return true }
-        let selectorCalls = ["value(forKey:)", "value(forKeyPath:)", "addTarget(_:action:for:)"]
         if selectorCalls.contains(where: { references[$0] != nil }) { return true }
         guard !identifiers.isDisjoint(with: selectorLabels) else { return false }
         return references.keys.contains { signature in
@@ -111,6 +162,9 @@ enum XCTestSelectorDispatch {
         var visited = Set<String>()
         while let id = pending.popLast() {
             guard visited.insert(id).inserted, let node = graph.functions[id] else { continue }
+            if !node.dynamicDeclarations.isDisjoint(with: ["NSObject.value", "NSObject.dictionaryWithValues"]) {
+                return "Compiled exclusion can invoke a selector through key-value coding in " + node.name
+            }
             if node.dynamicDeclarations.contains("XCTest.run") {
                 return "Compiled exclusion can run XCTest entries through " + node.name
             }
@@ -171,7 +225,8 @@ enum XCTestSelectorDispatch {
                     (identifiers.contains("run") && snapshot.ownershipMayRunTests != false) {
                     return "Possible nested XCTest execution in " + key
                 }
-                if mayInvokeSelector(identifiers, references: references) {
+                if mayInvokeSelector(identifiers, references: references) ||
+                    (!identifiers.isDisjoint(with: dispatchReferenceLabels) && snapshot.ownershipReferencesDispatchMethod != false) {
                     return "Possible runtime XCTest selector invocation in " + key
                 }
                 if needsSelectorLiterals(identifiers) {
