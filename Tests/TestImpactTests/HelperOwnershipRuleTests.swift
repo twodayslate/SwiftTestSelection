@@ -512,6 +512,17 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     adapter.dynamicDeclarations = ["NSSortDescriptor.compare"]
     dependencies.functions["adapter"] = adapter
     #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Notes/testOuter()"], graph: dependencies)?.contains("key-value coding") == true)
+    let expectation = "$sSo25XCTNSPredicateExpectationC9predicate6objectABSo11NSPredicateC_ypSgtcfC"
+    adapter.dynamicDeclarations = []
+    adapter.compilerReferences = [expectation]
+    dependencies.functions["adapter"] = adapter
+    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Notes/testOuter()"], graph: dependencies)?.contains("audited source caller") == true)
+    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Other/testDay()"], graph: dependencies) == nil)
+    adapter.regions = [.init(path: "Support.swift", startLine: 3, endLine: 4)]
+    dependencies.functions["adapter"] = adapter
+    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Notes/testOuter()"], graph: dependencies,
+        expectationOwners: ["Support": [.init(path: "Support.swift", startLine: 2, endLine: 5)]]) == nil)
+    adapter.compilerReferences = []
     let evaluate = "objc_method NSPredicate.evaluate!foreign : (NSPredicate) -> (Any?) -> Bool"
     let point = "Support.swift\t3\t10"
     adapter.dynamicDeclarations = ["NSPredicate.evaluate"]

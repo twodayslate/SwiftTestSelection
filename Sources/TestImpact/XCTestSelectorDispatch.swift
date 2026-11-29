@@ -155,10 +155,28 @@ enum XCTestSelectorDispatch {
         }
     }
 
+    // Swift imports the XCTest initializer through an allocating thunk and an
+    // Objective-C forwarding thunk. Check the caller supplying the predicate.
+    private static let expectationThunks: Set<String> = [
+        "$sSo25XCTNSPredicateExpectationC9predicate6objectABSo11NSPredicateC_ypSgtcfC",
+        "$sSo25XCTNSPredicateExpectationC9predicate6objectABSo11NSPredicateC_ypSgtcfcTO"
+    ]
+
+    private static func consumesExpectation(_ node: FunctionNode) -> Bool {
+        if expectationThunks.contains(node.id) { return false }
+        if !(node.compilerReferences ?? node.dependencies).isDisjoint(with: expectationThunks) ||
+            node.dynamicDeclarations.contains("XCTNSPredicateExpectation.init") { return true }
+        if node.dynamicDeclarations.contains("XCTestCase.expectation") {
+            return node.dynamicCallSignatures?.contains { $0.contains("XCTestCase.expectation!") && $0.contains("NSPredicate") } != false
+        }
+        return false
+    }
+
     /// Compiled adapters and dependency modules may send messages without a
     /// corresponding project source call. Inspect the closure of each exclusion.
     static func compilerBlocker(excluded: Set<String>, graph: DependencyGraph,
-                                predicateSites: [String: Set<String>] = [:]) -> String? {
+                                predicateSites: [String: Set<String>] = [:],
+                                expectationOwners: [String: Set<SourceRegion>] = [:]) -> String? {
         var pending = Set(excluded.flatMap { graph.tests[$0] ?? [] }).sorted()
         var visited = Set<String>()
         while let id = pending.popLast() {
@@ -170,6 +188,13 @@ enum XCTestSelectorDispatch {
                                                           "NSMutableArray.sort", "NSSet.sortedArray", "NSOrderedSet.sortedArray",
                                                           "NSMutableOrderedSet.sort"]) {
                 return "Compiled exclusion can invoke a selector through key-value coding in " + node.name
+            }
+            if consumesExpectation(node), !node.regions.contains(where: { region in
+                expectationOwners[node.module]?.contains { owner in
+                    owner.path == region.path && owner.startLine <= region.startLine && region.endLine <= owner.endLine
+                } == true
+            }) {
+                return "Compiled predicate expectation lacks an audited source caller in " + node.name
             }
             if node.dynamicDeclarations.contains("NSPredicate.evaluate"),
                !XCTestPredicateDispatch.hasAuditedSites(node, sites: predicateSites[node.module] ?? []) {
@@ -223,6 +248,7 @@ enum XCTestSelectorDispatch {
         var shadowedPredicateBindings = Set<String>()
         var predicateModules = Set<String>()
         var predicateSites: [String: Set<String>] = [:]
+        var expectationOwners: [String: Set<SourceRegion>] = [:]
         var requiredSDKMembers = Set<String>()
         for key in keys.sorted() {
             let path = String(key.dropFirst(owner(key).count + 1))
@@ -293,6 +319,19 @@ enum XCTestSelectorDispatch {
             if !excluded.isEmpty, let head = current.sources[key], head.receiverPhysicalLocations == true,
                let sites = head.ownershipPredicateAudit?.foundationEvaluationSites {
                 predicateSites[owner(key), default: []].formUnion(sites)
+                if head.ownershipPredicateAudit?.requiredBindings.contains("NSPredicate") == true {
+                    let calls = (head.helperReferences ?? [:]).filter { signature, _ in
+                        signature.hasSuffix("(predicate:object:)") || signature.hasPrefix("expectation(for:evaluatedWith:")
+                    }
+                    let callerLines = Set(calls.values.flatMap(\.callers))
+                    // The general reference inventory stores an exact use line
+                    // when a nested expression lacks a standalone caller entry.
+                    let useLines = Set(calls.values.flatMap(\.unsupportedLines))
+                    expectationOwners[owner(key), default: []].formUnion(head.units.filter { unit in
+                        unit.kind == "function" && (callerLines.contains(unit.region.startLine) ||
+                            useLines.contains { unit.region.startLine <= $0 && $0 <= unit.region.endLine })
+                    }.map(\.region))
+                }
             }
         }
         if !requiredSDKMembers.isEmpty {
@@ -307,6 +346,6 @@ enum XCTestSelectorDispatch {
         else { return "Unverified predicate bindings in the XCTest runner." }
         guard !excluded.isEmpty else { return nil }
         guard let graph = current.dependencies else { return "Missing compiled XCTest selector evidence." }
-        return compilerBlocker(excluded: excluded, graph: graph, predicateSites: predicateSites)
+        return compilerBlocker(excluded: excluded, graph: graph, predicateSites: predicateSites, expectationOwners: expectationOwners)
     }
 }
