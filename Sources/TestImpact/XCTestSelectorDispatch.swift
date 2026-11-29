@@ -223,6 +223,7 @@ enum XCTestSelectorDispatch {
         var shadowedPredicateBindings = Set<String>()
         var predicateModules = Set<String>()
         var predicateSites: [String: Set<String>] = [:]
+        var requiredSDKMembers = Set<String>()
         for key in keys.sorted() {
             let path = String(key.dropFirst(owner(key).count + 1))
             guard evidence.regularSourcePaths.contains(path), let blob = evidence.sourceBlobIDs[path],
@@ -247,15 +248,15 @@ enum XCTestSelectorDispatch {
                 let possibleShadows = identifiers.intersection(XCTestPredicateDispatch.bindingNames)
                 shadowedPredicateBindings.formUnion(snapshot.ownershipPredicateShadows ?? possibleShadows)
                 // Earlier snapshots recorded only NSPredicate, XCUIElement and map.
-                if (snapshot.parserVersion ?? 0) < 60 {
-                    let newNames = possibleShadows.intersection(["String", "Swift", "Sendable"])
+                if (snapshot.parserVersion ?? 0) < 61 {
+                    let newNames = possibleShadows.subtracting(["map", "XCUIElement", "NSPredicate"])
                     shadowedPredicateBindings.formUnion(snapshot.ownershipDeclaredNames?.intersection(newNames) ?? newNames)
                 }
                 if !identifiers.isDisjoint(with: XCTestPredicateDispatch.identifiers) {
                     func safeKeys(_ keys: Set<String>?) -> Bool {
                         keys?.contains(where: { $0.hasPrefix("test") || names.contains($0) }) == false
                     }
-                    guard let proof = snapshot.ownershipDispatchAudit, safeKeys(proof.keys),
+                    guard let proof = snapshot.ownershipPredicateAudit, safeKeys(proof.keys),
                           proof.requiredMethods.allSatisfy({ XCTestPredicateDispatch.verifies($0, module: owner(key), in: revision, runnerKeys: keys) }),
                           proof.namedFormats.allSatisfy({ call in
                               if safeKeys(call.keys) { return true }
@@ -265,6 +266,17 @@ enum XCTestSelectorDispatch {
                           }) else {
                         return "Unresolved or matching predicate selector in " + key
                     }
+                    for name in proof.requiredApplicationFactories {
+                        let declarations = keys.filter {
+                            guard let source = revision[$0] else { return false }
+                            return source.identifierNames?.contains(name) != false && source.ownershipDeclaredNames?.contains(name) != false
+                        }
+                        guard declarations.contains(where: { owner($0) == owner(key) }),
+                              declarations.allSatisfy({ revision[$0]?.ownershipPredicateAudit?.applicationFactories.contains(name) == true }) else {
+                            return "Unverified predicate argument factory " + name
+                        }
+                    }
+                    requiredSDKMembers.formUnion(proof.requiredSDKMembers)
                     if !proof.requiredBindings.isEmpty || !proof.requiredMethods.isEmpty {
                         requiredPredicateBindings.formUnion(proof.requiredBindings)
                         predicateModules.insert(owner(key))
@@ -279,8 +291,15 @@ enum XCTestSelectorDispatch {
                 }
             }
             if !excluded.isEmpty, let head = current.sources[key], head.receiverPhysicalLocations == true,
-               let sites = head.ownershipDispatchAudit?.foundationEvaluationSites {
+               let sites = head.ownershipPredicateAudit?.foundationEvaluationSites {
                 predicateSites[owner(key), default: []].formUnion(sites)
+            }
+        }
+        if !requiredSDKMembers.isEmpty {
+            let revisions = [base, current.sources].map { revision in keys.compactMap { revision[$0] } }
+            guard SDKTestHelperIsolation.memberBindingsUnshadowed(revisions: revisions, members: requiredSDKMembers,
+                sdkOwners: ["XCUIApplication", "XCUIElement", "XCUIElementQuery", "XCUIElementAttributes", "DateFormatter", "NSObject"]) else {
+                return "Unverified SDK getter for a predicate argument."
             }
         }
         guard requiredPredicateBindings.isDisjoint(with: shadowedPredicateBindings),

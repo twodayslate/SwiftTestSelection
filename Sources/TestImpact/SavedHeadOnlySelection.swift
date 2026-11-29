@@ -111,7 +111,7 @@ extension XcodeTestGraph {
             let touched = paths.contains(id.path)
             let refreshOwnership = version < 54 && reviewedFiles.contains(id.path)
             let refreshDispatch = comparingSwift && !reviewedFiles.isEmpty &&
-                ((version < 60 && (archived.identifierNames?.isDisjoint(with: XCTestPredicateDispatch.identifiers.union(XCTestPredicateDispatch.bindingNames)) == false ||
+                ((version < 61 && (archived.identifierNames?.isDisjoint(with: XCTestPredicateDispatch.identifiers.union(XCTestPredicateDispatch.bindingNames)) == false ||
                     archived.hasArchivedAssociatedType)) ||
                  (version < 56 && (archived.identifierNames?.contains("run") == true ||
                     archived.identifierNames?.isDisjoint(with: XCTestSelectorDispatch.dispatchReferenceLabels) == false)) ||
@@ -129,7 +129,7 @@ extension XcodeTestGraph {
                   parsed.diagnostics.isEmpty, let parsedBlobs = parsed.sourceBlobIDs, !blobs.isDisjoint(with: parsedBlobs) else { continue }
             if refreshDispatch {
                 archived.ownershipReferencesDispatchMethod = parsed.ownershipReferencesDispatchMethod
-                archived.ownershipDispatchAudit = parsed.ownershipDispatchAudit
+                archived.ownershipPredicateAudit = parsed.ownershipPredicateAudit
                 archived.ownershipDeclaredNames = parsed.ownershipDeclaredNames
                 archived.ownershipPredicateShadows = parsed.ownershipPredicateShadows
                 archived.ownershipMayRunTests = parsed.ownershipMayRunTests
@@ -208,7 +208,9 @@ extension XcodeTestGraph {
         // A third file may merely use the receiver name, or it may introduce a
         // competing binding. Authenticate that distinction for legacy graphs.
         guard comparingSwift, !reviewedFiles.isEmpty, let cache else { return }
-        let receivers = Set(sources.values.flatMap { $0.ownershipDispatchAudit?.requiredMethods.map(\.receiver) ?? [] })
+        let receivers = Set(sources.values.compactMap(\.ownershipPredicateAudit).flatMap {
+            $0.requiredApplicationFactories.union($0.requiredMethods.map(\.receiver))
+        })
         guard !receivers.isEmpty else { return }
         for (key, archived) in sources where archived.ownershipDeclaredNames == nil {
             guard archived.identifierNames?.isDisjoint(with: receivers) == false,

@@ -1969,7 +1969,9 @@ read from a typed array. It also checks Foundation key-path expressions, includi
 expressions evaluated inside a collection filter, and the string keys of
 `NSSortDescriptor`. A predicate passed to an XCTest expectation must have a
 visible constructor, either at the call or in an immutable local binding.
-An archived or caller-supplied predicate retains coverage. The audit checks for
+An archived or caller-supplied predicate retains coverage. For a format such as
+`"value == %@"`, Foundation can evaluate an `NSExpression` supplied as the
+argument. The audit requires evidence that substitutions are scalar values. It checks for
 shadowed names such as `typealias String = NSPredicate` before accepting string
 formatting. It recognizes a Swift struct's own `evaluate(with:)` and collection
 methods such as `filtered(using:)`, including on structs conforming to `Sendable`. Ordinary Swift
