@@ -270,7 +270,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Bump when parsing or supplemental syntax evidence changes; nil archives
     /// must be reparsed from Git rather than substituted for historical syntax.
     var indexedActor: IndexedActorLocations?
-    static let currentParserVersion = 58
+    static let currentParserVersion = 59
     /// Older snapshots can recover this inventory from Git while retaining their original parser version.
     var macroInputVersion: Int? = nil
     /// Ordinary module imports can only look up publicly visible Swift macros.
@@ -398,7 +398,9 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     public var superclasses: [String: [String]]? = nil
     /// Optional proof inventory; older captures conservatively decline isolation.
     var ownershipReferencesDispatchMethod: Bool? = nil
-    var ownershipPredicateEvidence: XCTestPredicateDispatch.Evidence? = nil
+    // Before v59 the saved predicate proof did not inspect Foundation key-path expressions.
+    var ownershipFoundationDispatch: XCTestPredicateDispatch.Evidence? = nil
+    var ownershipDeclaredNames: Set<String>? = nil
     var ownershipPredicateShadows: Set<String>? = nil
     // Protocol members have individual declaration headers. An opaque enclosing
     // declaration (such as an actor) retains its nested declaration syntax too.
@@ -502,8 +504,11 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
             result.ownershipReferencesDispatchMethod = XCTestSelectorDispatch.referencesDispatchMethod(identifiers)
         }
         if result.identifierNames?.isDisjoint(with: XCTestPredicateDispatch.identifiers) == false {
-            result.ownershipPredicateEvidence = XCTestPredicateDispatch.evidence(in: identifiers, tree: tree)
+            result.ownershipFoundationDispatch = XCTestPredicateDispatch.evidence(in: identifiers, tree: tree, locations: locations, path: path)
         }
+        result.ownershipDeclaredNames = Set(identifiers.compactMap { name, tokens in
+            tokens.contains(where: PrivateTestHelperSyntax.shadowsReservedName) ? name : nil
+        })
         result.ownershipPredicateShadows = XCTestPredicateDispatch.shadowedBindings(in: identifiers)
         result.ownershipMayRunTests = identifiers["run"].map(XCTestSelectorDispatch.mayRunTests)
         if XCTestSelectorDispatch.needsSelectorLiterals(result.identifierNames) {

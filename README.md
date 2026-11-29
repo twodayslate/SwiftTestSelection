@@ -1965,8 +1965,10 @@ predicate formats receive the same check on both revisions. For example,
 as `%K`, and formats outside the supported literal comparisons retain coverage.
 The audit checks the object supplied to `evaluate(with:)`, including aliases and
 function arguments. It can verify a local block predicate or a stored UI element
-read from a typed array. An ordinary Swift function can use a `format:` label
-without its arguments being interpreted as predicate syntax.
+read from a typed array. It also checks Foundation key-path expressions, including
+expressions evaluated inside a collection filter. A Swift struct's own
+`evaluate(with:)` method can be identified from its receiver. Ordinary Swift
+formatting functions can omit defaulted arguments at the call site.
 Supported members are private instance helpers or test methods in final classes.
 Swift backticks are optional when naming a declaration in the mapping.
 Calls in lazy initializers, computed properties, or other contexts that can defer

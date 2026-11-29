@@ -111,7 +111,7 @@ extension XcodeTestGraph {
             let touched = paths.contains(id.path)
             let refreshOwnership = version < 54 && reviewedFiles.contains(id.path)
             let refreshDispatch = comparingSwift && !reviewedFiles.isEmpty &&
-                ((version < 58 && (archived.identifierNames?.isDisjoint(with: XCTestPredicateDispatch.identifiers.union(XCTestPredicateDispatch.bindingNames)) == false ||
+                ((version < 59 && (archived.identifierNames?.isDisjoint(with: XCTestPredicateDispatch.identifiers.union(XCTestPredicateDispatch.bindingNames)) == false ||
                     archived.hasArchivedAssociatedType)) ||
                  (version < 56 && (archived.identifierNames?.contains("run") == true ||
                     archived.identifierNames?.isDisjoint(with: XCTestSelectorDispatch.dispatchReferenceLabels) == false)) ||
@@ -129,7 +129,8 @@ extension XcodeTestGraph {
                   parsed.diagnostics.isEmpty, let parsedBlobs = parsed.sourceBlobIDs, !blobs.isDisjoint(with: parsedBlobs) else { continue }
             if refreshDispatch {
                 archived.ownershipReferencesDispatchMethod = parsed.ownershipReferencesDispatchMethod
-                archived.ownershipPredicateEvidence = parsed.ownershipPredicateEvidence
+                archived.ownershipFoundationDispatch = parsed.ownershipFoundationDispatch
+                archived.ownershipDeclaredNames = parsed.ownershipDeclaredNames
                 archived.ownershipPredicateShadows = parsed.ownershipPredicateShadows
                 archived.ownershipMayRunTests = parsed.ownershipMayRunTests
                 archived.ownershipSelectorLiterals = parsed.ownershipSelectorLiterals
@@ -203,6 +204,18 @@ extension XcodeTestGraph {
                 archived.hasVerifiedConditionalMembership = true
             }
             sources[key] = archived
+        }
+        // A third file may merely use the receiver name, or it may introduce a
+        // competing binding. Authenticate that distinction for pre-v59 graphs.
+        guard comparingSwift, !reviewedFiles.isEmpty, let cache else { return }
+        let receivers = Set(sources.values.flatMap { $0.ownershipFoundationDispatch?.requiredEvaluatorTypes ?? [] })
+        guard !receivers.isEmpty else { return }
+        for (key, archived) in sources where archived.ownershipDeclaredNames == nil {
+            guard archived.identifierNames?.isDisjoint(with: receivers) == false,
+                  let id = archived.sourceIdentity(storedAs: key), let blobs = archived.sourceBlobIDs,
+                  let parsed = try cache.snapshot(path: id.path, module: id.module), parsed.diagnostics.isEmpty,
+                  let parsedBlobs = parsed.sourceBlobIDs, !blobs.isDisjoint(with: parsedBlobs) else { continue }
+            sources[key]?.ownershipDeclaredNames = parsed.ownershipDeclaredNames
         }
     }
 }

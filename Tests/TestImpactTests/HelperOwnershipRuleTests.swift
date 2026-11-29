@@ -272,7 +272,7 @@ func removedHelperRetainsIndirectTestCallers(chain: String) throws {
     #expect(!covered.selectedTests.contains(other))
 }
 
-@Test(arguments: ["implicit", "selector", "base selector", "head selector", "base suite", "head suite", "base KVC", "head KVC", "base predicate", "head predicate", "base alias", "head alias", "autoclosure", "lazy local", "computed local"])
+@Test(arguments: ["implicit", "selector", "base selector", "head selector", "base suite", "head suite", "base KVC", "head KVC", "base predicate", "head predicate", "base alias", "head alias", "base expression", "head collection", "autoclosure", "lazy local", "computed local"])
 func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -305,6 +305,16 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
                     rightExpression: NSExpression(forConstantValue: nil), modifier: .direct, type: .equalTo, options: [])
                 _ = predicate.evaluate(with: subject)
                 """ : ""
+        }
+        else if scenario == "base expression" {
+            call = base ? #"_ = NSExpression(forKeyPath: "testInner").expressionValue(with: self, context: nil)"# : ""
+        }
+        else if scenario == "head collection" {
+            call = base ? "" : """
+                let p = NSComparisonPredicate(leftExpression: NSExpression(forKeyPath: "testInner"),
+                    rightExpression: NSExpression(forConstantValue: nil), modifier: .direct, type: .equalTo, options: [])
+                _ = ([self] as NSArray).filtered(using: p)
+                """
         }
         else if deferred { call = "pending?()" }
         else { call = dynamic ? #"_ = perform(NSSelectorFromString("testInner"))"# : "" }
@@ -407,17 +417,22 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         (#"let p = NSPredicate(format: "(label ==[c] %@ OR value.length > 0) AND exists == true", text)"#, Set(["label", "value", "length", "exists"])),
         (#"let p: NSPredicate = .init(format: "SELF.testInner == nil")"#, ["SELF", "testInner"]),
         (#"let text = String(format: template, number)"#, []),
+        (#"let p: NSExpression = .init(forKeyPath: "row.label")"#, ["row", "label"]),
         ("let make = String.init(format:arguments:)", []),
         ("let evaluate = 1; let text = evaluate.description", []),
         ("func poll() { let p = NSPredicate { _, _ in true }; if p.evaluate(with: self) {} }", []),
     ] {
-        #expect(snapshot(source, module: "Support").ownershipPredicateEvidence?.keys == expected)
+        #expect(snapshot(source, module: "Support").ownershipFoundationDispatch?.keys == expected)
     }
     for source in [#"let p = NSPredicate(format: "nested.helper == nil")"#,
                    #"let p: NSPredicate = .init(format: "%K == nil", key)"#,
                    #"let p = PredicateAlias(format: template)"#,
                    #"let p = NSPredicate(format: "FUNCTION(SELF, %@) == nil", key)"#,
                    #"let make = NSPredicate.init(format:argumentArray:)"#,
+                   #"let e = ExpressionAlias(forKeyPath: "row.helper")"#,
+                   "let e = NSExpression(forKeyPath: key)",
+                   "let f = NSExpression.init(forKeyPath:)",
+                   "let e = NSExpression(forFunction: function, arguments: [])",
                    "func invoke(_ p: NSPredicate) { _ = p.evaluate(with: self) }",
                    "let evaluateLater = supplied.evaluate(with:)",
                    "let evaluateLater: (Any?) -> Bool = supplied.evaluate"] {
@@ -427,6 +442,9 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     }
     graph.dependencies = DependencyGraph()
     graph.dependencies?.compilerImplicitImports = ["UI": [], "Support": []]
+    var inherited = graph.sources
+    inherited["Support:Support.swift"] = snapshot("func f(_ items: NSArray, _ p: NSPredicate) { _ = items.filtered(using: p) }", module: "Support")
+    #expect(blocker(inherited) != nil)
     let ordinary = #"func render(format: String) -> String { format }; let s = render(format: "compact")"#
     var formatted = graph.sources
     formatted["Support:Support.swift"] = snapshot(ordinary, module: "Support")
@@ -491,18 +509,18 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         inputs.map { row in { row.predicate.evaluate(with: row.element) } }
     }
     """
-    #expect(parse(reader).ownershipPredicateEvidence?.requiredBindings == ["XCUIElement", "map"])
+    #expect(parse(reader).ownershipFoundationDispatch?.requiredBindings == ["XCUIElement", "map"])
     #expect(parse("func check(_ p: NSPredicate, item: XCUIElement) { _ = p.evaluate(with: item) }")
-        .ownershipPredicateEvidence?.requiredBindings == ["XCUIElement"])
+        .ownershipFoundationDispatch?.requiredBindings == ["XCUIElement"])
     for source in [reader.replacingOccurrences(of: "element: XCUIElement", with: "element: XCTestCase"),
                    reader.replacingOccurrences(of: "let element", with: "var element"),
                    reader.replacingOccurrences(of: "row.predicate.evaluate", with: "let row = makeRow(); return row.predicate.evaluate"),
                    "func check(_ p: NSPredicate, subject: Any) { _ = p.evaluate(with: subject) }",
                    "func check(_ p: NSPredicate) { let alias = self; _ = p.evaluate(with: alias) }",
                    "func check(_ p: NSPredicate) { _ = p.evaluate(with: makeSubject()) }"] {
-        #expect(parse(source).ownershipPredicateEvidence == nil, "\(source)")
+        #expect(parse(source).ownershipFoundationDispatch == nil, "\(source)")
     }
-    let call = parse(#"let text = render(format: "compact")"#).ownershipPredicateEvidence?.namedFormats.first
+    let call = parse(#"let text = render(format: "compact")"#).ownershipFoundationDispatch?.namedFormats.first
     let declarations = ["UI:Caller.swift": parse(#"let text = render(format: "compact")"#),
                         "UI:Formatter.swift": parse("func render(format: String) -> String { format }")]
     #expect(call?.isOrdinaryFunction(module: "UI", in: declarations, runnerKeys: Set(declarations.keys)) == true)
@@ -519,6 +537,31 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     #expect(call?.isOrdinaryFunction(module: "Other", in: declarations, runnerKeys: Set(declarations.keys)) == false)
     #expect(parse("extension Array { func map(_ f: (XCTestCase) -> Bool) {} }").ownershipPredicateShadows == ["map"])
     #expect(parse("typealias XCUIElement = XCTestCase").ownershipPredicateShadows == ["XCUIElement"])
+}
+
+@Test func ownershipResolvesSwiftEvaluatorReceiversAndDefaultArguments() throws {
+    func parse(_ text: String) -> SwiftSourceSnapshot {
+        SwiftSourceSnapshot.parse(text, path: "Runner.swift", module: "UI")
+    }
+    let type = "private struct Evaluator { func evaluate(with input: Int) -> Int { input } }"
+    for body in ["_ = Evaluator().evaluate(with: 42)", "_ = supplied.evaluate(with: 42)",
+                 "let evaluator = Evaluator(); _ = evaluator.evaluate(with: 42)"] {
+        let caller = parse("func f(_ supplied: Evaluator) { " + body + " }")
+        let sources = ["UI:Client.swift": caller, "UI:Evaluator.swift": parse(type)]
+        #expect(caller.ownershipFoundationDispatch?.requiredEvaluatorTypes == ["Evaluator"])
+        #expect(caller.ownershipFoundationDispatch?.foundationEvaluationSites.isEmpty == true)
+        #expect(XCTestPredicateDispatch.verifiesEvaluator("Evaluator", module: "UI", in: sources, runnerKeys: Set(sources.keys)))
+        var shadowed = sources
+        shadowed["UI:Scope.swift"] = parse("extension Owner { typealias Evaluator = NSPredicate }")
+        #expect(!XCTestPredicateDispatch.verifiesEvaluator("Evaluator", module: "UI", in: shadowed, runnerKeys: Set(shadowed.keys)))
+    }
+    let caller = parse(#"let value = render(format: "compact", count: 1)"#)
+    let call = try #require(caller.ownershipFoundationDispatch?.namedFormats.first)
+    for (option, matches) in [(" = false", true), ("", false)] {
+        let declarations = ["UI:Client.swift": caller, "UI:Formatting.swift":
+            parse("func render(format: String, uppercase: Bool" + option + ", count: Int, pad: Int = 0) {}")]
+        #expect(call.isOrdinaryFunction(module: "UI", in: declarations, runnerKeys: Set(declarations.keys)) == matches)
+    }
 }
 
 @Test func helperOwnershipRejectsEscapesDynamicDispatchAndLifecycle() throws {
