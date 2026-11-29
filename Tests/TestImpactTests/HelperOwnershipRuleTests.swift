@@ -272,12 +272,13 @@ func removedHelperRetainsIndirectTestCallers(chain: String) throws {
     #expect(!covered.selectedTests.contains(other))
 }
 
-@Test(arguments: ["implicit", "selector", "base selector", "head selector", "autoclosure", "lazy local", "computed local"])
+@Test(arguments: ["implicit", "selector", "base selector", "head selector", "base suite", "head suite", "autoclosure", "lazy local", "computed local"])
 func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
-    let inner = "UI/Notes/testInner()", outer = "UI/Notes/testOuter()"
+    let suite = scenario.hasSuffix("suite")
+    let inner = "UI/Notes/testInner()", outer = suite ? "UI/Runner/testOuter()" : "UI/Notes/testOuter()"
     let implicit = scenario == "implicit"
     let deferred = ["autoclosure", "lazy local", "computed local"].contains(scenario)
     let name = implicit ? "callAsFunction" : "effect"
@@ -286,6 +287,7 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         let dynamic = base ? scenario != "head selector" : scenario != "base selector"
         let call: String
         if implicit { call = "self()" }
+        else if suite { call = (base == (scenario == "base suite")) ? "Notes.defaultTestSuite.run()" : "" }
         else if deferred { call = "pending?()" }
         else { call = dynamic ? #"_ = perform(NSSelectorFromString("testInner"))"# : "" }
         let innerCall: String
@@ -305,12 +307,17 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         final class Notes: XCTestCase {
         \(base ? member : "")
             func testInner() { \(innerCall) }
+        \(suite ? "}\nfinal class Runner: XCTestCase {" : "")
             func testOuter() { \(call) }
         }
         """
     }
     let base = try boundaryGraph(["UI.swift": source(base: true)], tests: [inner, outer], root: root)
     var head = try boundaryGraph(["UI.swift": source(base: false)], tests: [inner, outer], root: root)
+    if suite {
+        let graph = try #require((scenario == "base suite" ? base : head).dependencies)
+        #expect(XCTestSelectorDispatch.compilerBlocker(excluded: [outer], graph: graph)?.contains("run XCTest entries") == true)
+    }
     if implicit {
         let graph = try #require(base.dependencies)
         let ids = Set(graph.functions.values.filter { $0.name == "Notes.callAsFunction()" }.map(\.id))
@@ -329,7 +336,10 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     let report = XcodeHeadOnlySelector.select(current: head, source: inputs, changes: [.init(path: "UI.swift")], baseRevision: "base")
     let decision = try #require(report.helperOwnershipDecisions?.first)
     #expect(decision.status == "unproven")
-    let expectedReason = implicit ? "Implicit Swift invocation" : (deferred ? "direct uses" : "selector")
+    let expectedReason: String
+    if suite { expectedReason = "nested XCTest execution" }
+    else if implicit { expectedReason = "Implicit Swift invocation" }
+    else { expectedReason = deferred ? "direct uses" : "selector" }
     #expect(decision.reason.contains(expectedReason), "\(decision.reason)")
     #expect(decision.excludedFromFallback.isEmpty)
     #expect(report.selectedTests.contains(outer))
@@ -357,13 +367,24 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         XCTestSelectorDispatch.blocker(module: "UI", current: graph, base: old, evidence: evidence, names: ["helper"])
     }
     #expect(blocker(graph.sources) == nil)
+    #expect(snapshot("Helper.run(points) { finish() }", module: "Support").ownershipMayRunTests == false)
     for expression in [#"let s: Selector = "testInner""#, "let s = NSSelectorFromString(name)",
                        #"let s: Selector = "helper""#, "func relay(_ s: Selector) {}", "let send = service.perform"] {
         var old = graph.sources
         old["Support:Support.swift"] = snapshot(expression, module: "Support")
         #expect(blocker(old) != nil, "\(expression)")
     }
+    for expression in ["let action = instance.run", "let action = Case.run(instance)", "factory().run()"] {
+        var old = graph.sources
+        old["Support:Support.swift"] = snapshot(expression, module: "Support")
+        #expect(blocker(old)?.contains("nested XCTest execution") == true)
+    }
     var old = graph.sources
+    var legacy = snapshot("Helper.run(points) { finish() }", module: "Support")
+    legacy.ownershipMayRunTests = nil
+    old["Support:Support.swift"] = legacy
+    #expect(blocker(old)?.contains("nested XCTest execution") == true)
+    old = graph.sources
     old["UI:UI.swift"] = snapshot("import App", module: "UI")
     #expect(blocker(old) != nil)
 
@@ -376,6 +397,11 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     dependencies.tests = ["UI/Notes/testOuter()": ["adapter"], "UI/Other/testDay()": ["other"]]
     #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Other/testDay()"], graph: dependencies) == nil)
     #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Notes/testOuter()"], graph: dependencies) != nil)
+    adapter.dynamicCallSignatures = []
+    adapter.dynamicDeclarations = ["XCTest.run"]
+    dependencies.functions["adapter"] = adapter
+    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Notes/testOuter()"], graph: dependencies)?.contains("run XCTest entries") == true)
+    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Other/testDay()"], graph: dependencies) == nil)
 }
 
 @Test func helperOwnershipRejectsEscapesDynamicDispatchAndLifecycle() throws {
@@ -486,6 +512,11 @@ private func ownershipMapping(_ members: String..., version: Int = 3) throws -> 
         #""declaration":"Notes.inspect","declarations":["Notes.readOnly"]"#,
     ] {
         #expect(throws: (any Error).self, "\(invalid)") { try ownershipMapping(invalid) }
+    }
+    for name in ["Suite.*", "Suite.he?p", "Suite..helper", "Suite.", "helper", "Suite. helper", "Suite.helper()", "Suite.a/b"] {
+        for field in ["\"declaration\":\"\(name)\"", "\"declarations\":[\"Notes.valid\",\"\(name)\"]"] {
+            #expect(throws: ImpactError.self, "\(field)") { try ownershipMapping(field) }
+        }
     }
     #expect(throws: ImpactError.self) { try ownershipMapping(pair, #""declaration":"Notes.readOnly""#) }
     #expect(throws: ImpactError.self) { try ownershipMapping(pair, version: 2) }

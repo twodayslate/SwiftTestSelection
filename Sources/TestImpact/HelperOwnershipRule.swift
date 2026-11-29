@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
 import Foundation
+import SwiftParser
 import SwiftSyntax
 
 /// The consumer attests that these callers and shared-state observers are exhaustive.
@@ -61,6 +62,7 @@ public struct HelperOwnershipRule: Codable, Equatable, Sendable {
     }
 
     fileprivate init(fields: KeyedDecodingContainer<CodingKeys>, declaration: String) throws {
+        try Self.validateDeclaration(declaration)
         self.declaration = declaration
         target = try fields.decode(String.self, forKey: .target)
         source = try fields.decode(String.self, forKey: .source)
@@ -92,11 +94,20 @@ public struct HelperOwnershipRule: Codable, Equatable, Sendable {
 
     var selectors: [String] { callers + sharedState.flatMap(\.observers) }
 
+    fileprivate static func validateDeclaration(_ name: String) throws {
+        let parts = name.components(separatedBy: ".")
+        // Source snapshots can contain a keyword without its declaration backticks.
+        guard parts.count >= 2, parts.allSatisfy({ part in
+            part.isValidSwiftIdentifier(for: .memberAccess) || ("`" + part + "`").isValidSwiftIdentifier(for: .memberAccess)
+        }) else { throw ImpactError("Expected an exact qualified member name: " + name) }
+    }
+
     func validate() throws {
+        try Self.validateDeclaration(declaration)
         let parts = source.components(separatedBy: "/")
         guard !target.isEmpty, !target.contains("/"), source.hasSuffix(".swift"),
               parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
-              !declaration.isEmpty, !callers.isEmpty, !excluding.isEmpty,
+              !callers.isEmpty, !excluding.isEmpty,
               !rationale.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               excluding.allSatisfy({ $0.hasPrefix(target + "/") && $0.components(separatedBy: "/").count == 3 }),
               Set(sharedState.map(\.name)).count == sharedState.count,
@@ -128,10 +139,8 @@ struct HelperOwnershipRuleEntry: Codable, Sendable {
         }
         guard !fields.contains(.declaration) else { throw ImpactError("Supply either declaration or declarations") }
         let names = try fields.decode([String].self, forKey: .declarations)
-        guard let first = names.first, names.allSatisfy({ name in
-            let parts = name.components(separatedBy: ".")
-            return parts.count >= 2 && !parts.contains("") && !name.contains(where: { $0.isWhitespace || $0 == "*" || $0 == "?" })
-        }) else { throw ImpactError("declarations requires a nonempty list of exact qualified member names") }
+        guard let first = names.first else { throw ImpactError("declarations requires a nonempty list of exact qualified member names") }
+        for name in names.dropFirst() { try HelperOwnershipRule.validateDeclaration(name) }
         template = try HelperOwnershipRule(fields: fields, declaration: first)
         declarations = names
     }

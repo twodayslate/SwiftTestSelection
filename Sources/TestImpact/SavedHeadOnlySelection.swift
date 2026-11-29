@@ -110,11 +110,12 @@ extension XcodeTestGraph {
                   let id = archived.sourceIdentity(storedAs: key) else { continue }
             let touched = paths.contains(id.path)
             let refreshOwnership = version < 54 && reviewedFiles.contains(id.path)
-            let refreshSelectors = comparingSwift && !reviewedFiles.isEmpty && version < 53 &&
-                XCTestSelectorDispatch.needsSelectorLiterals(archived.identifierNames)
+            let refreshDispatch = comparingSwift && !reviewedFiles.isEmpty &&
+                ((version < 55 && archived.identifierNames?.contains("run") == true) ||
+                 (version < 53 && XCTestSelectorDispatch.needsSelectorLiterals(archived.identifierNames)))
             // An unchanged declaration can supply a default to a changed builder
             // body elsewhere. Authenticate the defining file before narrowing its scope.
-            if !touched && !refreshOwnership && !refreshSelectors {
+            if !touched && !refreshOwnership && !refreshDispatch {
                 guard comparingSwift, version < 38,
                       archived.units.contains(where: { unit in
                           !unit.scope.isEmpty && unit.locationDefaultNames?.isEmpty == false
@@ -123,7 +124,8 @@ extension XcodeTestGraph {
             if cache == nil { cache = try XcodeBaseSourceCache(root: root, base: revision) }
             guard let parsed = try cache?.snapshot(path: id.path, module: id.module),
                   parsed.diagnostics.isEmpty, let parsedBlobs = parsed.sourceBlobIDs, !blobs.isDisjoint(with: parsedBlobs) else { continue }
-            if refreshSelectors {
+            if refreshDispatch {
+                archived.ownershipMayRunTests = parsed.ownershipMayRunTests
                 archived.ownershipSelectorLiterals = parsed.ownershipSelectorLiterals
                 sources[key] = archived
                 if !touched && !refreshOwnership && version >= 38 { continue }

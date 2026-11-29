@@ -1955,6 +1955,8 @@ the entire chain, including calls present only in the base revision.
 Implicit Swift calls such as `callAsFunction` and unresolved Objective-C
 selector dispatch in the UI runner retain fallback coverage. The audit checks
 both source revisions and the compiled paths from the proposed exclusions.
+Nested XCTest execution, such as calling another case’s `defaultTestSuite.run()`,
+retains fallback coverage because XCTest discovers the nested entries at runtime.
 Supported members are private instance helpers or test methods in final classes.
 Calls in lazy initializers, computed properties, or other contexts that can defer
 evaluation retain coverage of the proposed exclusions. Ambiguity, escaping helper references, stale rules,

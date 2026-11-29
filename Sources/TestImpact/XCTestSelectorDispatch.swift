@@ -79,6 +79,19 @@ enum XCTestSelectorDispatch {
         return selectors
     }
 
+    /// XCTest.run() dispatches the receiver's test entries inside the framework.
+    /// A stored method or an unbound XCTest.run(test) can do the same later.
+    static func mayRunTests(_ tokens: [TokenSyntax]) -> Bool {
+        tokens.contains { token in
+            if let function = token.parent?.as(FunctionDeclSyntax.self), function.name.id == token.id { return false }
+            guard let reference = token.parent?.as(DeclReferenceExprSyntax.self) else { return true }
+            let member = reference.parent?.as(MemberAccessExprSyntax.self)
+            let expression = member.flatMap { $0.declName.id == reference.id ? Syntax($0) : nil } ?? Syntax(reference)
+            guard let call = expression.parent?.as(FunctionCallExprSyntax.self), call.calledExpression.id == expression.id else { return true }
+            return call.trailingClosure == nil && call.arguments.count <= 1 && call.arguments.first?.label == nil
+        }
+    }
+
     private static func mayInvokeSelector(_ identifiers: Set<String>, references: [String: SDKTestHelperSyntax.References]) -> Bool {
         if !identifiers.isDisjoint(with: invocationNames) { return true }
         let selectorCalls = ["value(forKey:)", "value(forKeyPath:)", "addTarget(_:action:for:)"]
@@ -98,6 +111,9 @@ enum XCTestSelectorDispatch {
         var visited = Set<String>()
         while let id = pending.popLast() {
             guard visited.insert(id).inserted, let node = graph.functions[id] else { continue }
+            if node.dynamicDeclarations.contains("XCTest.run") {
+                return "Compiled exclusion can run XCTest entries through " + node.name
+            }
             guard let signatures = node.dynamicCallSignatures else {
                 if !node.dynamicDeclarations.isEmpty { return "Missing compiled selector signatures for " + node.name }
                 pending.append(contentsOf: node.dependencies.sorted())
@@ -150,6 +166,10 @@ enum XCTestSelectorDispatch {
                 guard snapshot.diagnostics.isEmpty, let identifiers = snapshot.identifierNames,
                       let references = snapshot.helperReferences else {
                     return "Missing XCTest selector evidence in " + key
+                }
+                if identifiers.contains("defaultTestSuite") || identifiers.contains("XCTestSuite") ||
+                    (identifiers.contains("run") && snapshot.ownershipMayRunTests != false) {
+                    return "Possible nested XCTest execution in " + key
                 }
                 if mayInvokeSelector(identifiers, references: references) {
                     return "Possible runtime XCTest selector invocation in " + key
