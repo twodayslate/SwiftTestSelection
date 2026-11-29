@@ -272,7 +272,7 @@ func removedHelperRetainsIndirectTestCallers(chain: String) throws {
     #expect(!covered.selectedTests.contains(other))
 }
 
-@Test(arguments: ["implicit", "selector", "base selector", "head selector", "base suite", "head suite", "base KVC", "head KVC", "base predicate", "head predicate", "base alias", "head alias", "base expression", "head collection", "base sort", "head shadow", "head expectation", "base substitution", "autoclosure", "lazy local", "computed local"])
+@Test(arguments: ["implicit", "selector", "base selector", "head selector", "base suite", "head suite", "base KVC", "head KVC", "base predicate", "head predicate", "base alias", "head alias", "base expression", "head collection", "base sort", "head shadow", "head expectation", "base substitution", "head bound variable", "base bound variable", "autoclosure", "lazy local", "computed local"])
 func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -324,6 +324,13 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
                 let value = try! NSKeyedUnarchiver.unarchivedObject(ofClass: NSExpression.self, from: Data())!
                 let p = NSPredicate(format: "SELF == %@", argumentArray: [value])
                 _ = XCTNSPredicateExpectation(predicate: p, object: self)
+                """ : ""
+        }
+        else if scenario.hasSuffix("bound variable") {
+            call = (base == (scenario == "base bound variable")) ? """
+                func check(_ p: NSPredicate, element: XCUIElement) { _ = p.evaluate(with: element) }
+                let p = try! NSKeyedUnarchiver.unarchivedObject(ofClass: NSPredicate.self, from: Data())!
+                check(p.withSubstitutionVariables(["target": self]), element: XCUIApplication())
                 """ : ""
         }
         else if scenario == "head expectation" {
@@ -551,9 +558,25 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         inputs.map { row in { row.predicate.evaluate(with: row.element) } }
     }
     """
-    #expect(parse(reader).ownershipPredicateAudit?.requiredBindings == ["XCUIElement", "map"])
+    #expect(parse(reader).ownershipPredicateAudit?.requiredBindings == ["NSPredicate", "XCUIElement", "map"])
+    #expect(parse(reader).ownershipPredicateAudit?.evaluatesRecords == ["Condition"])
+    let record = parse(reader)
+    func acceptsInput(_ source: String) -> Bool {
+        let files = ["UI:Reader.swift": record, "UI:Client.swift": parse(source)]
+        return XCTestPredicateDispatch.verifiedRecordInputs(["Condition"], in: files, keys: Set(files.keys))
+    }
+    #expect(acceptsInput("let a: [Condition] = [.init(element: button, predicate: NSPredicate(value: true))]"))
+    #expect(acceptsInput("let condition = Condition(element: button, predicate: NSPredicate(value: true))"))
+    for source in ["let condition = Condition(element: button, predicate: supplied)",
+                   "let a: [Condition] = [.init(element: button, predicate: supplied)]",
+                   "let a: [Condition] = [.init(element: button, predicate: p.withSubstitutionVariables(vars))]",
+                   "let make = instanceType.init", "let make = Self.init(element:predicate:)",
+                   "let record = Self.init(element:predicate:)(element, supplied)",
+                   "extension Condition: Decodable {}", "typealias Conditions = [Condition]"] {
+        #expect(!acceptsInput(source), "\(source)")
+    }
     #expect(parse("func check(_ p: NSPredicate, item: XCUIElement) { _ = p.evaluate(with: item) }")
-        .ownershipPredicateAudit?.requiredBindings == ["XCUIElement"])
+        .ownershipPredicateAudit == nil)
     for source in [reader.replacingOccurrences(of: "element: XCUIElement", with: "element: XCTestCase"),
                    reader.replacingOccurrences(of: "let element", with: "var element"),
                    reader.replacingOccurrences(of: "row.predicate.evaluate", with: "let row = makeRow(); return row.predicate.evaluate"),
@@ -638,6 +661,22 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         #expect(parse(source).ownershipPredicateAudit == nil, "\(source)")
     }
     #expect(parse(#"let w = XCTKVOExpectation(keyPath: "testInner", object: self)"#).ownershipPredicateAudit?.keys == ["testInner"])
+    for type in ["NSPredicate", "Foundation.NSPredicate", "Foundation.NSPredicate.init"] {
+        let expectation = parse("func f() { _ = XCTNSPredicateExpectation(predicate: " + type + "(value: true), object: self) }")
+        let required: Set<String> = type.hasPrefix("Foundation.") ? ["Foundation"] : ["NSPredicate"]
+        #expect(expectation.ownershipPredicateAudit?.requiredBindings == required)
+    }
+    for (rhs, names) in [("let p: NSPredicate = Foundation.NSPredicate(value: true)", ["Foundation", "NSPredicate"]),
+                         ("let p: Foundation.NSPredicate = .init(value: true)", ["Foundation"]),
+                         ("let p: Foundation.NSPredicate = NSPredicate(value: true)", ["Foundation", "NSPredicate"])] {
+        #expect(parse("func f() { " + rhs + "; _ = XCTNSPredicateExpectation(predicate: p, object: self) }")
+            .ownershipPredicateAudit?.requiredBindings == Set(names))
+    }
+    #expect(parse("enum Foundation {}").ownershipPredicateShadows == ["Foundation"])
+    let filtered = parse("func f() { let rows = [1,2]; let pick: ((Int) -> Bool) -> [Int] = rows.filter; _ = pick { $0 > 0 } }")
+    #expect(filtered.ownershipPredicateAudit?.requiredMethods.isEmpty == true)
+    #expect(parse("func f(_ items: NSMutableArray) { let remove: (NSPredicate) -> Void = items.filter }")
+        .ownershipPredicateAudit?.requiredMethods == [.init(receiver: "NSMutableArray", signature: "filter(using:)")])
     let methods = parse("struct Rows { func choose(predicate: Bool, object: Int) {} }; func f() { Rows().choose(predicate: true, object: 1) }")
     let ordinary = XCTestPredicateDispatch.ValueMethod(receiver: "Rows", signature: "choose(predicate:object:)")
     #expect(methods.ownershipPredicateAudit?.requiredMethods == [ordinary])
@@ -668,10 +707,10 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     }
     #expect(parse("", argument: "value")?.requiredBindings == ["NSPredicate", "String"])
     #expect(parse("", argument: "argumentArray: [42]")?.requiredBindings == ["NSPredicate", "IntegerLiteralType"])
-    #expect(parse("let name = supplied.label", argument: "name")?.requiredSDKMembers == ["label"])
+    #expect(parse("let name = supplied.label", argument: "name")?.requiredSDKMembers == ["init", "label"])
     let query = parse(#"let app = launch(); let item = app.buttons["OK"].firstMatch; let name = item.label"#, argument: "name")
     #expect(query?.requiredApplicationFactories == ["launch"])
-    #expect(query?.requiredSDKMembers == ["buttons", "subscript", "firstMatch", "label"])
+    #expect(query?.requiredSDKMembers == ["init", "buttons", "subscript", "firstMatch", "label"])
 }
 
 @Test func helperOwnershipRejectsEscapesDynamicDispatchAndLifecycle() throws {

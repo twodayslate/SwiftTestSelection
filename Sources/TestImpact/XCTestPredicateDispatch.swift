@@ -16,6 +16,8 @@ enum XCTestPredicateDispatch {
 
     struct Evidence: Codable, Equatable, Sendable {
         var keys: Set<String> = []
+        var evaluatesRecords: Set<String>?
+        var hasOpaqueRecordInput: Bool?
         var requiredSDKMembers: Set<String> = []
         var requiredApplicationFactories: Set<String> = []
         var applicationFactories: Set<String> = []
@@ -82,7 +84,7 @@ enum XCTestPredicateDispatch {
     }
 
     static let bindingNames = scalarTypes.union([
-        "map", "XCUIElement", "NSPredicate", "Swift", "Sendable", "DateFormatter", "XCUIApplication",
+        "Foundation", "map", "XCUIElement", "NSPredicate", "Swift", "Sendable", "DateFormatter", "XCUIApplication",
         "StringLiteralType", "IntegerLiteralType", "FloatLiteralType", "BooleanLiteralType"
     ])
     // These APIs can interpret a string key or a supplied descriptor inside Foundation.
@@ -147,41 +149,65 @@ enum XCTestPredicateDispatch {
         return call
     }
 
-    private static func isBlock(_ call: FunctionCallExprSyntax) -> Bool {
-        guard call.calledExpression.trimmedDescription == "NSPredicate", call.additionalTrailingClosures.isEmpty else { return false }
-        if call.arguments.isEmpty { return call.trailingClosure != nil }
-        return call.trailingClosure == nil && call.arguments.count == 1 && call.arguments.first?.label?.identifier?.name == "block" &&
-            call.arguments.first?.expression.is(ClosureExprSyntax.self) == true
-    }
-
-    private static func isAuditedPredicate(_ predicate: ExprSyntax, at use: Syntax, evidence: inout Evidence) -> Bool {
-        guard let call = localConstructor(predicate, at: use), call.calledExpression.trimmedDescription == "NSPredicate",
-              call.additionalTrailingClosures.isEmpty else { return false }
-        if isBlock(call) { return true }
-        guard call.trailingClosure == nil, let first = call.arguments.first else { return false }
-        // The format pass independently records every key in both source revisions.
-        return (first.label?.identifier?.name == "format" && scalarArguments(call, evidence: &evidence)) ||
-            (call.arguments.count == 1 && first.label?.identifier?.name == "value")
-    }
-
-    private static func isElementParameter(_ subject: ExprSyntax) -> Bool {
-        guard let name = subject.as(DeclReferenceExprSyntax.self)?.baseName.identifier?.name else { return false }
-        var owner = subject.parent
-        while let node = owner, !node.is(FunctionDeclSyntax.self) { owner = node.parent }
-        guard let function = owner?.as(FunctionDeclSyntax.self),
-              let input = function.signature.parameterClause.parameters.first(where: { ($0.secondName ?? $0.firstName).identifier?.name == name }),
-              input.type.trimmedDescription == "XCUIElement" else { return false }
-        return function.tokens(viewMode: .sourceAccurate).allSatisfy {
-            $0.identifier?.name != name || $0.id == (input.secondName ?? input.firstName).id || !PrivateTestHelperSyntax.shadowsReservedName($0)
+    private static func predicateBinding(_ syntax: some SyntaxProtocol) -> String? {
+        switch syntax.tokens(viewMode: .sourceAccurate).map({ SDKTestHelperSyntax.canonicalName($0.text) }).joined() {
+        case "NSPredicate", "NSPredicate.init": return "NSPredicate"
+        case "Foundation.NSPredicate", "Foundation.NSPredicate.init": return "Foundation"
+        default: return nil
         }
+    }
+
+    private static func predicateConstructor(_ expression: ExprSyntax, at use: Syntax) -> (FunctionCallExprSyntax, Set<String>)? {
+        if let call = expression.as(FunctionCallExprSyntax.self), let name = predicateBinding(call.calledExpression) {
+            return (call, [name])
+        }
+        guard let local = binding(of: expression, at: use)?.parent?.parent?.as(PatternBindingSyntax.self),
+              let call = local.initializer?.value.as(FunctionCallExprSyntax.self) else { return nil }
+        let explicit = predicateBinding(call.calledExpression)
+        guard let annotation = local.typeAnnotation else { return explicit.map { (call, [$0]) } }
+        let member = call.calledExpression.as(MemberAccessExprSyntax.self)
+        let contextual = member?.base == nil && member?.declName.baseName.text == "init"
+        guard let written = predicateBinding(annotation.type), contextual || explicit != nil else { return nil }
+        return (call, Set([written, explicit].compactMap { $0 }))
+    }
+
+    private static func isAuditedPredicate(_ predicate: ExprSyntax, at use: Syntax, evidence: inout Evidence,
+                                           formatSubject: ExprSyntax? = nil) -> Bool {
+        guard let (call, constructorBindings) = predicateConstructor(predicate, at: use),
+              call.additionalTrailingClosures.isEmpty else { return false }
+        let supported: Bool
+        if call.trailingClosure != nil {
+            supported = call.arguments.isEmpty
+        } else if let first = call.arguments.first {
+            switch first.label?.identifier?.name {
+            case "block": supported = call.arguments.count == 1 && first.expression.is(ClosureExprSyntax.self)
+            case "value": supported = call.arguments.count == 1
+            case "format":
+                // A direct key lookup on an arbitrary object can execute a project getter.
+                if let subject = formatSubject {
+                    guard binding(of: subject, at: use)?.parent?.as(FunctionParameterSyntax.self)?.type.trimmedDescription == "XCUIElement"
+                    else { return false }
+                    evidence.requiredBindings.insert("XCUIElement")
+                }
+                supported = literalKeys(first.expression) != nil && scalarArguments(call, evidence: &evidence)
+            default: supported = false
+            }
+        } else { supported = false }
+        if supported {
+            evidence.requiredBindings.formUnion(constructorBindings)
+            evidence.requiredSDKMembers.insert("init")
+        }
+        return supported
     }
 
     // A closure over an explicitly typed Swift array can evaluate a predicate
     // on a stored XCUIElement field. Verify each lexical binding, including the
     // field declaration. The runner audit also checks SDK imports and overloads.
-    private static func isElementProjection(_ subject: ExprSyntax, in identifiers: [String: [TokenSyntax]]) -> Bool {
+    private static func predicateRecord(_ receiver: ExprSyntax, subject: ExprSyntax, in identifiers: [String: [TokenSyntax]]) -> String? {
         guard let field = subject.as(MemberAccessExprSyntax.self),
-              let record = field.base?.as(DeclReferenceExprSyntax.self)?.baseName.identifier?.name else { return false }
+              let record = field.base?.as(DeclReferenceExprSyntax.self)?.baseName.identifier?.name, field.declName.baseName.identifier?.name == "element",
+              let predicate = receiver.as(MemberAccessExprSyntax.self), predicate.declName.baseName.identifier?.name == "predicate",
+              predicate.base?.as(DeclReferenceExprSyntax.self)?.baseName.identifier?.name == record else { return nil }
         var ancestor = subject.parent
         while let node = ancestor, !node.is(FunctionDeclSyntax.self) {
             defer { ancestor = node.parent }
@@ -200,7 +226,7 @@ enum XCTestPredicateDispatch {
                   function.parent?.parent?.parent?.is(SourceFileSyntax.self) == true, function.genericParameterClause == nil,
                   let input = function.signature.parameterClause.parameters.first(where: { ($0.secondName ?? $0.firstName).identifier?.name == collection }),
                   let type = input.type.as(ArrayTypeSyntax.self)?.element.as(IdentifierTypeSyntax.self)?.name.identifier?.name,
-                  closure.signature?.capture == nil else { return false }
+                  closure.signature?.capture == nil else { return nil }
             // Require unique bindings within the enclosing function even across
             // nested closures, local declarations and conditional branches.
             let bindings = function.tokens(viewMode: .sourceAccurate).filter {
@@ -211,16 +237,20 @@ enum XCTestPredicateDispatch {
                   declarations.count == 1, let structure = declarations[0].parent?.as(StructDeclSyntax.self),
                   structure.parent?.parent?.parent?.is(SourceFileSyntax.self) == true,
                   structure.genericParameterClause == nil, structure.inheritanceClause == nil, structure.attributes.allSatisfy({ $0.trimmedDescription == "@MainActor" })
-            else { return false }
-            return structure.memberBlock.members.contains { item in
-                guard let variable = item.decl.as(VariableDeclSyntax.self), variable.attributes.isEmpty,
+            else { return nil }
+            var fields: [String: String] = [:]
+            for item in structure.memberBlock.members {
+                if item.decl.is(FunctionDeclSyntax.self) { continue }
+                guard let variable = item.decl.as(VariableDeclSyntax.self), variable.attributes.isEmpty, variable.modifiers.isEmpty,
                       variable.bindingSpecifier.text == "let", variable.bindings.count == 1, let binding = variable.bindings.first,
-                      binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.identifier?.name == field.declName.baseName.identifier?.name,
-                      binding.accessorBlock == nil else { return false }
-                return binding.typeAnnotation?.type.trimmedDescription == "XCUIElement"
+                      let name = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.identifier?.name,
+                      let type = binding.typeAnnotation?.type.trimmedDescription, binding.initializer == nil, binding.accessorBlock == nil
+                else { return nil }
+                fields[name] = type
             }
+            return fields["element"] == "XCUIElement" && fields["predicate"] == "NSPredicate" ? type : nil
         }
-        return false
+        return nil
     }
 
     static func shadowedBindings(in identifiers: [String: [TokenSyntax]]) -> Set<String> {
@@ -311,13 +341,11 @@ enum XCTestPredicateDispatch {
             }
             guard call.arguments.first?.label?.identifier?.name == "with" else { continue }
             guard let subject = call.arguments.first?.expression, call.arguments.count == 1 else { return true }
-            if let receiver = member?.base, let origin = localConstructor(receiver, at: Syntax(call)), isBlock(origin) {
-                evidence.requiredBindings.insert("NSPredicate")
-            } else if isElementParameter(subject) {
-                evidence.requiredBindings.insert("XCUIElement")
-            } else if isElementProjection(subject, in: identifiers) {
-                evidence.requiredBindings.formUnion(["XCUIElement", "map"])
-            } else {
+            guard let receiver = member?.base else { return true }
+            if let record = predicateRecord(receiver, subject: subject, in: identifiers) {
+                evidence.evaluatesRecords = (evidence.evaluatesRecords ?? []).union([record])
+                evidence.requiredBindings.formUnion(["NSPredicate", "XCUIElement", "map"])
+            } else if !isAuditedPredicate(receiver, at: Syntax(call), evidence: &evidence, formatSubject: subject) {
                 guard let type = receiverType(member?.base, at: Syntax(call)), type != "NSPredicate" else { return true }
                 evidence.requiredMethods.insert(.init(receiver: type, signature: "evaluate(with:)"))
                 continue
@@ -386,10 +414,13 @@ enum XCTestPredicateDispatch {
                 let labels = call.arguments.map { $0.label?.identifier?.name }
                 let member = call.calledExpression.as(MemberAccessExprSyntax.self)
                 let name = (member?.declName.baseName ?? call.calledExpression.as(DeclReferenceExprSyntax.self)?.baseName)?.identifier?.name
+                if label == "predicate", labels.contains("element"),
+                   !isAuditedPredicate(argument.expression, at: Syntax(call), evidence: &evidence) {
+                    evidence.hasOpaqueRecordInput = true
+                }
                 guard labels == ["predicate", "object"] || (name == "expectation" && labels.starts(with: ["for", "evaluatedWith"])) else { continue }
-                if isAuditedPredicate(first.expression, at: Syntax(call), evidence: &evidence) {
-                    evidence.requiredBindings.insert("NSPredicate")
-                } else if supportedImports, labels == ["predicate", "object"], let name, name != "init",
+                if isAuditedPredicate(first.expression, at: Syntax(call), evidence: &evidence) { continue }
+                if supportedImports, labels == ["predicate", "object"], let name, name != "init",
                           let type = receiverType(member?.base, at: Syntax(call)) {
                     evidence.requiredMethods.insert(.init(receiver: type, signature: name + "(predicate:object:)"))
                 } else if supportedImports, labels == ["predicate", "object"], let named = namedCall(call, keys: nil, identifiers: identifiers) {
@@ -417,7 +448,14 @@ enum XCTestPredicateDispatch {
                     guard supplied == labels else { continue }
                 } else if let arguments = reference.argumentNames {
                     guard SDKTestHelperSyntax.canonicalName(arguments.arguments.map { ($0.name.identifier?.name ?? $0.name.text) + ":" }.joined()) == labels else { continue }
-                } else if member == nil { continue }
+                } else if member == nil {
+                    continue
+                } else if name == "filter", let binding = use.parent?.as(InitializerClauseSyntax.self)?.parent?.as(PatternBindingSyntax.self),
+                        let function = binding.typeAnnotation?.type.as(FunctionTypeSyntax.self),
+                        function.returnClause.type.is(ArrayTypeSyntax.self) {
+                    // Foundation filter(using:) returns Void and cannot satisfy this function type.
+                    continue
+                }
                 guard let type = receiverType(member?.base, at: use) else { return nil }
                 evidence.requiredMethods.insert(.init(receiver: type, signature: name + "(" + labels + ")"))
             }

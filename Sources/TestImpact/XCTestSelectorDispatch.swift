@@ -249,6 +249,7 @@ enum XCTestSelectorDispatch {
         var predicateModules = Set<String>()
         var predicateSites: [String: Set<String>] = [:]
         var expectationOwners: [String: Set<SourceRegion>] = [:]
+        var predicateRecords = Set<String>()
         var requiredSDKMembers = Set<String>()
         for key in keys.sorted() {
             let path = String(key.dropFirst(owner(key).count + 1))
@@ -282,7 +283,7 @@ enum XCTestSelectorDispatch {
                     func safeKeys(_ keys: Set<String>?) -> Bool {
                         keys?.contains(where: { $0.hasPrefix("test") || names.contains($0) }) == false
                     }
-                    guard let proof = snapshot.ownershipPredicateAudit, safeKeys(proof.keys),
+                    guard snapshot.predicateRecordInputs != nil, let proof = snapshot.ownershipPredicateAudit, safeKeys(proof.keys),
                           proof.requiredMethods.allSatisfy({ XCTestPredicateDispatch.verifies($0, module: owner(key), in: revision, runnerKeys: keys) }),
                           proof.namedFormats.allSatisfy({ call in
                               if safeKeys(call.keys) { return true }
@@ -292,6 +293,7 @@ enum XCTestSelectorDispatch {
                           }) else {
                         return "Unresolved or matching predicate selector in " + key
                     }
+                    predicateRecords.formUnion(proof.evaluatesRecords ?? [])
                     for name in proof.requiredApplicationFactories {
                         let declarations = keys.filter {
                             guard let source = revision[$0] else { return false }
@@ -302,7 +304,6 @@ enum XCTestSelectorDispatch {
                             return "Unverified predicate argument factory " + name
                         }
                     }
-                    if proof.requiredBindings.contains("NSPredicate") { requiredSDKMembers.insert("init") }
                     requiredSDKMembers.formUnion(proof.requiredSDKMembers)
                     if !proof.requiredBindings.isEmpty || !proof.requiredMethods.isEmpty {
                         requiredPredicateBindings.formUnion(proof.requiredBindings)
@@ -320,7 +321,7 @@ enum XCTestSelectorDispatch {
             if !excluded.isEmpty, let head = current.sources[key], head.receiverPhysicalLocations == true,
                let sites = head.ownershipPredicateAudit?.foundationEvaluationSites {
                 predicateSites[owner(key), default: []].formUnion(sites)
-                if head.ownershipPredicateAudit?.requiredBindings.contains("NSPredicate") == true {
+                if head.ownershipPredicateAudit?.requiredSDKMembers.contains("init") == true {
                     let calls = (head.helperReferences ?? [:]).filter { signature, _ in
                         signature.hasSuffix("(predicate:object:)") || signature.hasPrefix("expectation(for:evaluatedWith:")
                     }
@@ -334,6 +335,9 @@ enum XCTestSelectorDispatch {
                     }.map(\.region))
                 }
             }
+        }
+        guard [base, current.sources].allSatisfy({ XCTestPredicateDispatch.verifiedRecordInputs(predicateRecords, in: $0, keys: keys) }) else {
+            return "Unverified initializer for a stored predicate in the XCTest runner."
         }
         if !requiredSDKMembers.isEmpty {
             let revisions = [base, current.sources].map { revision in keys.compactMap { revision[$0] } }

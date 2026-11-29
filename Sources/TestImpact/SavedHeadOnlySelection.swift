@@ -103,6 +103,8 @@ extension XcodeTestGraph {
         var cache: XcodeBaseSourceCache?
         let comparingSwift = paths.contains { $0.hasSuffix(".swift") }
         let reviewedFiles = Set(mappings?.helperOwnershipRules?.map(\.source) ?? [])
+        let reviewedModules = Set((mappings?.helperOwnershipRules ?? []).compactMap { modules[$0.target] })
+        let runnerModules = runtimeInventory?.importedModules(from: reviewedModules)
         for (key, var archived) in sources {
             guard let version = archived.parserVersion, version <= SwiftSourceSnapshot.currentParserVersion,
                   version < SwiftSourceSnapshot.currentParserVersion || archived.macroInputVersion != AttachedMacroInputs.version || archived.attachedAttributeInputs == nil || archived.units.contains(where: { $0.builderLocations == nil }),
@@ -110,12 +112,9 @@ extension XcodeTestGraph {
                   let id = archived.sourceIdentity(storedAs: key) else { continue }
             let touched = paths.contains(id.path)
             let refreshOwnership = version < 54 && reviewedFiles.contains(id.path)
-            let refreshDispatch = comparingSwift && !reviewedFiles.isEmpty &&
-                ((version < 62 && (archived.identifierNames?.isDisjoint(with: XCTestPredicateDispatch.identifiers.union(XCTestPredicateDispatch.bindingNames)) == false ||
-                    archived.hasArchivedAssociatedType)) ||
-                 (version < 56 && (archived.identifierNames?.contains("run") == true ||
-                    archived.identifierNames?.isDisjoint(with: XCTestSelectorDispatch.dispatchReferenceLabels) == false)) ||
-                 (version < 53 && XCTestSelectorDispatch.needsSelectorLiterals(archived.identifierNames)))
+            // A file that only takes an initializer reference can supply an opaque
+            // predicate to another file. Refresh the complete reviewed runner.
+            let refreshDispatch = version < 63 && comparingSwift && !reviewedFiles.isEmpty && (runnerModules?.contains(id.module) ?? true)
             // An unchanged declaration can supply a default to a changed builder
             // body elsewhere. Authenticate the defining file before narrowing its scope.
             if !touched && !refreshOwnership && !refreshDispatch {
@@ -128,6 +127,7 @@ extension XcodeTestGraph {
             guard let parsed = try cache?.snapshot(path: id.path, module: id.module),
                   parsed.diagnostics.isEmpty, let parsedBlobs = parsed.sourceBlobIDs, !blobs.isDisjoint(with: parsedBlobs) else { continue }
             if refreshDispatch {
+                archived.predicateRecordInputs = parsed.predicateRecordInputs
                 archived.ownershipReferencesDispatchMethod = parsed.ownershipReferencesDispatchMethod
                 archived.ownershipPredicateAudit = parsed.ownershipPredicateAudit
                 archived.ownershipDeclaredNames = parsed.ownershipDeclaredNames

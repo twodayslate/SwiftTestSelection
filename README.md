@@ -1963,9 +1963,12 @@ predicate formats receive the same check on both revisions. For example,
 `NSPredicate(format: "testSource == nil").evaluate(with: self)` invokes
 `testSource()` through key-value coding. Computed formats, dynamic keys such
 as `%K`, and formats outside the supported literal comparisons retain coverage.
-The audit checks the object supplied to `evaluate(with:)`, including aliases and
-function arguments. It can verify a local block predicate or a stored UI element
-read from a typed array. It also checks Foundation key-path expressions, including
+The audit checks the predicate supplied to `evaluate(with:)`. A predicate can
+invoke a method on a bound substitution variable even when its evaluation
+argument is an `XCUIElement`. Direct evaluations and XCTest expectations
+accept audited literal or block constructors, including `Foundation.NSPredicate`.
+For a typed array of UI conditions, the audit checks the immutable `element`
+and `predicate` fields and their memberwise initializer inputs across the runner. It also checks Foundation key-path expressions, including
 expressions evaluated inside a collection filter, and the string keys of
 `NSSortDescriptor`. A predicate passed to an XCTest expectation must have a
 visible constructor, either at the call or in an immutable local binding.
