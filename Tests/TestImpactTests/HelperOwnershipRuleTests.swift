@@ -509,6 +509,13 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     var conflicting = declarations
     conflicting["UI:Renderer.swift"] = parse("protocol Renderer { associatedtype render = NSPredicate }")
     #expect(call?.isOrdinaryFunction(module: "UI", in: conflicting, runnerKeys: Set(conflicting.keys)) == false)
+    var legacyReference = parse("let formatter = render")
+    legacyReference.ownershipPredicateShadows = nil
+    var legacy = declarations
+    legacy["UI:Reference.swift"] = legacyReference
+    #expect(call?.isOrdinaryFunction(module: "UI", in: legacy, runnerKeys: Set(legacy.keys)) == true)
+    conflicting["UI:Renderer.swift"]?.ownershipPredicateShadows = nil
+    #expect(call?.isOrdinaryFunction(module: "UI", in: conflicting, runnerKeys: Set(conflicting.keys)) == false)
     #expect(call?.isOrdinaryFunction(module: "Other", in: declarations, runnerKeys: Set(declarations.keys)) == false)
     #expect(parse("extension Array { func map(_ f: (XCTestCase) -> Bool) {} }").ownershipPredicateShadows == ["map"])
     #expect(parse("typealias XCUIElement = XCTestCase").ownershipPredicateShadows == ["XCUIElement"])

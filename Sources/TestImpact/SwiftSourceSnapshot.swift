@@ -400,6 +400,11 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     var ownershipReferencesDispatchMethod: Bool? = nil
     var ownershipPredicateEvidence: XCTestPredicateDispatch.Evidence? = nil
     var ownershipPredicateShadows: Set<String>? = nil
+    // Protocol members have individual declaration headers. An opaque enclosing
+    // declaration (such as an actor) retains its nested declaration syntax too.
+    var hasArchivedAssociatedType: Bool {
+        units.contains { $0.kind == "declaration" && $0.key.contains("associatedTypeDecl[") }
+    }
     var ownershipMayRunTests: Bool? = nil
     var ownershipSelectorLiterals: Set<String>? = nil
     public var identifierNames: Set<String>? = nil

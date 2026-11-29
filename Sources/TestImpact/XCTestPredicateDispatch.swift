@@ -35,8 +35,9 @@ enum XCTestPredicateDispatch {
             for key in runnerKeys {
                 guard let file = sources[key], file.identifierNames?.contains(name) != false else { continue }
                 // Another file can introduce a nested type alias on the caller.
-                guard file.ownershipPredicateShadows?.contains(name) == false,
-                      let aliases = file.typeAliases, let classes = file.classFinality,
+                let shadowsName = file.ownershipPredicateShadows?.contains(name) ??
+                    (XCTestPredicateDispatch.bindingNames.contains(name) || file.hasArchivedAssociatedType)
+                guard !shadowsName, let aliases = file.typeAliases, let classes = file.classFinality,
                       !aliases.contains(where: { $0.split(separator: ".").last.map(String.init) == name }),
                       !classes.keys.contains(where: { $0.split(separator: ".").last.map(String.init) == name }) else { return false }
                 if isUnqualified, key.hasPrefix(module + ":"), file.helperGlobalDeclarations?[name] == true,
