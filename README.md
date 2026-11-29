@@ -1958,7 +1958,11 @@ both source revisions and the compiled paths from the proposed exclusions.
 Nested XCTest execution, such as calling another case’s `defaultTestSuite.run()`,
 retains fallback coverage because XCTest discovers the nested entries at runtime.
 Taking a reference to a key-value lookup such as `value(forKey:)` also retains
-coverage because the lookup can invoke a test method by name.
+coverage because the lookup can invoke a test method by name. Foundation
+predicate formats receive the same check on both revisions. For example,
+`NSPredicate(format: "testSource == nil").evaluate(with: self)` invokes
+`testSource()` through key-value coding. Computed formats, dynamic keys such
+as `%K`, and formats outside the supported literal comparisons retain coverage.
 Supported members are private instance helpers or test methods in final classes.
 Swift backticks are optional when naming a declaration in the mapping.
 Calls in lazy initializers, computed properties, or other contexts that can defer

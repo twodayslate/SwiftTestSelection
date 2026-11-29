@@ -272,7 +272,7 @@ func removedHelperRetainsIndirectTestCallers(chain: String) throws {
     #expect(!covered.selectedTests.contains(other))
 }
 
-@Test(arguments: ["implicit", "selector", "base selector", "head selector", "base suite", "head suite", "base KVC", "head KVC", "autoclosure", "lazy local", "computed local"])
+@Test(arguments: ["implicit", "selector", "base selector", "head selector", "base suite", "head suite", "base KVC", "head KVC", "base predicate", "head predicate", "autoclosure", "lazy local", "computed local"])
 func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -290,6 +290,13 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         else if suite { call = (base == (scenario == "base suite")) ? "Notes.defaultTestSuite.run()" : "" }
         else if scenario.hasSuffix("KVC") {
             call = (base == (scenario == "base KVC")) ? #"let lookup = self.value(forKey:); _ = lookup("testInner")"# : ""
+        }
+        else if scenario.hasSuffix("predicate") {
+            if scenario == "base predicate" {
+                call = base ? #"_ = NSPredicate(format: "testInner == nil").evaluate(with: self)"# : ""
+            } else {
+                call = base ? "" : #"let check = NSPredicate(format: "%K == nil", "testInner").evaluate(with:); _ = check(self)"#
+            }
         }
         else if deferred { call = "pending?()" }
         else { call = dynamic ? #"_ = perform(NSSelectorFromString("testInner"))"# : "" }
@@ -388,6 +395,26 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         #expect(snapshot(source, module: "Support").ownershipReferencesDispatchMethod == true, "\(source)")
     }
     #expect(snapshot("let remove = dict.removeValue(forKey:)", module: "Support").ownershipReferencesDispatchMethod == false)
+    for (source, expected) in [
+        (#"let p = NSPredicate(format: "(label ==[c] %@ OR value.length > 0) AND exists == true", text)"#, Set(["label", "value", "length", "exists"])),
+        (#"let p: NSPredicate = .init(format: "SELF.testInner == nil")"#, ["SELF", "testInner"]),
+        (#"let text = String(format: template, number)"#, []),
+        ("func poll() { let p = NSPredicate { _, _ in true }; if p.evaluate(with: self) {} }", []),
+    ] {
+        #expect(snapshot(source, module: "Support").ownershipPredicateKeys == expected)
+    }
+    for source in [#"let p = NSPredicate(format: "nested.helper == nil")"#,
+                   #"let p: NSPredicate = .init(format: "%K == nil", key)"#,
+                   #"let p = PredicateAlias(format: template)"#,
+                   #"let p = NSPredicate(format: "FUNCTION(SELF, %@) == nil", key)"#,
+                   #"let make = NSPredicate.init(format:argumentArray:)"#,
+                   "func invoke(_ p: NSPredicate) { _ = p.evaluate(with: self) }",
+                   "let evaluateLater = supplied.evaluate(with:)",
+                   "let evaluateLater: (Any?) -> Bool = supplied.evaluate"] {
+        var old = graph.sources
+        old["Support:Support.swift"] = snapshot(source, module: "Support")
+        #expect(blocker(old)?.contains("predicate selector") == true, "\(source)")
+    }
     for expression in [#"let s: Selector = "testInner""#, "let s = NSSelectorFromString(name)",
                        #"let s: Selector = "helper""#, "func relay(_ s: Selector) {}", "let send = service.perform"] {
         var old = graph.sources
@@ -422,6 +449,16 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     dependencies.functions["adapter"] = adapter
     #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Notes/testOuter()"], graph: dependencies)?.contains("run XCTest entries") == true)
     #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Other/testDay()"], graph: dependencies) == nil)
+    let evaluate = "objc_method NSPredicate.evaluate!foreign : (NSPredicate) -> (Any?) -> Bool"
+    let point = "Support.swift\t3\t10"
+    adapter.dynamicDeclarations = ["NSPredicate.evaluate"]
+    adapter.dynamicCallSignatures = [evaluate]
+    adapter.dynamicCallSites = [evaluate + "\t" + point]
+    dependencies.functions["adapter"] = adapter
+    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Notes/testOuter()"], graph: dependencies) != nil)
+    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Other/testDay()"], graph: dependencies) == nil)
+    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Notes/testOuter()"], graph: dependencies,
+                                                   predicateSites: ["Support": [point]]) == nil)
 }
 
 @Test func helperOwnershipRejectsEscapesDynamicDispatchAndLifecycle() throws {

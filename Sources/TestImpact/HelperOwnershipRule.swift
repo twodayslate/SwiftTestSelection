@@ -321,8 +321,7 @@ extension HelperOwnershipRule {
         catch { return reject(String(describing: error)) }
         let excluded = Set(policy.rule.excluding)
         if let reason = XCTestSelectorDispatch.blocker(module: module, current: current, base: sourceEvidence.base,
-                evidence: evidence, names: Set((before + after).compactMap(\.helperCallableName))) ??
-                XCTestSelectorDispatch.compilerBlocker(excluded: excluded, graph: graph) {
+                evidence: evidence, names: Set((before + after).compactMap(\.helperCallableName)), excluded: excluded) {
             return reject(reason)
         }
         func uncoveredCaller(of symbols: Set<String>) -> String? {

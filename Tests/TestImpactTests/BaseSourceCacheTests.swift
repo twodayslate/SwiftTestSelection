@@ -63,6 +63,29 @@ private struct SourceRepository {
     #expect(graph.sources[key]?.parserVersion == 4)
 }
 
+@Test func legacyOwnershipRecoversPredicateKeysInUnchangedRunnerSources() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    let path = "Runner.swift", key = "UI:Runner.swift"
+    let text = #"let check = NSPredicate(format: "testInner == nil")"#
+    try repo.write(path, text)
+    let head = try repo.commit()
+    var archived = SwiftSourceSnapshot.parse(text, path: path, module: "UI")
+    archived.parserVersion = 56
+    archived.ownershipPredicateKeys = nil
+    var graph = XcodeTestGraph(targets: [], tests: [])
+    graph.sources[key] = archived
+    graph.mappings = .init(features: [])
+    graph.mappings?.helperOwnershipRules = [.init(target: "UI", source: "Tests.swift", declaration: "Tests.effect",
+        callers: [], sharedState: [], excluding: [], rationale: "Separate fixture.")]
+    try repo.write(path, text + " // different bytes")
+    let other = try repo.commit()
+    try graph.refreshLegacyComparisonSyntax(paths: ["Tests.swift"], revision: other, root: repo.root)
+    #expect(graph.sources[key]?.ownershipPredicateKeys == nil)
+    try graph.refreshLegacyComparisonSyntax(paths: ["Tests.swift"], revision: head, root: repo.root)
+    #expect(graph.sources[key]?.ownershipPredicateKeys == ["testInner"])
+}
+
 @Test func legacySourceKeysRequireIndependentModuleOwnership() throws {
     let path = "Shared:Tests.swift"
     let ui = SwiftSourceSnapshot.parse("func value() {}", path: path, module: "UI")

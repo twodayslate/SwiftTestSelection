@@ -157,13 +157,18 @@ enum XCTestSelectorDispatch {
 
     /// Compiled adapters and dependency modules may send messages without a
     /// corresponding project source call. Inspect the closure of each exclusion.
-    static func compilerBlocker(excluded: Set<String>, graph: DependencyGraph) -> String? {
+    static func compilerBlocker(excluded: Set<String>, graph: DependencyGraph,
+                                predicateSites: [String: Set<String>] = [:]) -> String? {
         var pending = Set(excluded.flatMap { graph.tests[$0] ?? [] }).sorted()
         var visited = Set<String>()
         while let id = pending.popLast() {
             guard visited.insert(id).inserted, let node = graph.functions[id] else { continue }
             if !node.dynamicDeclarations.isDisjoint(with: ["NSObject.value", "NSObject.dictionaryWithValues"]) {
                 return "Compiled exclusion can invoke a selector through key-value coding in " + node.name
+            }
+            if node.dynamicDeclarations.contains("NSPredicate.evaluate"),
+               !XCTestPredicateDispatch.hasAuditedSites(node, sites: predicateSites[node.module] ?? []) {
+                return "Compiled predicate evaluation lacks an audited source site in " + node.name
             }
             if node.dynamicDeclarations.contains("XCTest.run") {
                 return "Compiled exclusion can run XCTest entries through " + node.name
@@ -186,7 +191,7 @@ enum XCTestSelectorDispatch {
     }
 
     static func blocker(module: String, current: XcodeTestGraph, base: [String: SwiftSourceSnapshot],
-                        evidence: HeadOnlyRuntimeSourceEvidence, names: Set<String>) -> String? {
+                        evidence: HeadOnlyRuntimeSourceEvidence, names: Set<String>, excluded: Set<String> = []) -> String? {
         // UI tests run in their own runner. If the compiler import inventory is
         // unavailable, inspect all captured project modules. A historical import
         // edit invalidates the narrower head closure.
@@ -209,6 +214,7 @@ enum XCTestSelectorDispatch {
                 path.hasSuffix(".swift") && current.sources[owner + ":" + path] != nil
             }) else { return "Incomplete source inventory for XCTest selector dispatch in " + target.name }
         }
+        var predicateSites: [String: Set<String>] = [:]
         for key in keys.sorted() {
             let path = String(key.dropFirst(owner(key).count + 1))
             guard evidence.regularSourcePaths.contains(path), let blob = evidence.sourceBlobIDs[path],
@@ -229,6 +235,12 @@ enum XCTestSelectorDispatch {
                     (!identifiers.isDisjoint(with: dispatchReferenceLabels) && snapshot.ownershipReferencesDispatchMethod != false) {
                     return "Possible runtime XCTest selector invocation in " + key
                 }
+                if !identifiers.isDisjoint(with: XCTestPredicateDispatch.identifiers) {
+                    guard let keys = snapshot.ownershipPredicateKeys,
+                          !keys.contains(where: { $0.hasPrefix("test") || names.contains($0) }) else {
+                        return "Unresolved or matching predicate selector in " + key
+                    }
+                }
                 if needsSelectorLiterals(identifiers) {
                     guard let literals = snapshot.ownershipSelectorLiterals,
                           !literals.contains(where: { selector in
@@ -237,7 +249,16 @@ enum XCTestSelectorDispatch {
                           }) else { return "Unresolved or matching Objective-C selector in " + key }
                 }
             }
+            if !excluded.isEmpty, let head = current.sources[key], head.identifierNames?.contains("evaluate") == true {
+                for unit in head.units {
+                    for (point, labels) in unit.receiverCallSites ?? [:] where labels.first == "evaluate" {
+                        predicateSites[owner(key), default: []].insert(point)
+                    }
+                }
+            }
         }
-        return nil
+        guard !excluded.isEmpty else { return nil }
+        guard let graph = current.dependencies else { return "Missing compiled XCTest selector evidence." }
+        return compilerBlocker(excluded: excluded, graph: graph, predicateSites: predicateSites)
     }
 }
