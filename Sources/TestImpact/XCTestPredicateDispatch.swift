@@ -18,6 +18,7 @@ enum XCTestPredicateDispatch {
         var keys: Set<String> = []
         var evaluatesRecords: Set<String>?
         var hasOpaqueRecordInput: Bool?
+        var namedRecordInputs: [NamedCall]? = []
         var requiredSDKMembers: Set<String> = []
         var requiredApplicationFactories: Set<String> = []
         var applicationFactories: Set<String> = []
@@ -416,7 +417,11 @@ enum XCTestPredicateDispatch {
                 let name = (member?.declName.baseName ?? call.calledExpression.as(DeclReferenceExprSyntax.self)?.baseName)?.identifier?.name
                 if label == "predicate", labels.contains("element"),
                    !isAuditedPredicate(argument.expression, at: Syntax(call), evidence: &evidence) {
-                    evidence.hasOpaqueRecordInput = true
+                    if supportedImports, let named = namedCall(call, keys: nil, identifiers: identifiers), named.isUnqualified {
+                        evidence.namedRecordInputs?.append(named)
+                    } else {
+                        evidence.hasOpaqueRecordInput = true
+                    }
                 }
                 guard labels == ["predicate", "object"] || (name == "expectation" && labels.starts(with: ["for", "evaluatedWith"])) else { continue }
                 if isAuditedPredicate(first.expression, at: Syntax(call), evidence: &evidence) { continue }
@@ -492,7 +497,7 @@ enum XCTestPredicateDispatch {
             identifiers["forFunction"]?.contains(where: { $0.parent?.is(LabeledExprSyntax.self) == true || $0.parent?.is(DeclNameArgumentSyntax.self) == true }) == true { return nil }
         for item in tree.statements {
             guard let function = item.item.as(FunctionDeclSyntax.self),
-                  function.signature.parameterClause.parameters.contains(where: { $0.firstName.identifier?.name == "format" }) else { continue }
+                  function.signature.parameterClause.parameters.contains(where: { ["format", "predicate"].contains($0.firstName.identifier?.name) }) else { continue }
             let parameters = Parameters(function)
             if !parameters.defaulted.isEmpty {
                 evidence.defaultedFormatFunctions[SDKTestHelperSyntax.canonicalName(function.name.text), default: []].append(parameters)

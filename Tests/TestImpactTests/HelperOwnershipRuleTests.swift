@@ -425,8 +425,8 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     })
     let evidence = HeadOnlyRuntimeSourceEvidence(baseRevision: "base", headRevision: "head", changedPaths: [],
         sourcePaths: Set(blobs.keys), regularSourcePaths: Set(blobs.keys), sourceBlobIDs: blobs, structuralFailure: nil, buildInputPaths: [])
-    func blocker(_ old: [String: SwiftSourceSnapshot]) -> String? {
-        XCTestSelectorDispatch.blocker(module: "UI", current: graph, base: old, evidence: evidence, names: ["helper"])
+    func blocker(_ old: [String: SwiftSourceSnapshot], names: Set<String> = ["helper"]) -> String? {
+        XCTestSelectorDispatch.blocker(module: "UI", current: graph, base: old, evidence: evidence, names: names)
     }
     #expect(blocker(graph.sources) == nil)
     for source in ["Helper.run(points) { finish() }", "func f() { let run = 1; consume(run) }",
@@ -454,6 +454,17 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     ] {
         #expect(snapshot(source, module: "Support").ownershipPredicateAudit?.keys == expected)
     }
+    var getter = graph.sources
+    getter["Support:Support.swift"] = snapshot(#"let p = NSPredicate(format: "nested.someURL == true")"#, module: "Support")
+    for name in ["getSomeURL", "someURL", "isSomeURL", "_someURL", "_getSomeURL",
+                 "countOfSomeURL", "enumeratorOfSomeURL", "memberOfSomeURL", "someURLAtIndexes",
+                 "objectInSomeURLAtIndex", "indexInSomeURLOfObject", "getNested"] {
+        #expect(blocker(getter, names: [name])?.contains("predicate selector") == true, "\(name)")
+    }
+    #expect(blocker(getter, names: ["getOtherURL"]) == nil)
+    getter["UI:UI.swift"] = snapshot("import Support\n@objc protocol Flags { @objc(isSomeURL) optional func enabled() -> Bool }", module: "UI")
+    #expect(getter["UI:UI.swift"]?.ownershipExplicitSelectors == ["enabled": ["isSomeURL"]])
+    #expect(blocker(getter, names: ["enabled"])?.contains("predicate selector") == true)
     for source in [#"let p = NSPredicate(format: "nested.helper == nil")"#,
                    #"let p: NSPredicate = .init(format: "%K == nil", key)"#,
                    #"let p = PredicateAlias(format: template)"#,
@@ -561,15 +572,26 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     #expect(parse(reader).ownershipPredicateAudit?.requiredBindings == ["NSPredicate", "XCUIElement", "map"])
     #expect(parse(reader).ownershipPredicateAudit?.evaluatesRecords == ["Condition"])
     let record = parse(reader)
-    func acceptsInput(_ source: String) -> Bool {
-        let files = ["UI:Reader.swift": record, "UI:Client.swift": parse(source)]
-        return XCTestPredicateDispatch.verifiedRecordInputs(["Condition"], in: files, keys: Set(files.keys))
+    func acceptsInput(_ source: String, declarations: String = "") -> Bool {
+        let files = ["UI:Reader.swift": record, "UI:Client.swift": parse(source), "UI:Other.swift": parse(declarations)]
+        return XCTestPredicateDispatch.verifiedRecordInputs(in: files, keys: Set(files.keys), implicitImports: ["UI": []])
     }
     #expect(acceptsInput("let a: [Condition] = [.init(element: button, predicate: NSPredicate(value: true))]"))
     #expect(acceptsInput("let condition = Condition(element: button, predicate: NSPredicate(value: true))"))
+    #expect(acceptsInput("let build: () -> UUID = UUID.init"))
+    #expect(acceptsInput("let build = Factory.init(text:)"))
+    let choose = "func choose(element: Int, predicate: Bool) -> Bool { predicate }"
+    let use = "func run() { _ = choose(element: 1, predicate: false) }"
+    #expect(acceptsInput(choose + "\n" + use))
+    #expect(acceptsInput(use, declarations: choose))
+    #expect(acceptsInput(use, declarations: "func choose(element: Int, defaultValue: Int = 0, predicate: Bool) {}"))
+    #expect(!acceptsInput(use))
+    #expect(!acceptsInput(choose + "\n" + use, declarations: "extension Owner { typealias choose = Self }"))
     for source in ["let condition = Condition(element: button, predicate: supplied)",
                    "let a: [Condition] = [.init(element: button, predicate: supplied)]",
                    "let a: [Condition] = [.init(element: button, predicate: p.withSubstitutionVariables(vars))]",
+                   "let record = instanceType.init(element: button, predicate: supplied)",
+                   "let make: (XCUIElement, NSPredicate) -> Any = instanceType.init",
                    "let make = instanceType.init", "let make = Self.init(element:predicate:)",
                    "let record = Self.init(element:predicate:)(element, supplied)",
                    "extension Condition: Decodable {}", "typealias Conditions = [Condition]"] {

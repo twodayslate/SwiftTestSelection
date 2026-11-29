@@ -20,6 +20,14 @@ extension XCTestPredicateDispatch {
                 guard let reference = token.parent?.as(DeclReferenceExprSyntax.self),
                       let access = reference.parent?.as(MemberAccessExprSyntax.self) else { continue }
                 if reference.argumentNames == nil, let call = access.parent?.as(FunctionCallExprSyntax.self), call.calledExpression.id == access.id { continue }
+                // The synthesized record initializer has two mandatory fields.
+                // A differently labelled reference or a nullary function binding
+                // cannot carry that initializer, regardless of its result type.
+                if let labels = reference.argumentNames?.arguments,
+                   !Set(labels.map { $0.name.identifier?.name }).isSuperset(of: ["element", "predicate"]) { continue }
+                if let initializer = access.parent?.as(InitializerClauseSyntax.self),
+                   let binding = initializer.parent?.as(PatternBindingSyntax.self),
+                   binding.typeAnnotation?.type.as(FunctionTypeSyntax.self)?.parameters.isEmpty == true { continue }
                 guard let type = access.base?.trimmedDescription, scalarTypes.contains(type),
                       SDKTestHelperSyntax.callerImportsSupported(tree) else {
                     unknownInitializer = true
@@ -46,7 +54,9 @@ extension XCTestPredicateDispatch {
         }
     }
 
-    static func verifiedRecordInputs(_ records: Set<String>, in sources: [String: SwiftSourceSnapshot], keys: Set<String>) -> Bool {
+    static func verifiedRecordInputs(in sources: [String: SwiftSourceSnapshot], keys: Set<String>,
+                                     implicitImports: [String: Set<String>]?) -> Bool {
+        let records = Set(keys.flatMap { sources[$0]?.ownershipPredicateAudit?.evaluatesRecords ?? [] })
         guard !records.isEmpty else { return true }
         var bindings = Set<String>()
         for key in keys {
@@ -54,6 +64,11 @@ extension XCTestPredicateDispatch {
             guard let uses = source.predicateRecordInputs, !uses.unknownInitializer,
                   source.ownershipPredicateAudit?.hasOpaqueRecordInput != true,
                   let names = source.identifierNames, records.intersection(names).isSubset(of: uses.memberwiseRecords) else { return false }
+            let module = String(key.prefix { $0 != ":" })
+            for call in source.ownershipPredicateAudit?.namedRecordInputs ?? [] {
+                guard !records.contains(call.name), implicitImports?[module]?.isSubset(of: SDKTestHelperSyntax.trustedCallerModules) == true,
+                      call.isOrdinaryFunction(module: module, in: sources, runnerKeys: keys) else { return false }
+            }
             bindings.formUnion(uses.initializerBindings)
         }
         return keys.allSatisfy { key in

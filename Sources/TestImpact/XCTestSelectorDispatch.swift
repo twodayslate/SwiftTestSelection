@@ -19,6 +19,39 @@ enum XCTestSelectorDispatch {
     static let dispatchReferenceLabels = selectorLabels.union(["forKey", "forKeyPath", "action"])
     private static let selectorConstructors: Set<String> = ["Selector", "NSSelectorFromString", "sel_registerName", "sel_getUid"]
 
+    // A Swift protocol witness can inherit the requirement's explicit Objective-C
+    // selector, including when the witness itself has no @objc attribute.
+    static func explicitSelectorNames(_ tokens: [TokenSyntax]) -> [String: Set<String>] {
+        var names: [String: Set<String>] = [:]
+        for token in tokens {
+            guard let attribute = token.parent?.parent?.as(AttributeSyntax.self),
+                  case .objCName(let pieces) = attribute.arguments, let selector = pieces.first?.name?.text else { continue }
+            var node = attribute.parent
+            while let ancestor = node, !ancestor.isProtocol(DeclSyntaxProtocol.self) || ancestor.is(IfConfigDeclSyntax.self) {
+                node = ancestor.parent
+            }
+            if let name = node?.as(FunctionDeclSyntax.self)?.name.identifier?.name {
+                names[name, default: []].insert(selector)
+            }
+        }
+        return names
+    }
+
+    // Foundation uses the first capitalized character of each key-path component
+    // to form simple and to-many KVC accessors. Preserve the rest of the key.
+    private static func safePredicateKeys(_ keys: Set<String>?, names: Set<String>) -> Bool {
+        guard let keys else { return false }
+        return keys.allSatisfy { key in
+            let capitalized = key.prefix(1).uppercased() + key.dropFirst()
+            let accessors: Set<String> = [
+                key, "get" + capitalized, "is" + capitalized, "_" + key, "_get" + capitalized,
+                "countOf" + capitalized, "enumeratorOf" + capitalized, "memberOf" + capitalized,
+                "objectIn" + capitalized + "AtIndex", "indexIn" + capitalized + "OfObject", key + "AtIndexes"
+            ]
+            return !key.hasPrefix("test") && names.isDisjoint(with: accessors)
+        }
+    }
+
     static func needsSelectorLiterals(_ names: Set<String>?) -> Bool {
         names?.isDisjoint(with: selectorConstructors) != true
     }
@@ -244,12 +277,19 @@ enum XCTestSelectorDispatch {
                 path.hasSuffix(".swift") && current.sources[owner + ":" + path] != nil
             }) else { return "Incomplete source inventory for XCTest selector dispatch in " + target.name }
         }
+        var selectorNames = names
+        for key in keys.sorted() {
+            for source in [base[key], current.sources[key]].compactMap({ $0 }) {
+                guard let identifiers = source.identifierNames, identifiers.contains("objc"), !identifiers.isDisjoint(with: names) else { continue }
+                guard let aliases = source.ownershipExplicitSelectors else { return "Missing Objective-C selector bindings in " + key }
+                for name in names { selectorNames.formUnion(aliases[name] ?? []) }
+            }
+        }
         var requiredPredicateBindings = Set<String>()
         var shadowedPredicateBindings = Set<String>()
         var predicateModules = Set<String>()
         var predicateSites: [String: Set<String>] = [:]
         var expectationOwners: [String: Set<SourceRegion>] = [:]
-        var predicateRecords = Set<String>()
         var requiredSDKMembers = Set<String>()
         for key in keys.sorted() {
             let path = String(key.dropFirst(owner(key).count + 1))
@@ -280,20 +320,16 @@ enum XCTestSelectorDispatch {
                     shadowedPredicateBindings.formUnion(snapshot.ownershipDeclaredNames?.intersection(newNames) ?? newNames)
                 }
                 if !identifiers.isDisjoint(with: XCTestPredicateDispatch.identifiers) {
-                    func safeKeys(_ keys: Set<String>?) -> Bool {
-                        keys?.contains(where: { $0.hasPrefix("test") || names.contains($0) }) == false
-                    }
-                    guard snapshot.predicateRecordInputs != nil, let proof = snapshot.ownershipPredicateAudit, safeKeys(proof.keys),
+                    guard snapshot.predicateRecordInputs != nil, let proof = snapshot.ownershipPredicateAudit, safePredicateKeys(proof.keys, names: selectorNames),
                           proof.requiredMethods.allSatisfy({ XCTestPredicateDispatch.verifies($0, module: owner(key), in: revision, runnerKeys: keys) }),
                           proof.namedFormats.allSatisfy({ call in
-                              if safeKeys(call.keys) { return true }
+                              if safePredicateKeys(call.keys, names: selectorNames) { return true }
                               guard call.isOrdinaryFunction(module: owner(key), in: revision, runnerKeys: keys) else { return false }
                               predicateModules.insert(owner(key))
                               return true
                           }) else {
                         return "Unresolved or matching predicate selector in " + key
                     }
-                    predicateRecords.formUnion(proof.evaluatesRecords ?? [])
                     for name in proof.requiredApplicationFactories {
                         let declarations = keys.filter {
                             guard let source = revision[$0] else { return false }
@@ -314,7 +350,7 @@ enum XCTestSelectorDispatch {
                     guard let literals = snapshot.ownershipSelectorLiterals,
                           !literals.contains(where: { selector in
                               let base = String(selector.prefix { $0 != ":" })
-                              return base.hasPrefix("test") || names.contains(base)
+                              return base.hasPrefix("test") || selectorNames.contains(base)
                           }) else { return "Unresolved or matching Objective-C selector in " + key }
                 }
             }
@@ -336,7 +372,9 @@ enum XCTestSelectorDispatch {
                 }
             }
         }
-        guard [base, current.sources].allSatisfy({ XCTestPredicateDispatch.verifiedRecordInputs(predicateRecords, in: $0, keys: keys) }) else {
+        guard [base, current.sources].allSatisfy({
+            XCTestPredicateDispatch.verifiedRecordInputs(in: $0, keys: keys, implicitImports: current.dependencies?.compilerImplicitImports)
+        }) else {
             return "Unverified initializer for a stored predicate in the XCTest runner."
         }
         if !requiredSDKMembers.isEmpty {
