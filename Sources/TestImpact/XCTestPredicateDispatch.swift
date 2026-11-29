@@ -57,8 +57,8 @@ enum XCTestPredicateDispatch {
     private static func hasOpaqueEvaluation(_ tokens: [TokenSyntax]) -> Bool {
         for token in tokens {
             guard let reference = token.parent?.as(DeclReferenceExprSyntax.self) else { continue }
-            let member = reference.parent?.as(MemberAccessExprSyntax.self)
-            let expression = member.flatMap { $0.declName.id == reference.id ? Syntax($0) : nil } ?? Syntax(reference)
+            let member = reference.parent?.as(MemberAccessExprSyntax.self).flatMap { $0.declName.id == reference.id ? $0 : nil }
+            let expression = member.map { Syntax($0) } ?? Syntax(reference)
             // A stored evaluator can receive the test object at a later call.
             guard let call = expression.parent?.as(FunctionCallExprSyntax.self), call.calledExpression.id == expression.id else {
                 if let labels = reference.argumentNames {
@@ -81,7 +81,13 @@ enum XCTestPredicateDispatch {
         var keys = Set<String>()
         for token in identifiers["format"] ?? [] {
             // A stored initializer has no format expression at the reference site.
-            if token.parent?.is(DeclNameArgumentSyntax.self) == true { return nil }
+            if let label = token.parent?.as(DeclNameArgumentSyntax.self),
+               let labels = label.parent?.parent?.as(DeclNameArgumentsSyntax.self),
+               labels.arguments.first?.id == label.id,
+               let reference = labels.parent?.as(DeclReferenceExprSyntax.self), reference.baseName.text == "init" {
+                let type = reference.parent?.as(MemberAccessExprSyntax.self)?.base?.trimmedDescription
+                if type != "String" && type != "Swift.String" { return nil }
+            }
             guard let argument = token.parent?.as(LabeledExprSyntax.self), argument.label?.id == token.id,
                   let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self),
                   call.arguments.first?.id == argument.id else { continue }

@@ -399,6 +399,8 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         (#"let p = NSPredicate(format: "(label ==[c] %@ OR value.length > 0) AND exists == true", text)"#, Set(["label", "value", "length", "exists"])),
         (#"let p: NSPredicate = .init(format: "SELF.testInner == nil")"#, ["SELF", "testInner"]),
         (#"let text = String(format: template, number)"#, []),
+        ("let make = String.init(format:arguments:)", []),
+        ("let evaluate = 1; let text = evaluate.description", []),
         ("func poll() { let p = NSPredicate { _, _ in true }; if p.evaluate(with: self) {} }", []),
     ] {
         #expect(snapshot(source, module: "Support").ownershipPredicateKeys == expected)
