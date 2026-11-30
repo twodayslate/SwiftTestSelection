@@ -131,8 +131,8 @@ final class XcodeBaseSourceCache {
             base.revisionDependent.union(head.revisionDependent).union(base.omitted.symmetricDifference(head.omitted))
         if let capturedExport {
             let omitted = Set(capturedExport.omitted)
-            result.unverifiedArchiveSources.formUnion(omitted)
-            result.unverifiedArchiveSources.formUnion(capturedExport.modified)
+            result.unverifiedArchiveSources.formUnion(omitted.filter { $0.hasSuffix(".swift") })
+            result.unverifiedArchiveSources.formUnion(capturedExport.modified.filter { $0.hasSuffix(".swift") })
             result.archiveBuildInputs?.formUnion(capturedExport.modified)
             if let headTree = try headCache.sourceTree() {
                 result.archiveBuildInputs?.formUnion(omitted.symmetricDifference(head.omitted.intersection(headTree.regularBlobs.keys)))
