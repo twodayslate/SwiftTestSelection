@@ -272,7 +272,7 @@ func removedHelperRetainsIndirectTestCallers(chain: String) throws {
     #expect(!covered.selectedTests.contains(other))
 }
 
-@Test(arguments: ["implicit", "selector", "base selector", "head selector", "base suite", "head suite", "base KVC", "head KVC", "base predicate", "head predicate", "base alias", "head alias", "base expression", "head collection", "base sort", "head shadow", "head expectation", "base substitution", "head bound variable", "base bound variable", "autoclosure", "lazy local", "computed local"])
+@Test(arguments: ["implicit", "protocol witness", "selector", "base selector", "head selector", "base suite", "head suite", "base KVC", "head KVC", "base predicate", "head predicate", "base alias", "head alias", "base expression", "head collection", "base sort", "head shadow", "head expectation", "base substitution", "head bound variable", "base bound variable", "autoclosure", "lazy local", "computed local"])
 func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -284,6 +284,21 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     let name = implicit ? "callAsFunction" : "effect"
     let member = "    private func " + name + "() { XCTFail() }"
     func source(base: Bool) -> String {
+        if scenario == "protocol witness" {
+            return """
+            import XCTest
+            private protocol ReviewIterator: IteratorProtocol where Element == Int {}
+            extension ReviewIterator { func next() -> Int? { nil } }
+            extension IteratorCase: ReviewIterator { typealias Element = Int }
+            fileprivate final class IteratorCase: XCTestCase {
+                \(base ? "fileprivate func next() -> Int? { 1 }" : "")
+            }
+            final class Notes: XCTestCase {
+                func testInner() { IteratorCase().next() }
+                func testOuter() { for _ in IteratorSequence(IteratorCase()) { return }; XCTFail() }
+            }
+            """
+        }
         let dynamic = base ? scenario != "head selector" : scenario != "base selector"
         let call: String
         if implicit { call = "self()" }
@@ -388,7 +403,7 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     head.buildArtifact = .init(revision: "head", context: [:], toolchain: "fixture", buildLogDigest: "log",
         buildSettingsDigest: "settings", productsDirectory: "", xctestrun: "", products: [:])
     head.buildArtifact?.headOnlyBuildEvidence = .init(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [])
-    head.mappings?.helperOwnershipRules = [.init(target: "UI", source: "UI.swift", declaration: "Notes." + name,
+    head.mappings?.helperOwnershipRules = [.init(target: "UI", source: "UI.swift", declaration: scenario == "protocol witness" ? "IteratorCase.next" : "Notes." + name,
         callers: [inner], sharedState: [], excluding: [outer], rationale: "Separate fixtures.")]
     var inputs = XcodeHeadOnlySources(base: base.sources, mappings: head.mappings)
     let blob = try #require(head.sources["UI:UI.swift"]?.sourceBlobIDs?.first)
@@ -401,10 +416,25 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     let expectedReason: String
     if suite { expectedReason = "nested XCTest execution" }
     else if implicit { expectedReason = "Implicit Swift invocation" }
+    else if scenario == "protocol witness" { expectedReason = "protocol witness" }
     else { expectedReason = deferred ? "direct uses" : "selector" }
     #expect(decision.reason.contains(expectedReason), "\(decision.reason)")
     #expect(decision.excludedFromFallback.isEmpty)
     #expect(report.selectedTests.contains(outer))
+}
+
+@Test func ownershipChecksProtocolConformancesAcrossTheClassHierarchy() throws {
+    func parse(_ source: String) -> SwiftSourceSnapshot {
+        SwiftSourceSnapshot.parse(source, path: "UI.swift", module: "UI")
+    }
+    let classes = parse("class Parent: XCTestCase {}; final class Reviewed: Parent {}; struct Other {}")
+    for owner in ["Reviewed", "UI.Reviewed", "Parent", "Other"] {
+        let files = [classes, parse("extension " + owner + ": ReviewIterator {}")]
+        let conformances = try #require(HelperOwnershipRule.conformingTypes(in: files, module: "UI"))
+        #expect(PrivateTestHelperIsolation.safeHierarchy("Reviewed", module: "UI", sources: files, excluding: conformances) == (owner == "Other"))
+    }
+    let alias = parse("typealias Hidden = Reviewed; extension Hidden: ReviewIterator {}")
+    #expect(HelperOwnershipRule.conformingTypes(in: [classes, alias], module: "UI") == nil)
 }
 
 @Test func helperOwnershipAuditsSelectorsInRunnerDependencies() {
@@ -429,6 +459,29 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         XCTestSelectorDispatch.blocker(module: "UI", current: graph, base: old, evidence: evidence, names: names)
     }
     #expect(blocker(graph.sources) == nil)
+    for code in [#"func f() { let method = "GET"; consume(method) }"#,
+                 #"func f() { var method = "GET"; method = "PUT"; consume(method) }"#,
+                 "func f(method: String) { consume(method: method) }"] {
+        var base = graph.sources
+        base["Support:Support.swift"] = snapshot(code, module: "Support")
+        #expect(blocker(base) == nil, "\(code)")
+    }
+    for code in ["let get = method(for:)", "func f(method: String) { use(self.method) }",
+                 "func f() { if ok { let method = 1 }; use(method) }"] {
+        var base = graph.sources
+        base["Support:Support.swift"] = snapshot(code, module: "Support")
+        #expect(blocker(base)?.contains("selector invocation") == true, "\(code)")
+    }
+    for name in ["mutableArrayValue", "mutableOrderedSetValue", "mutableSetValue"] {
+        for label in ["forKey", "forKeyPath"] {
+            for code in ["let lookup = self." + name + "(" + label + ":)",
+                         "func read() { _ = " + name + "(" + label + ": \"items\").count }"] {
+                var base = graph.sources
+                base["Support:Support.swift"] = snapshot(code, module: "Support")
+                #expect(blocker(base)?.contains("selector invocation") == true, "\(code)")
+            }
+        }
+    }
     for source in ["Helper.run(points) { finish() }", "func f() { let run = 1; consume(run) }",
                    "func f(_ run: Int) { consume(run: run) }"] {
         #expect(snapshot(source, module: "Support").ownershipMayRunTests == false, "\(source)")
@@ -532,9 +585,11 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     dependencies.functions["adapter"] = adapter
     #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Notes/testOuter()"], graph: dependencies)?.contains("run XCTest entries") == true)
     #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Other/testDay()"], graph: dependencies) == nil)
-    adapter.dynamicDeclarations = ["NSSortDescriptor.compare"]
-    dependencies.functions["adapter"] = adapter
-    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Notes/testOuter()"], graph: dependencies)?.contains("key-value coding") == true)
+    for symbol in ["NSSortDescriptor.compare", "NSObject.mutableArrayValue", "NSObject.mutableOrderedSetValue", "NSObject.mutableSetValue"] {
+        adapter.dynamicDeclarations = [symbol]
+        dependencies.functions["adapter"] = adapter
+        #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Notes/testOuter()"], graph: dependencies)?.contains("key-value coding") == true)
+    }
     let expectation = "$sSo25XCTNSPredicateExpectationC9predicate6objectABSo11NSPredicateC_ypSgtcfC"
     adapter.dynamicDeclarations = []
     adapter.compilerReferences = [expectation]
@@ -580,6 +635,12 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     #expect(acceptsInput("let condition = Condition(element: button, predicate: NSPredicate(value: true))"))
     #expect(acceptsInput("let build: () -> UUID = UUID.init"))
     #expect(acceptsInput("let build = Factory.init(text:)"))
+    let choice = "struct Choice { let element: Int; let predicate: Bool }"
+    for call in ["Choice(element: 1, predicate: false)", "Choice.init(element: 1, predicate: false)"] {
+        #expect(acceptsInput(choice + "\nlet result = " + call))
+        #expect(acceptsInput("let result = " + call, declarations: choice))
+        #expect(!acceptsInput(choice + "\nlet result = " + call, declarations: "extension Owner { typealias Choice = Self }"))
+    }
     let choose = "func choose(element: Int, predicate: Bool) -> Bool { predicate }"
     let use = "func run() { _ = choose(element: 1, predicate: false) }"
     #expect(acceptsInput(choose + "\n" + use))

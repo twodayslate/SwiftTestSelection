@@ -18,6 +18,7 @@ enum XCTestPredicateDispatch {
         var keys: Set<String> = []
         var evaluatesRecords: Set<String>?
         var hasOpaqueRecordInput: Bool?
+        var recordConstructorNames: Set<String>? = []
         var namedRecordInputs: [NamedCall]? = []
         var requiredSDKMembers: Set<String> = []
         var requiredApplicationFactories: Set<String> = []
@@ -419,6 +420,8 @@ enum XCTestPredicateDispatch {
                    !isAuditedPredicate(argument.expression, at: Syntax(call), evidence: &evidence) {
                     if supportedImports, let named = namedCall(call, keys: nil, identifiers: identifiers), named.isUnqualified {
                         evidence.namedRecordInputs?.append(named)
+                    } else if supportedImports, let name = constructorName(call) {
+                        evidence.recordConstructorNames?.insert(name)
                     } else {
                         evidence.hasOpaqueRecordInput = true
                     }

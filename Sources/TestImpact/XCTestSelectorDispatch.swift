@@ -8,12 +8,14 @@ enum XCTestSelectorDispatch {
     private static let invocationNames: Set<String> = [
         "perform", "performSelector", "performSelectorOnMainThread", "performSelectorInBackground",
         "makeObjectsPerformSelector", "invokeTest", "performTest", "NSInvocation", "invokeWithTarget",
-        "instanceMethod", "method", "methodFor", "instanceMethodFor", "methodSignatureForSelector",
+        "instanceMethod", "methodFor", "instanceMethodFor", "methodSignatureForSelector",
         "method_getImplementation", "method_setImplementation", "method_exchangeImplementations",
         "method_invoke", "class_getMethodImplementation", "class_replaceMethod", "class_addMethod",
         "objc_msgSend", "objc_msgSendSuper", "sendAction", "tryToPerform", "methodForSelector",
         "forwardInvocation", "dlsym", "dictionaryWithValues", "dictionaryWithValuesForKeys"
     ]
+    private static let mutableKVCProxies: Set<String> = ["mutableArrayValue", "mutableOrderedSetValue", "mutableSetValue"]
+    private static let compiledKVCProxies = Set(mutableKVCProxies.map { "NSObject." + $0 })
     private static let selectorLabels: Set<String> = ["selector", "forSelector", "aSelector", "onMainThread", "forAction"]
     private static let selectorCalls: Set<String> = ["value(forKey:)", "value(forKeyPath:)", "addTarget(_:action:for:)"]
     static let dispatchReferenceLabels = selectorLabels.union(["forKey", "forKeyPath", "action"])
@@ -132,6 +134,14 @@ enum XCTestSelectorDispatch {
     /// XCTest.run() dispatches the receiver's test entries inside the framework.
     /// A stored method or an unbound XCTest.run(test) can do the same later.
     static func mayRunTests(_ tokens: [TokenSyntax]) -> Bool {
+        mayReferenceMethod(tokens) { $0.trailingClosure == nil && $0.arguments.count <= 1 && $0.arguments.first?.label == nil }
+    }
+
+    static func mayLookupMethod(_ tokens: [TokenSyntax]) -> Bool {
+        mayReferenceMethod(tokens) { _ in true }
+    }
+
+    private static func mayReferenceMethod(_ tokens: [TokenSyntax], matchingCall: (FunctionCallExprSyntax) -> Bool) -> Bool {
         // A bare reference after a local binding resolves to that value. Keep
         // checking its initializer and every explicitly qualified method use.
         var localBindings: [SyntaxIdentifier: AbsolutePosition] = [:]
@@ -173,12 +183,12 @@ enum XCTestSelectorDispatch {
             guard let call = expression.parent?.as(FunctionCallExprSyntax.self), call.calledExpression.id == expression.id else {
                 return qualified != nil || !isLocalRead(reference)
             }
-            return call.trailingClosure == nil && call.arguments.count <= 1 && call.arguments.first?.label == nil
+            return matchingCall(call)
         }
     }
 
     private static func mayInvokeSelector(_ identifiers: Set<String>, references: [String: SDKTestHelperSyntax.References]) -> Bool {
-        if !identifiers.isDisjoint(with: invocationNames) { return true }
+        if !identifiers.isDisjoint(with: invocationNames) || !identifiers.isDisjoint(with: mutableKVCProxies) { return true }
         if selectorCalls.contains(where: { references[$0] != nil }) { return true }
         guard !identifiers.isDisjoint(with: selectorLabels) else { return false }
         return references.keys.contains { signature in
@@ -214,7 +224,8 @@ enum XCTestSelectorDispatch {
         var visited = Set<String>()
         while let id = pending.popLast() {
             guard visited.insert(id).inserted, let node = graph.functions[id] else { continue }
-            if !node.dynamicDeclarations.isDisjoint(with: ["NSObject.value", "NSObject.dictionaryWithValues",
+            if !node.dynamicDeclarations.isDisjoint(with: compiledKVCProxies) ||
+                !node.dynamicDeclarations.isDisjoint(with: ["NSObject.value", "NSObject.dictionaryWithValues",
                                                           "NSExpression.expressionValue", "NSArray.filtered", "NSSet.filtered",
                                                           "NSMutableArray.filter", "NSMutableSet.filter", "NSOrderedSet.filtered",
                                                           "NSMutableOrderedSet.filter", "NSSortDescriptor.compare", "NSArray.sortedArray",
@@ -309,6 +320,7 @@ enum XCTestSelectorDispatch {
                     return "Possible nested XCTest execution in " + key
                 }
                 if mayInvokeSelector(identifiers, references: references) ||
+                    (identifiers.contains("method") && snapshot.ownershipMayLookupMethod != false) ||
                     (!identifiers.isDisjoint(with: dispatchReferenceLabels) && snapshot.ownershipReferencesDispatchMethod != false) {
                     return "Possible runtime XCTest selector invocation in " + key
                 }

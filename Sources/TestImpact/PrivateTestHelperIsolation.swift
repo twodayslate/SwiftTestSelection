@@ -875,13 +875,13 @@ enum PrivateTestHelperIsolation {
         })
     }
 
-    static func safeHierarchy(_ name: String, module: String, sources: [SwiftSourceSnapshot]) -> Bool {
+    static func safeHierarchy(_ name: String, module: String, sources: [SwiftSourceSnapshot], excluding conformances: Set<String> = []) -> Bool {
         let classes = sources.flatMap { ($0.helperSafeClasses ?? [:]).map { ($0.key, $0.value) } }
         let aliases = Set(sources.flatMap { $0.typeAliases ?? [] })
         var name = name, visited = Set<String>()
         while visited.insert(name).inserted {
             let qualified = name.hasPrefix(module + ".") ? name : module + "." + name
-            guard !aliases.contains(qualified) else { return false }
+            guard !aliases.contains(qualified), !conformances.contains(SDKTestHelperSyntax.canonicalName(qualified)) else { return false }
             let matches = classes.filter { $0.0 == qualified }
             if ["XCTestCase", "XCTest.XCTestCase"].contains(name) {
                 return matches.isEmpty && !sources.flatMap(\.units).contains { $0.kind == "type" && $0.scope == name }

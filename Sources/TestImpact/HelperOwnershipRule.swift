@@ -235,6 +235,28 @@ extension HelperOwnershipRule {
         return immediate ? kind : nil
     }
 
+    // A conformance on the owner or its superclass can invoke a witness that
+    // disappeared before the head build. Resolve extension targets in each
+    // revision; an alias can hide the owner even when it has a different name.
+    static func conformingTypes(in sources: [SwiftSourceSnapshot], module: String) -> Set<String>? {
+        let extensions = sources.flatMap(\.units).filter { $0.kind == "extension" && $0.helperInheritedTypes?.isEmpty != true }
+        guard !extensions.isEmpty else { return [] }
+        guard sources.allSatisfy({ $0.typeAliases != nil }) else { return nil }
+        let aliases = Set(sources.flatMap { $0.typeAliases ?? [] }.compactMap {
+            SDKTestHelperSyntax.canonicalName($0).split(separator: ".").last.map(String.init)
+        })
+        let types = Set(sources.flatMap(\.units).filter { $0.kind == "type" }.map { module + "." + SDKTestHelperSyntax.canonicalName($0.scope) })
+        var owners = Set<String>()
+        for unit in extensions {
+            guard let type = SwiftSourceSnapshot.nominalTypeName(unit.scope) else { return nil }
+            let name = SDKTestHelperSyntax.canonicalName(type)
+            let qualified = name.hasPrefix(module + ".") ? name : module + "." + name
+            guard (!name.contains(".") || types.contains(qualified)), name.split(separator: ".").allSatisfy({ !aliases.contains(String($0)) }) else { return nil }
+            owners.insert(qualified)
+        }
+        return owners
+    }
+
     func decision(code: String, current: XcodeTestGraph, sourceEvidence: XcodeHeadOnlySources,
                   baseRevision: String, buildFailure: String?, index: DependencyIndex?,
                   callerIndex: HeadOnlyDeclarationChange.CallerIndex) -> HelperOwnershipDecision {
@@ -295,6 +317,20 @@ extension HelperOwnershipRule {
             return reject("Implicit Swift invocation cannot establish historical callers: " + declaration)
         }
         let before = old.units.filter(matches), after = new.units.filter(matches)
+        let revisions = [sourceEvidence.base, current.sources].map { snapshots in
+            snapshots.filter { $0.key.hasPrefix(module + ":") }.map(\.value)
+        }
+        let conformances = revisions.compactMap { Self.conformingTypes(in: $0, module: module) }
+        guard conformances.count == revisions.count else { return reject("Unresolved protocol conformance in the reviewed module.") }
+        var hierarchies: [String: Bool] = [:]
+        func hasReviewedHierarchy(_ unit: SourceUnit) -> Bool {
+            if let cached = hierarchies[unit.scope] { return cached }
+            let safe = zip(revisions, conformances).allSatisfy { files, owners in
+                PrivateTestHelperIsolation.safeHierarchy(unit.scope, module: module, sources: files, excluding: owners)
+            }
+            hierarchies[unit.scope] = safe
+            return safe
+        }
         func immediate(_ unit: SourceUnit) -> Bool {
             switch unit.immediateOwnershipUses {
             case .direct: return true
@@ -309,12 +345,9 @@ extension HelperOwnershipRule {
         guard before.count <= 1, after.count <= 1, !(before + after).isEmpty,
               (before + after).allSatisfy({ immediate($0) && $0.conditionalBranch == nil })
         else { return reject("A unique unconditional member of a final class with direct uses is required in each revision where it exists.") }
-        guard let member = (before + after).first,
-              [sourceEvidence.base, current.sources].allSatisfy({ snapshots in
-                  let files = snapshots.filter { $0.key.hasPrefix(module + ":") }.map(\.value)
-                  return PrivateTestHelperIsolation.safeHierarchy(member.scope, module: module, sources: files)
-              })
-        else { return reject("Both revisions must establish the owning XCTestCase hierarchy.") }
+        guard let member = (before + after).first, hasReviewedHierarchy(member) else {
+            return reject("The reviewed XCTest hierarchy can supply a protocol witness or has unresolved ancestry.")
+        }
         let inventory = Set(current.tests)
         let direct: Set<String>
         do { direct = try policy.rule.validatedCallers(in: inventory, graph: graph) }
@@ -365,7 +398,7 @@ extension HelperOwnershipRule {
                     else { return "Historical reference lacks an identifiable caller in " + sourceKey }
                     for owner in owners {
                         guard let caller = revision.base[sourceKey]?.units.first(where: { $0.key == owner.declaration && $0.region == owner.baseRegion }),
-                              immediate(caller), caller.conditionalBranch == nil, let name = caller.helperCallableName
+                              immediate(caller), hasReviewedHierarchy(caller), caller.conditionalBranch == nil, let name = caller.helperCallableName
                         else { return "Unverified enclosing caller: " + owner.declaration }
                         if !visited.contains(name) { pending.insert(name) }
                         let entries = Set(owner.survivingTestEntries)
