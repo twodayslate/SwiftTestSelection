@@ -421,7 +421,7 @@ enum XCTestSelectorDispatch {
             guard workItemModules.allSatisfy({ current.dependencies?.compilerImplicitImports?[$0]?.isSubset(of: imports) == true }),
                   revisions.joined().allSatisfy({ file in
                       file.helperImportsLocal == true && (file.ownershipDeclaredNames ?? file.identifierNames)?.isDisjoint(with: names) == true
-                  }), SDKTestHelperIsolation.memberBindingsUnshadowed(revisions: revisions, members: ["perform", "init"], sdkOwners: ["DispatchWorkItem"])
+                  }), SDKTestHelperIsolation.memberBindingsUnshadowed(revisions: revisions, members: ["perform"], sdkOwners: ["DispatchWorkItem"])
             else { return "Unverified DispatchWorkItem binding in the XCTest runner." }
         }
         if !requiredSDKMembers.isEmpty {

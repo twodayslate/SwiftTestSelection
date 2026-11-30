@@ -509,6 +509,10 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         var files = graph.sources
         files["Support:Support.swift"] = file
         #expect(blocker(files) == nil, "\(body)")
+        files["UI:UI.swift"] = snapshot("import Support\nextension DateFormatter { convenience init(custom: Int) { self.init() } }", module: "UI")
+        #expect(blocker(files) == nil)
+        files["UI:UI.swift"] = snapshot("import Support\nextension DispatchWorkItem { func perform(extra: Int = 1) {} }", module: "UI")
+        #expect(blocker(files) != nil)
         files["UI:UI.swift"] = snapshot("import Support\ntypealias DispatchWorkItem = CustomItem", module: "UI")
         #expect(blocker(files) != nil)
     }
