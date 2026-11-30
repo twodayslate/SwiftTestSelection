@@ -62,7 +62,17 @@ private func maintenanceGraph(value: Int = 1) -> XcodeTestGraph {
     let rule = HelperOwnershipRule(target: "UI", source: "UI.swift", declaration: "Checkout.removedHelper",
         callers: ["UI/Checkout"], sharedState: [], excluding: ["UI/Login/testLogin()"], rationale: "Independent fixtures.")
     proposed.helperOwnershipRules = [rule]
-    #expect(MappingMaintenance.review(current: graph, proposed: proposed).proposed?.valid == true)
+    let headOnly = try #require(MappingMaintenance.review(current: graph, proposed: proposed).proposed)
+    #expect(headOnly.valid)
+    #expect(headOnly.suggestions.contains { $0.contains(rule.declaration) })
+    var base = graph
+    #expect(MappingMaintenance.review(current: graph, proposed: proposed, previous: base).proposed?.valid == false)
+    base.sources["UI:UI.swift"] = .parse("class Checkout { func removedHelper() {} }", path: "UI.swift", module: "UI")
+    #expect(MappingMaintenance.review(current: graph, proposed: proposed, previous: base).proposed?.valid == true)
+    base.sources["UI:UI.swift"] = .parse("class Checkout { func removedHelper() {}; func removedHelper(_ n: Int) {} }", path: "UI.swift", module: "UI")
+    let ambiguous = try #require(MappingMaintenance.review(current: graph, proposed: proposed, previous: base).proposed)
+    #expect(!ambiguous.valid)
+    #expect(ambiguous.errors.contains { $0.contains("Ambiguous") && $0.contains(rule.declaration) })
     for path in ["Missing.swift", "App.swift", "UI.swift"] {
         if path == "UI.swift" { graph.targets[0].sourceFiles.insert(path) }
         proposed.helperOwnershipRules?[0].source = path

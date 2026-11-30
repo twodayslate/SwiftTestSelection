@@ -94,8 +94,11 @@ extension MappingMaintenance {
         let before = try analysis.replayHeadOnly(base: base, head: artifact.revision, headGraph: graph, selectionScopes: scopes)
         let needsPins = [graph.mappings, proposed].contains { $0?.fixtureStates?.values.contains { $0.resetSources?.isEmpty == false } == true }
         let gitBlobs = needsPins ? try HeadOnlyRuntimeSourceEvidence.swiftSourceTree(revision: artifact.revision, root: root).regularBlobs : nil
-        var result = review(current: graph, proposed: proposed, gitBlobs: gitBlobs)
-        let after = try analysis.replayHeadOnly(base: base, head: artifact.revision, headGraph: graph,
+        let revisions = try [before.baseRevision, artifact.revision].map { try XcodeBaseSourceCache(root: root, base: $0) }
+        var result = review(current: graph, proposed: proposed, gitBlobs: gitBlobs) { rule in
+            try revisions.map { try $0.snapshot(path: rule.source, module: graph.modules[rule.target] ?? rule.target) }
+        }
+        let after = try analysis.replayHeadOnly(base: before.baseRevision, head: artifact.revision, headGraph: graph,
                                                 selectionScopes: scopes, reviewPolicy: proposed)
         result.preview = Preview(before: before, after: after)
         let candidates = try Set((proposed.helperOwnershipRules ?? []).flatMap { try proposed.expanded($0).rule.excluding })

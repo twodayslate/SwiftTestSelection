@@ -172,6 +172,10 @@ public struct HelperOwnershipDecision: Codable, Sendable {
 }
 
 extension SourceUnit {
+    var mayBeXCTestEntry: Bool {
+        helperCallableName?.hasPrefix("test") == true && hasParameterizedTestName != true
+    }
+
     var ownershipDeclaration: String? {
         guard kind == "function", let helperCallableName else { return nil }
         return SDKTestHelperSyntax.canonicalName(scope + "." + helperCallableName)
@@ -407,7 +411,7 @@ extension HelperOwnershipRule {
                 return reject("Compiled caller outside the declared callers: " + other)
             }
         }
-        if let unit = before.first, unit.helperCallableName?.hasPrefix("test") == true,
+        if let unit = before.first, unit.mayBeXCTestEntry,
            !policy.rule.callers.contains(target + "/" + SDKTestHelperSyntax.canonicalName(unit.scope)) {
             return reject("Historical test entry requires coverage of its surviving suite: " + unit.scope)
         }
@@ -419,7 +423,7 @@ extension HelperOwnershipRule {
         var callerSymbols = Set<String>()
         var selectorNames = Set<String>()
         func wrapperSymbols(_ caller: SourceUnit, in file: SwiftSourceSnapshot) -> Set<String>? {
-            guard let name = caller.helperCallableName, !name.hasPrefix("test"),
+            guard let name = caller.helperCallableName, !caller.mayBeXCTestEntry,
                   name != "callAsFunction", name != "dynamicallyCall", let member = caller.ownershipDeclaration,
                   file.units.filter({ $0.ownershipDeclaration == member }).count == 1 else { return nil }
             let matches = new.units.filter { $0.ownershipDeclaration == member }

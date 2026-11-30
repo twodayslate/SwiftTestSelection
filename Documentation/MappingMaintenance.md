@@ -81,6 +81,11 @@ same changes with the proposed central policy at both revisions. The preview
 reads the original Git sources and uses the captured compiler and build evidence.
 Normal selection still requires policy agreement across the actual revisions.
 
+The audit resolves each ownership declaration in its named Swift file at both
+revisions. A member present only at base or only at head can match. A misspelling
+or an overloaded member produces an error. A single-graph audit can suggest
+supplying the base when the head no longer contains the member.
+
 The audit verifies each `resetSources` pin against the captured source hashes.
 Use `--repository` and `--base` to verify committed reset files outside the
 capture. Repository-backed reviews read the regular file at the captured head

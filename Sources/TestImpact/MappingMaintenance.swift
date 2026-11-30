@@ -99,11 +99,13 @@ public struct MappingMaintenance: Codable, Sendable {
         return errors
     }
 
+    typealias OwnershipSources = (HelperOwnershipRule) throws -> [SwiftSourceSnapshot?]
+
     public static func inspect(_ snapshot: XcodeTestGraph) -> Audit {
         inspect(snapshot, gitBlobs: nil)
     }
 
-    private static func inspect(_ snapshot: XcodeTestGraph, gitBlobs: [String: String]?) -> Audit {
+    private static func inspect(_ snapshot: XcodeTestGraph, gitBlobs: [String: String]?, ownershipSources: OwnershipSources? = nil) -> Audit {
         var errors: [String] = []
         do { try snapshot.validateMappingSymbols(mappingFile: "<captured>", revision: "head", buildContext: [:]) }
         catch { errors.append(String(describing: error)) }
@@ -114,6 +116,7 @@ public struct MappingMaintenance: Codable, Sendable {
         let uiTests = Set(snapshot.tests.filter { test in
             snapshot.targets.contains { $0.isUITest && test.hasPrefix($0.name + "/") }
         })
+        lazy var captured = snapshot.comparisonGraph
         var mapped = Set<String>()
         if let mappings = combined.mappings {
             do {
@@ -128,6 +131,19 @@ public struct MappingMaintenance: Codable, Sendable {
                     let rule = try mappings.expanded(original).rule
                     if !rule.hasUniqueUISource(in: snapshot.targets) {
                         errors.append("\(rule.declaration): \(rule.source) must belong exclusively to UI test target \(rule.target)")
+                    } else {
+                        let revisions = try ownershipSources?(rule) ?? [captured.ownershipSource(for: rule)]
+                        let files = revisions.compactMap { $0 }
+                        let matches = files.map { file in file.units.filter { $0.ownershipDeclaration == rule.declaration }.count }
+                        if files.contains(where: { !$0.diagnostics.isEmpty }) {
+                            errors.append("Cannot verify \(rule.declaration) in \(rule.source) because of source diagnostics")
+                        } else if matches.contains(where: { $0 > 1 }) {
+                            errors.append("Ambiguous ownership declaration \(rule.declaration) in \(rule.source)")
+                        } else if !matches.contains(1), ownershipSources == nil {
+                            suggestions.append("Supply a comparison base to verify \(rule.declaration), which is absent from the captured \(rule.source).")
+                        } else if !matches.contains(1) {
+                            errors.append("No ownership declaration \(rule.declaration) in \(rule.source) at either revision")
+                        }
                     }
                     do {
                         _ = try rule.validatedCallers(in: inventory, graph: graph)
@@ -168,12 +184,16 @@ public struct MappingMaintenance: Codable, Sendable {
 
     public static func review(current: XcodeTestGraph, proposed: UIFeatureMappings? = nil,
                               previous: XcodeTestGraph? = nil, changes: [FileChange]? = nil) -> Self {
-        review(current: current, proposed: proposed, previous: previous, changes: changes, gitBlobs: nil)
+        let ownershipSources: OwnershipSources? = previous.map { previous in
+            lazy var graphs = [previous.comparisonGraph, current.comparisonGraph]
+            return { rule in graphs.map { $0.ownershipSource(for: rule) } }
+        }
+        return review(current: current, proposed: proposed, previous: previous, changes: changes, gitBlobs: nil, ownershipSources: ownershipSources)
     }
 
     static func review(current: XcodeTestGraph, proposed: UIFeatureMappings?, previous: XcodeTestGraph? = nil,
-                       changes: [FileChange]? = nil, gitBlobs: [String: String]?) -> Self {
-        var result = Self(current: inspect(current, gitBlobs: gitBlobs), proposed: nil, preview: nil,
+                       changes: [FileChange]? = nil, gitBlobs: [String: String]?, ownershipSources: OwnershipSources?) -> Self {
+        var result = Self(current: inspect(current, gitBlobs: gitBlobs, ownershipSources: ownershipSources), proposed: nil, preview: nil,
                           previewLimitation: "No representative comparison supplied. Audit results are not a behavioral completeness proof.")
         var candidate = current
         if let proposed {
@@ -189,7 +209,7 @@ public struct MappingMaintenance: Codable, Sendable {
             }
             result.groupChanges = changes
             candidate.applyReviewMappings(proposed)
-            result.proposed = inspect(candidate, gitBlobs: gitBlobs)
+            result.proposed = inspect(candidate, gitBlobs: gitBlobs, ownershipSources: ownershipSources)
         }
         if let previous, let changes {
             // Evaluate each policy at both revisions; otherwise a policy-only
@@ -213,6 +233,12 @@ public struct MappingMaintenance: Codable, Sendable {
 }
 
 extension XcodeTestGraph {
+    fileprivate func ownershipSource(for rule: HelperOwnershipRule) -> SwiftSourceSnapshot? {
+        guard let module = modules[rule.target], rule.hasUniqueUISource(in: targets),
+              let file = sources[module + ":" + rule.source], file.matchesSourceMembership(path: rule.source, module: module) else { return nil }
+        return file
+    }
+
     mutating func applyReviewMappings(_ proposed: UIFeatureMappings) {
         mappings = proposed
         mappingLoadError = nil

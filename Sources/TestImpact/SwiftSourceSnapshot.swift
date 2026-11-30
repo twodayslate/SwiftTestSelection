@@ -149,6 +149,7 @@ public struct SourceUnit: Codable, Sendable {
     /// Empty, unconditional extension header with no attributes, modifiers or conformance.
     public var plainExtension: Bool? = nil
     public var helperCallableName: String? = nil
+    var hasParameterizedTestName: Bool? = nil
     var immediateOwnershipUses: HelperOwnershipRule.ImmediateUses? = nil
     public var helperReferenceSignature: String? = nil
     public var helperCallerSupported: Bool? = nil
@@ -270,7 +271,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Bump when parsing or supplemental syntax evidence changes; nil archives
     /// must be reparsed from Git rather than substituted for historical syntax.
     var indexedActor: IndexedActorLocations?
-    static let currentParserVersion = 67
+    static let currentParserVersion = 68
     /// Older snapshots can recover this inventory from Git while retaining their original parser version.
     var macroInputVersion: Int? = nil
     /// Ordinary module imports can only look up publicly visible Swift macros.
@@ -1052,6 +1053,9 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
                 bodylessProtocolRequirement: PrivateTestHelperSyntax.bodylessProtocolRequirement(node),
                 plainExtension: plainExtension,
                 helperCallableName: node.as(FunctionDeclSyntax.self).map { $0.name.identifier?.name ?? $0.name.text },
+                hasParameterizedTestName: node.as(FunctionDeclSyntax.self).flatMap {
+                    $0.name.identifier?.name.hasPrefix("test") == true && !$0.signature.parameterClause.parameters.isEmpty ? true : nil
+                },
                 immediateOwnershipUses: node.as(FunctionDeclSyntax.self).flatMap { function in
                     HelperOwnershipRule.immediateUses(function, uses: identifiers[function.name.identifier?.name ?? function.name.text] ?? [],
                                                       trustedImports: callerImportsSupported)

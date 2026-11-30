@@ -202,6 +202,12 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
     #expect(review.runComparison?.finalExecution == nil)
     #expect(review.runComparison?.scopes["ui"]?.retainedCandidates[future]?.isEmpty == false)
     #expect(capture.mappings?.helperOwnershipRules == nil)
+    #expect(review.proposed?.valid == true) // The declaration exists only at base.
+    var typo = grouped
+    typo.helperOwnershipRules?[0].declaration = "Notes.missingHelper"
+    let typoReview = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: typo, repository: root, base: base)
+    #expect(typoReview.proposed?.valid == false)
+    #expect(typoReview.proposed?.errors.contains { $0.contains("Notes.missingHelper") && $0.contains("UI.swift") } == true)
 
     for policy in [reset, staleReset] {
         // Reset.swift is committed but outside the capture's compiler inputs.
@@ -231,7 +237,7 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
 }
 
 @Test(arguments: ["surviving", "historical only", "compiler only", "private wrappers", "compiled wrapper caller",
-                  "escaped wrapper", "wrapper predicate"])
+                  "escaped wrapper", "wrapper predicate", "test-prefixed wrapper", "test-prefixed member"])
 func removedHelperRetainsIndirectTestCallers(chain: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -239,17 +245,20 @@ func removedHelperRetainsIndirectTestCallers(chain: String) throws {
     let inner = "UI/Notes/testInner()", middle = "UI/Notes/testMiddle()", outer = "UI/Notes/testOuter()"
     let other = "UI/Calendar/testOther()"
     // Removing the member rebinds the unchanged call to the file-level function.
-    let member = "    private func effect() { XCTFail() }\n"
+    let helperName = chain == "test-prefixed member" ? "testFixture" : "effect"
+    let parameters = chain == "test-prefixed member" ? "_ value: Int = 0" : ""
+    let member = "    private func \(helperName)(\(parameters)) { XCTFail() }\n"
     let wraps = chain.contains("wrapper")
+    let forward = chain == "test-prefixed wrapper" ? "testFixture" : "forwardEffect"
     let compiledOnly = chain == "compiler only" || chain == "compiled wrapper caller"
-    var innerBody = wraps ? "prepareFixture()" : "effect()"
+    var innerBody = wraps ? "prepareFixture()" : "\(helperName)()"
     if chain == "escaped wrapper" { innerBody = "let prepare = prepareFixture; prepare()" }
     let base = """
     import XCTest
-    private func effect() {}
+    private func \(helperName)() {}
     final class Notes: XCTestCase {
-        private func effect() { XCTFail() }
-        \(wraps ? "private func forwardEffect(_ value: Int) { effect() }\n    private func prepareFixture() { forwardEffect(1) }" : "")
+    \(member.dropLast())
+        \(wraps ? "private func \(forward)(_ value: Int) { effect() }\n    private func prepareFixture() { \(forward)(1) }" : "")
         func testInner() { \(innerBody) }
         func testMiddle() { testInner() }
         func testOuter() { \(compiledOnly ? "" : "testMiddle()") }
@@ -276,7 +285,7 @@ func removedHelperRetainsIndirectTestCallers(chain: String) throws {
     inputs.runtimeBoundaryEvidence = .init(baseRevision: "base", headRevision: "head", changedPaths: ["UI.swift"],
         sourcePaths: ["UI.swift"], regularSourcePaths: ["UI.swift"], sourceBlobIDs: ["UI.swift": blob], structuralFailure: nil, buildInputPaths: [])
     func select(callers: [String], excluding: String) -> ImpactReport {
-        graph.mappings?.helperOwnershipRules = [.init(target: "UI", source: "UI.swift", declaration: "Notes.effect",
+        graph.mappings?.helperOwnershipRules = [.init(target: "UI", source: "UI.swift", declaration: "Notes." + helperName,
             callers: callers, sharedState: [], excluding: [excluding], rationale: "Separate fixture.")]
         inputs.mappings = graph.mappings
         return XcodeHeadOnlySelector.select(current: graph, source: inputs, changes: [.init(path: "UI.swift")], baseRevision: "base")
