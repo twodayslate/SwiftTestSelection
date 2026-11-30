@@ -24,8 +24,8 @@ private struct SourceRepository {
     func write(_ path: String, _ text: String) throws {
         try Data(text.utf8).write(to: root.appendingPathComponent(path))
     }
-    func commit() throws -> String {
-        _ = try git(["add", "."]); _ = try git(["commit", "-qm", "fixture"])
+    func commit(message: String = "fixture") throws -> String {
+        _ = try git(["add", "."]); _ = try git(["commit", "-qm", message])
         return try git(["rev-parse", "HEAD"])
     }
 }
@@ -42,20 +42,21 @@ private struct SourceRepository {
     try repo.write(config, "EXCLUDED_SOURCE_FILE_NAMES = $Format:%H$.swift")
     try repo.write("App.swift", "let identifier = \"$Format:%H$\"")
     try repo.write("Plain.xcconfig", "SWIFT_VERSION = 6")
+    try repo.write("Subject.xcconfig", "INPUT = $Format:%s$")
     let base = try repo.commit()
     try repo.write("Added.swift", "struct Added {}")
-    let head = try repo.commit()
+    let head = try repo.commit(message: "$Format:%s$")
     // The working checkout is irrelevant to both pinned exports.
     try repo.write(".gitattributes", "")
     let cache = try XcodeBaseSourceCache(root: repo.root, base: base)
     let headExport = repo.root.appendingPathComponent("head-export")
     try GitChanges.export(base: head, from: repo.root, into: headExport)
-    let tree = try #require(try GitSourceTree.read(revision: head, root: repo.root))
-    let receipt = try CapturedGitExport.read(tree: tree, source: headExport)
+    let receipt = try CapturedGitExport.capture(root: repo.root, revision: head, source: headExport)
+    #expect(Set(receipt.revisionDependent ?? []) == [config, "App.swift", "Subject.xcconfig"])
     #expect(Set(receipt.modified) == [config, "App.swift"])
     let evidence = try cache.ownershipEvidence(headRevision: head, capturedExport: receipt)
     #expect(evidence.unverifiedArchiveSources == ["App.swift", "Ignored/More/Reset.swift", "IgnoredSlash/More/Reset.swift"])
-    #expect(evidence.archiveBuildInputs == [config, "App.swift"])
+    #expect(evidence.archiveBuildInputs == [config, "App.swift", "Subject.xcconfig"])
     #expect(evidence.validationFailure(ignoringDocumentation: [], allowingAdditions: ["Added.swift"])?.contains("App.swift") == true)
     let export = repo.root.appendingPathComponent("export")
     try GitChanges.export(base: base, from: repo.root, into: export)
@@ -69,6 +70,7 @@ private struct SourceRepository {
     let other = try XcodeBaseSourceCache(root: repo.root, base: base)
     let replay = try other.ownershipEvidence(headRevision: head, capturedExport: receipt)
     #expect(replay.archiveBuildInputs?.contains(config) == true)
+    #expect(replay.archiveBuildInputs?.contains("Subject.xcconfig") == true)
     #expect(replay.unverifiedArchiveSources.contains("Ignored/More/Reset.swift"))
     #expect(try other.ownershipEvidence(headRevision: head, capturedExport: nil).archiveFailure != nil)
 }

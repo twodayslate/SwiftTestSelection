@@ -10,11 +10,20 @@ import CryptoKit
 struct CapturedGitExport: Codable, Equatable, Sendable {
     var omitted: [String] = []
     var modified: [String] = []
+    var revisionDependent: [String]?
+
+    static func capture(root: URL, revision: String, source: URL) throws -> Self {
+        let cache = try XcodeBaseSourceCache(root: root, base: revision)
+        guard let tree = try cache.sourceTree() else { throw ImpactError("Missing Git source inventory for capture") }
+        var result = try read(tree: tree, source: source)
+        result.revisionDependent = try cache.exportedInputs().revisionDependent.sorted()
+        return result
+    }
 
     static func read(tree: GitSourceTree, source: URL, sealedFiles: [String: String]? = nil) throws -> Self {
         #if canImport(CryptoKit)
         let source = source.standardizedFileURL.resolvingSymlinksInPath()
-        var result = Self()
+        var result = Self(revisionDependent: [])
         for (path, blob) in tree.regularBlobs.sorted(by: { $0.key < $1.key }) {
             if let sealedFiles, sealedFiles[path] == nil { result.omitted.append(path); continue }
             let url = source.appendingPathComponent(path)
@@ -31,6 +40,11 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
             let data = try Data(contentsOf: url, options: .mappedIfSafe)
             if let sealedFiles, XcodeGraphCache.digest(data) != sealedFiles[path] {
                 throw ImpactError("Retained source differs from the original export: " + path)
+            }
+            // A legacy seal records bytes, not the original checkout's attribute settings.
+            // A substitution may reproduce its own marker at head and expand differently at base.
+            if sealedFiles != nil, data.range(of: Data("$Format:".utf8)) != nil {
+                result.revisionDependent?.append(path)
             }
             func matches<H: HashFunction>(_ algorithm: H.Type) -> Bool {
                 var hash = H()

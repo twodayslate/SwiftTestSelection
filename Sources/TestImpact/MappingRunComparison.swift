@@ -101,11 +101,9 @@ extension MappingMaintenance {
         let analysis = XcodeAnalysis(options: config)
         let baseline = try analysis.replayHeadOnly(root: root, base: base, head: artifact.revision, headGraph: graph, selectionScopes: scopes)
         let before = baseline.report
-        var capturedGraph = graph
-        capturedGraph.buildArtifact = baseline.graph.buildArtifact
         let canReplay = (try? proposed.validate()) != nil
-        let replay = canReplay ? try analysis.replayHeadOnly(root: root, base: before.baseRevision, head: artifact.revision, headGraph: capturedGraph,
-                                                             selectionScopes: scopes, reviewPolicy: proposed) : baseline
+        let replay = canReplay ? try analysis.replayHeadOnly(root: root, base: before.baseRevision, head: artifact.revision, headGraph: graph,
+            selectionScopes: scopes, reviewPolicy: proposed, capturedExport: baseline.graph.buildArtifact?.headOnlyBuildEvidence?.gitExport) : baseline
         let confirmed = replay.graph.confirmedManifestSources(comparedWith: replay.sources.base)
         let needsPins = [graph.mappings, proposed].contains { $0?.fixtureStates?.values.contains { $0.resetSources?.isEmpty == false } == true }
         let historical = try XcodeBaseSourceCache(root: root, base: before.baseRevision)

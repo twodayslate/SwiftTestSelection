@@ -371,8 +371,8 @@ extension XcodeAnalysis {
                 try GitChanges.export(base: revision, from: root, into: source)
             }
             var gitExport: CapturedGitExport?
-            if headOnly && keepBuild, let tree = try? GitSourceTree.read(revision: revision, root: root) {
-                gitExport = try? CapturedGitExport.read(tree: tree, source: source)
+            if headOnly && keepBuild {
+                gitExport = try? CapturedGitExport.capture(root: root, revision: revision, source: source)
             }
             var options = self.options; options.path = source.appendingPathComponent(context["path"]!)
             // Resolve settings/packages before lookup. No build, enumeration, or

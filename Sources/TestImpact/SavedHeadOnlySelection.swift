@@ -19,6 +19,20 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
     }
 }
 
+/// Primary and scoped reviews retain the same selection inputs. Keep their large
+/// graph and report values off the caller's stack during a second replay.
+final class HeadOnlyReplay {
+    let report: ImpactReport
+    let graph: XcodeTestGraph
+    let sources: XcodeHeadOnlySources
+
+    init(report: ImpactReport, graph: XcodeTestGraph, sources: XcodeHeadOnlySources) {
+        self.report = report
+        self.graph = graph
+        self.sources = sources
+    }
+}
+
 extension XcodeAnalysis {
     /// Apply separately reviewed policy to the immutable captured head. The
     /// policy may be committed later without changing the analyzed revision.
@@ -35,7 +49,7 @@ extension XcodeAnalysis {
     func replayHeadOnly(root: URL, base: String, head: String, mergeBase: Bool = false, fullSuite: Bool = false,
                         headGraph: XcodeTestGraph, bindingReviews: [HelperBindingContract]? = nil,
                         selectionScopes: SelectionScopes? = nil, retainedGraphPath: String? = nil,
-                        reviewPolicy: UIFeatureMappings? = nil) throws -> (report: ImpactReport, graph: XcodeTestGraph, sources: XcodeHeadOnlySources) {
+                        reviewPolicy: UIFeatureMappings? = nil, capturedExport: CapturedGitExport? = nil) throws -> HeadOnlyReplay {
         let comparison = try RevisionComparison(base: base, head: head, mergeBase: mergeBase, root: root)
         let artifact = try validateArtifactGraph(headGraph, root: root)
         guard artifact.revision == comparison.head else { throw ImpactError("Saved head graph revision does not match the resolved comparison head") }
@@ -49,7 +63,7 @@ extension XcodeAnalysis {
             current.mappings!.helperBindingContracts = bindingReviews
         }
         if current.buildArtifact?.headOnlyBuildEvidence?.gitExport == nil, current.mappings?.helperOwnershipRules?.isEmpty == false {
-            current.buildArtifact?.headOnlyBuildEvidence?.gitExport = try? CapturedGitExport.recover(artifact: artifact, root: root)
+            current.buildArtifact?.headOnlyBuildEvidence?.gitExport = capturedExport ?? (try? CapturedGitExport.recover(artifact: artifact, root: root))
         }
         try validateMappings(in: current, revision: artifact.revision)
         let changes = try GitChanges.readComparison(base: comparison.base, head: comparison.head, at: root)
@@ -92,7 +106,7 @@ extension XcodeAnalysis {
             report.explanations += report.selectedTests.map { .init(test: $0, reason: "Full suite explicitly requested", revision: "head", path: [], kind: "fullSuite") }
         }
         selectionGraphObserver?(current)
-        return (report, current, source)
+        return HeadOnlyReplay(report: report, graph: current, sources: source)
     }
 }
 
