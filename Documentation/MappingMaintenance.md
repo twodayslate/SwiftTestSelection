@@ -80,7 +80,8 @@ replays its captured head policy and Git base policy. The proposal replays the
 same changes with the proposed central policy at both revisions. The preview
 reads the original Git sources and uses the captured compiler and build evidence.
 The selected revisions must be available locally. The captured project directory
-can be absent from a sparse checkout.
+can be absent from a sparse checkout. If a decoded proposal fails structural
+validation, the command returns its audit errors and omits the head-only preview.
 Normal selection still requires policy agreement across the actual revisions.
 
 The audit resolves each ownership declaration in its named Swift file at both
@@ -92,12 +93,20 @@ membership. Replacing a Swift symlink with a regular file can also hide a base
 overload at the same path. Supply the base graph and changes to check both
 target inventories. A historical source that Git may transform during export,
 such as a file with an active `export-subst` placeholder, also requires a base
-graph for declaration verification.
+graph for declaration verification. This also applies when Git can transform
+build inputs, such as a project file that selects sources during export.
+
+New retained graphs record which regular Git files the original head export
+omitted or rewrote. A replay in another checkout uses that record, even if local
+Git attributes have changed. For older graphs, keep the original retained source
+directory, SIL capture seal and export manifest at the recorded build location.
+When that evidence is unavailable, ownership rules leave the affected tests selected.
 
 The audit verifies each `resetSources` pin against the captured source hashes.
 Use `--repository` and `--base` to verify committed reset files outside the
 capture. Repository-backed reviews read the regular file at the captured head
-commit. A stale hash or missing file appears in the audit errors.
+commit and check its export attributes, including directory exclusions. A stale
+hash or a file unavailable as reviewed in the export appears in the audit errors.
 
 * `groupChanges` shows added and removed selectors and their expanded method
   changes against the captured inventory.

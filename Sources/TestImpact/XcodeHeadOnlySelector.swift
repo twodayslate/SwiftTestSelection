@@ -144,10 +144,9 @@ struct XcodeHeadOnlySources {
             // Only caller audits can reuse unchanged head syntax or validate a
             // runtime boundary. A scoped source read needs no full Git diff.
             if let artifact = current.buildArtifact {
-                result.runtimeBoundaryEvidence = try? cache.runtimeEvidence(headRevision: artifact.revision)
-                if hasOwnershipRules, result.runtimeBoundaryEvidence != nil {
-                    result.runtimeBoundaryEvidence?.unverifiedArchiveSources = try cache.unverifiedArchiveSources()
-                }
+                result.runtimeBoundaryEvidence = try? hasOwnershipRules
+                    ? cache.ownershipEvidence(headRevision: artifact.revision, capturedExport: artifact.headOnlyBuildEvidence?.gitExport)
+                    : cache.runtimeEvidence(headRevision: artifact.revision)
             }
             basePaths = try cache.paths()
             if basePaths == nil { result.diagnostics.append("Cannot enumerate base sources at \(base)") }

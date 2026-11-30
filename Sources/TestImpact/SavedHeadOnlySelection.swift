@@ -11,6 +11,8 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
     public var documentation: [String]
     public var uncertainty: String?
 
+    var gitExport: CapturedGitExport?
+
     func matches(_ artifact: XcodeBuildArtifact) -> Bool {
         version == 1 && !buildLogDigest.isEmpty && !buildSettingsDigest.isEmpty &&
             buildLogDigest == artifact.buildLogDigest && buildSettingsDigest == artifact.buildSettingsDigest
@@ -45,6 +47,9 @@ extension XcodeAnalysis {
         if let bindingReviews {
             guard current.mappings != nil else { throw ImpactError("Binding reviews require the captured mapping policy") }
             current.mappings!.helperBindingContracts = bindingReviews
+        }
+        if current.buildArtifact?.headOnlyBuildEvidence?.gitExport == nil, current.mappings?.helperOwnershipRules?.isEmpty == false {
+            current.buildArtifact?.headOnlyBuildEvidence?.gitExport = try? CapturedGitExport.recover(artifact: artifact, root: root)
         }
         try validateMappings(in: current, revision: artifact.revision)
         let changes = try GitChanges.readComparison(base: comparison.base, head: comparison.head, at: root)

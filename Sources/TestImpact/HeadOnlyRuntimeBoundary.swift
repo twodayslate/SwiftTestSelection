@@ -16,14 +16,22 @@ struct HeadOnlyRuntimeSourceEvidence {
     /// Populated only when every structural change is a regular Swift file addition.
     var addedOnlySourcePaths: Set<String> = []
     var unverifiedArchiveSources = Set<String>()
+    /// Present after checking the export attributes of both revisions.
+    var archiveFailure: String?
+    var archiveBuildInputs: Set<String>?
     var failure: String? { validationFailure(ignoringDocumentation: []) }
 
     func validationFailure(ignoringDocumentation documentation: Set<String>, confirmedSources: Set<String> = [],
-                           allowingAdditions: Set<String> = []) -> String? {
+                           allowingAdditions: Set<String> = [], mappingPath: String? = nil) -> String? {
+        if let archiveFailure { return archiveFailure }
+        if let path = archiveBuildInputs?.subtracting(documentation).min() {
+            return "Git export may change the historical source or build input " + path
+        }
         if let structuralFailure, addedOnlySourcePaths.isEmpty || !addedOnlySourcePaths.isSubset(of: allowingAdditions) {
             return structuralFailure
         }
-        return buildInputPaths.subtracting(documentation).subtracting(confirmedSources).sorted().first.map {
+        let inputs = buildInputPaths.subtracting(documentation).subtracting(confirmedSources)
+        return inputs.filter { $0 != mappingPath }.sorted().first.map {
             "Changed build, resource or policy input requires historical evidence: " + $0
         }
     }

@@ -38,6 +38,17 @@ public struct MappingRunComparison: Codable, Sendable {
     public var finalExecution: Delta?
     public var retainedByExecutionTiers: [String: [String]]?
 
+    static func validateTiers(before: [String: [String]]?, after: [String: [String]]?, inventory: Set<String>) throws {
+        guard (before == nil) == (after == nil) else { throw ImpactError("Supply both execution tier lists") }
+        for tiers in [before, after].compactMap({ $0 }) {
+            for (name, tests) in tiers {
+                guard !name.isEmpty, Set(tests).isSubset(of: inventory) else {
+                    throw ImpactError("Execution tier contains an empty name or an unknown test: " + name)
+                }
+            }
+        }
+    }
+
     init(before: ImpactReport, after: ImpactReport, candidates: Set<String>,
          tiersBefore: [String: [String]]?, tiersAfter: [String: [String]]?, inventory: Set<String>) throws {
         primary = Selection(before: before, after: after, candidates: candidates)
@@ -45,19 +56,8 @@ public struct MappingRunComparison: Codable, Sendable {
         for (old, new) in zip(before.selectionScopes ?? [], after.selectionScopes ?? []) {
             scopes[new.scope.name] = Selection(before: old.report, after: new.report, candidates: candidates)
         }
-        guard let tiersBefore, let tiersAfter else {
-            guard tiersBefore == nil && tiersAfter == nil else { throw ImpactError("Supply both execution tier lists") }
-            return
-        }
-        func verify(_ tiers: [String: [String]]) throws {
-            for (name, tests) in tiers {
-                guard !name.isEmpty, Set(tests).isSubset(of: inventory) else {
-                    throw ImpactError("Execution tier contains an empty name or an unknown test: " + name)
-                }
-            }
-        }
-        try verify(tiersBefore)
-        try verify(tiersAfter)
+        try Self.validateTiers(before: tiersBefore, after: tiersAfter, inventory: inventory)
+        guard let tiersBefore, let tiersAfter else { return }
         var tiers: [String: Delta] = [:]
         for name in Set(tiersBefore.keys).union(tiersAfter.keys) {
             tiers[name] = Delta(Set(tiersBefore[name] ?? []), Set(tiersAfter[name] ?? []))
@@ -99,18 +99,25 @@ extension MappingMaintenance {
                                         destination: destination, configuration: optional("configuration"), testPlan: optional("testPlan"))
         config.mappingsPath = mappings
         let analysis = XcodeAnalysis(options: config)
-        try proposed.validate()
-        let before = try analysis.replayHeadOnly(root: root, base: base, head: artifact.revision, headGraph: graph, selectionScopes: scopes).report
-        let replay = try analysis.replayHeadOnly(root: root, base: before.baseRevision, head: artifact.revision, headGraph: graph,
-                                                 selectionScopes: scopes, reviewPolicy: proposed)
+        let baseline = try analysis.replayHeadOnly(root: root, base: base, head: artifact.revision, headGraph: graph, selectionScopes: scopes)
+        let before = baseline.report
+        var capturedGraph = graph
+        capturedGraph.buildArtifact = baseline.graph.buildArtifact
+        let canReplay = (try? proposed.validate()) != nil
+        let replay = canReplay ? try analysis.replayHeadOnly(root: root, base: before.baseRevision, head: artifact.revision, headGraph: capturedGraph,
+                                                             selectionScopes: scopes, reviewPolicy: proposed) : baseline
         let confirmed = replay.graph.confirmedManifestSources(comparedWith: replay.sources.base)
         let needsPins = [graph.mappings, proposed].contains { $0?.fixtureStates?.values.contains { $0.resetSources?.isEmpty == false } == true }
         let historical = try XcodeBaseSourceCache(root: root, base: before.baseRevision)
         let head = try XcodeBaseSourceCache(root: root, base: artifact.revision)
+        var receipt = replay.graph.buildArtifact?.headOnlyBuildEvidence?.gitExport
+        if needsPins && receipt == nil { receipt = try? CapturedGitExport.recover(artifact: artifact, root: root) }
         let gitBlobs: [String: String]?
         if needsPins {
             guard let tree = try head.sourceTree() else { throw ImpactError("Missing Git source inventory for fixture reset sources") }
-            gitBlobs = tree.regularSwiftBlobs
+            let archive = try head.exportedInputs()
+            let unavailable = receipt.map { Set($0.omitted + $0.modified) }
+            gitBlobs = tree.regularSwiftBlobs.filter { archive.verifies($0.key) && unavailable?.contains($0.key) == false }
         } else { gitBlobs = nil }
         var result = review(current: graph, proposed: proposed, gitBlobs: gitBlobs) { rule in
             let current = try graph.ownershipSource(for: rule) { path, module in
@@ -120,16 +127,26 @@ extension MappingMaintenance {
             }
             // The capture identifies head target members. New Swift files were absent at
             // base, but removed sources and changed build inputs can hide a base overload.
-            let evidence = try replay.sources.runtimeBoundaryEvidence ?? historical.runtimeEvidence(headRevision: artifact.revision)
+            let evidence: HeadOnlyRuntimeSourceEvidence
+            if let captured = replay.sources.runtimeBoundaryEvidence, captured.archiveBuildInputs != nil {
+                evidence = captured
+            } else {
+                evidence = try historical.ownershipEvidence(headRevision: artifact.revision, capturedExport: receipt)
+            }
             let documentation = Set(artifact.headOnlyBuildEvidence?.documentation ?? []).filter { $0.hasSuffix(".md") }
-            if let failure = evidence.validationFailure(ignoringDocumentation: documentation.union([mappings]),
-                                                       confirmedSources: confirmed, allowingAdditions: evidence.addedOnlySourcePaths) {
+            if let failure = evidence.validationFailure(ignoringDocumentation: documentation, confirmedSources: confirmed,
+                                                       allowingAdditions: evidence.addedOnlySourcePaths, mappingPath: mappings) {
                 return [.init(failure: "Cannot verify historical target membership for " + rule.source + ". " + failure +
                     ". Supply a base graph to audit both target inventories."), current]
             }
             let prior = try graph.ownershipSource(for: rule, absentPaths: evidence.addedOnlySourcePaths,
-                unverifiedArchiveSources: historical.unverifiedArchiveSources(), read: historical.regularSnapshot)
+                unverifiedArchiveSources: evidence.unverifiedArchiveSources, read: historical.regularSnapshot)
             return [prior, current]
+        }
+        guard canReplay else {
+            try MappingRunComparison.validateTiers(before: tiersBefore, after: tiersAfter, inventory: Set(graph.tests))
+            result.previewLimitation = "The proposed mapping policy failed structural validation. See proposed.errors."
+            return result
         }
         let after = replay.report
         result.preview = Preview(before: before, after: after)

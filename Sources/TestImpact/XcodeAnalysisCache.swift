@@ -370,6 +370,10 @@ extension XcodeAnalysis {
             try timed("sourceExport", revision: revision) {
                 try GitChanges.export(base: revision, from: root, into: source)
             }
+            var gitExport: CapturedGitExport?
+            if headOnly && keepBuild, let tree = try? GitSourceTree.read(revision: revision, root: root) {
+                gitExport = try? CapturedGitExport.read(tree: tree, source: source)
+            }
             var options = self.options; options.path = source.appendingPathComponent(context["path"]!)
             // Resolve settings/packages before lookup. No build, enumeration, or
             // compiler extraction occurs on a hit. Locked resolution cannot float.
@@ -480,7 +484,7 @@ extension XcodeAnalysis {
                     headDocumentation = Set(proof.allowed)
                     if !proof.uncertainty.isEmpty { headBuildUncertainty = proof.uncertainty.joined(separator: "; ") }
                     headOnlyEvidence = .init(buildLogDigest: XcodeGraphCache.digest(Data(buildText.utf8)),
-                        buildSettingsDigest: XcodeGraphCache.digest(settings), documentation: proof.allowed, uncertainty: headBuildUncertainty)
+                        buildSettingsDigest: XcodeGraphCache.digest(settings), documentation: proof.allowed, uncertainty: headBuildUncertainty, gitExport: gitExport)
                 }
             }
             if keepBuild, let captured {

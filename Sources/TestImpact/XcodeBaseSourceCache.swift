@@ -7,6 +7,7 @@ import Foundation
 struct GitSourceTree {
     private(set) var paths = Set<String>()
     private(set) var nonRegularPaths = Set<String>()
+    private(set) var regularBlobs: [String: String] = [:]
     private(set) var regularSwiftBlobs: [String: String] = [:]
 
     static func read(revision: String, root: URL) throws -> Self? {
@@ -23,14 +24,26 @@ struct GitSourceTree {
             let entry = record.prefix(upTo: tab)
             guard paths.insert(path).inserted else { return nil }
             if entry.starts(with: "100644 blob ".utf8) || entry.starts(with: "100755 blob ".utf8) {
-                if path.hasSuffix(".swift"), let separator = entry.lastIndex(of: 32) {
-                    regularSwiftBlobs[path] = String(decoding: entry.suffix(from: separator + 1), as: UTF8.self)
+                if let separator = entry.lastIndex(of: 32) {
+                    let blob = String(decoding: entry.suffix(from: separator + 1), as: UTF8.self)
+                    regularBlobs[path] = blob
+                    if path.hasSuffix(".swift") { regularSwiftBlobs[path] = blob }
                 }
             } else {
                 nonRegularPaths.insert(path)
             }
         }
     }
+}
+
+struct GitArchiveInputs {
+    var omitted = Set<String>()
+    var transformed = Set<String>()
+    // Substitution and external filters can change exported bytes across commits
+    // even if the blob and its attributes are identical.
+    var revisionDependent = Set<String>()
+
+    func verifies(_ path: String) -> Bool { !omitted.contains(path) && !transformed.contains(path) }
 }
 
 /// Owned by one synchronous selection invocation. Only immutable Git evidence
@@ -66,7 +79,8 @@ final class XcodeBaseSourceCache {
     private var blobs: [String: Evidence<Data>] = [:]
     private var tree: Evidence<GitSourceTree>?
     private var syntax: [SyntaxKey: SwiftSourceSnapshot] = [:]
-    private var archiveInputs: Set<String>?
+    private var archiveInputs: GitArchiveInputs?
+    private var ownershipComparisons: [String: (CapturedGitExport?, HeadOnlyRuntimeSourceEvidence)] = [:]
     private var macroDeclarations: Evidence<Set<String>>?
     private var runtimeComparisons: [String: HeadOnlyRuntimeSourceEvidence] = [:]
     private(set) var counts = Counts()
@@ -105,6 +119,31 @@ final class XcodeBaseSourceCache {
         return result
     }
 
+    func ownershipEvidence(headRevision: String, capturedExport: CapturedGitExport?) throws -> HeadOnlyRuntimeSourceEvidence {
+        if let (receipt, result) = ownershipComparisons[headRevision], receipt == capturedExport { return result }
+        var result = try runtimeEvidence(headRevision: headRevision)
+        let base = try exportedInputs()
+        let headCache = try XcodeBaseSourceCache(root: root, base: headRevision)
+        let head = try headCache.exportedInputs()
+        let transformed = base.transformed.union(head.transformed)
+        result.unverifiedArchiveSources = base.omitted.union(head.omitted).union(transformed).filter { $0.hasSuffix(".swift") }
+        result.archiveBuildInputs = result.baseRevision == result.headRevision ? [] :
+            base.revisionDependent.union(head.revisionDependent).union(base.omitted.symmetricDifference(head.omitted))
+        if let capturedExport {
+            let omitted = Set(capturedExport.omitted)
+            result.unverifiedArchiveSources.formUnion(omitted)
+            result.unverifiedArchiveSources.formUnion(capturedExport.modified)
+            result.archiveBuildInputs?.formUnion(capturedExport.modified)
+            if let headTree = try headCache.sourceTree() {
+                result.archiveBuildInputs?.formUnion(omitted.symmetricDifference(head.omitted.intersection(headTree.regularBlobs.keys)))
+            }
+        } else {
+            result.archiveFailure = "Missing the original source export for the captured head. Retain the original build bundle or recapture the head."
+        }
+        ownershipComparisons[headRevision] = (capturedExport, result)
+        return result
+    }
+
     init(root: URL, base: String) throws {
         self.root = root.standardizedFileURL
         requestedRevision = base
@@ -137,14 +176,26 @@ final class XcodeBaseSourceCache {
     /// A raw historical blob cannot establish declarations in a source that Git
     /// rewrites or omits on export. Query attributes against the pinned tree,
     /// even when the working checkout has different attributes.
-    func unverifiedArchiveSources() throws -> Set<String> {
+    func exportedInputs() throws -> GitArchiveInputs {
         if let archiveInputs { return archiveInputs }
         guard let revision, let tree = try sourceTree() else { throw ImpactError("Missing historical Git source inventory") }
-        let paths = tree.regularSwiftBlobs.keys.sorted()
-        guard !paths.isEmpty else { archiveInputs = []; return [] }
-        let input = Data((paths.joined(separator: "\0") + "\0").utf8)
-        let names = ["export-subst", "export-ignore", "filter", "ident", "working-tree-encoding"]
-        var result = try CommandRunner.run("git", ["check-attr", "--source=" + revision, "-z", "--stdin"] + names,
+        // Git evaluates export-ignore on each directory while descending the tree.
+        // check-attr on a leaf alone does not report an ignored ancestor.
+        var entries = tree.paths
+        for path in tree.paths {
+            var entry = path[...]
+            while let slash = entry.lastIndex(of: "/") {
+                entry = entry[..<slash]
+                if !entries.insert(String(entry)).inserted { break }
+            }
+        }
+        let paths = entries.sorted()
+        guard !paths.isEmpty else { return GitArchiveInputs() }
+        // The trailing slash selects directory-only patterns, just as git archive does.
+        let queries = paths.map { tree.paths.contains($0) ? $0 : $0 + "/" }
+        let input = Data((queries.joined(separator: "\0") + "\0").utf8)
+        let flags = ["--all", "-z", "--stdin"]
+        var result = try CommandRunner.run("git", ["check-attr", "--source=" + revision] + flags,
                                            at: root, input: input, allowFailure: true)
         if result.status != 0 {
             // Older Git releases support reading attributes from a separate index.
@@ -152,26 +203,70 @@ final class XcodeBaseSourceCache {
             defer { try? FileManager.default.removeItem(at: index) }
             let git = ["GIT_INDEX_FILE=" + index.path, "git"]
             _ = try CommandRunner.run("env", git + ["read-tree", revision], at: root)
-            result = try CommandRunner.run("env", git + ["check-attr", "--cached", "-z", "--stdin"] + names, at: root, input: input)
+            result = try CommandRunner.run("env", git + ["check-attr", "--cached"] + flags, at: root, input: input)
         }
+        var inputs = GitArchiveInputs()
+        guard !result.stdout.isEmpty else { archiveInputs = inputs; return inputs }
         let fields = result.stdout.dropLast().split(separator: 0, omittingEmptySubsequences: false)
-        guard result.stdout.last == 0, fields.count == paths.count * names.count * 3 else {
+        guard result.stdout.last == 0, fields.count.isMultiple(of: 3) else {
             throw ImpactError("Incomplete historical Git attributes")
         }
-        var affected = Set<String>()
+        var markerCandidates: [String: Set<String>] = [:]
         for offset in stride(from: 0, to: fields.count, by: 3) {
             let value = String(decoding: fields[offset + 2], as: UTF8.self)
             guard value != "unset", value != "unspecified" else { continue }
-            let path = String(decoding: fields[offset], as: UTF8.self)
+            let query = String(decoding: fields[offset], as: UTF8.self)
+            let path = query.hasSuffix("/") ? String(query.dropLast()) : query
             let attribute = String(decoding: fields[offset + 1], as: UTF8.self)
-            if attribute == "export-subst" || attribute == "ident" {
-                let marker = Data((attribute == "export-subst" ? "$Format:" : "$Id").utf8)
-                if let bytes = try content(path: path), bytes.range(of: marker) == nil { continue }
+            if attribute == "export-ignore" {
+                if value == "set" { inputs.omitted.insert(path) }
+                continue
             }
-            affected.insert(path)
+            guard tree.paths.contains(path), !tree.nonRegularPaths.contains(path) else { continue }
+            if attribute == "export-subst" || attribute == "ident" {
+                if value == "set" {
+                    markerCandidates[attribute == "export-subst" ? "$Format:" : "$Id", default: []].insert(path)
+                }
+            } else if attribute == "filter" || attribute == "working-tree-encoding" {
+                inputs.transformed.insert(path)
+                if attribute == "filter" { inputs.revisionDependent.insert(path) }
+            }
         }
-        archiveInputs = affected
-        return affected
+        for path in paths {
+            if let slash = path.lastIndex(of: "/"), inputs.omitted.contains(String(path[..<slash])) {
+                inputs.omitted.insert(path)
+            }
+        }
+        inputs.omitted.formIntersection(tree.paths)
+        for (marker, candidates) in markerCandidates {
+            let matches = try archiveMarkerPaths(marker, candidates: candidates.subtracting(inputs.omitted), revision: revision)
+            inputs.transformed.formUnion(matches)
+            if marker == "$Format:" { inputs.revisionDependent.formUnion(matches) }
+        }
+        inputs.transformed.subtract(inputs.omitted)
+        inputs.revisionDependent.subtract(inputs.omitted)
+        archiveInputs = inputs
+        return inputs
+    }
+
+    /// Git searches blobs directly, so a repository-wide attribute does not
+    /// load every matching binary or resource into the Swift source cache.
+    private func archiveMarkerPaths(_ marker: String, candidates: Set<String>, revision: String) throws -> Set<String> {
+        guard !candidates.isEmpty else { return [] }
+        // Limit the argument list; intersect the full-tree result for large queries.
+        let paths = candidates.reduce(0, { $0 + $1.utf8.count + 1 }) < 32_768 ? candidates.sorted() : []
+        let result = try CommandRunner.run("git", ["--literal-pathspecs", "grep", "--no-textconv", "--text", "-F", "-l", "-z",
+                                                   "-e", marker, revision, "--"] + paths, at: root, allowFailure: true)
+        guard result.status == 0 || result.status == 1 else { return candidates }
+        let prefix = Data((revision + ":").utf8)
+        var matches = Set<String>()
+        for record in result.stdout.split(separator: 0) {
+            guard record.starts(with: prefix), let path = String(data: record.dropFirst(prefix.count), encoding: .utf8) else {
+                return candidates
+            }
+            if candidates.contains(path) { matches.insert(path) }
+        }
+        return matches
     }
 
     func regularSnapshot(path: String, module: String) throws -> SwiftSourceSnapshot? {

@@ -62,7 +62,7 @@ import Testing
     let head = try git(["rev-parse", "HEAD"])
     current.buildArtifact = .init(revision: head, context: [:], toolchain: "fixture", buildLogDigest: "log",
         buildSettingsDigest: "settings", productsDirectory: "", xctestrun: "", products: [:])
-    current.buildArtifact?.headOnlyBuildEvidence = .init(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [])
+    current.buildArtifact?.headOnlyBuildEvidence = .init(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [], gitExport: .init())
     let changes = [FileChange(path: "Package.swift")]
     let evidence = try XcodeHeadOnlySources.read(current: current, changes: changes, base: base, root: root, mappingPath: ".swift-test-selection.json")
     func select(_ graph: XcodeTestGraph, _ source: XcodeHeadOnlySources, changes: [FileChange]) -> ImpactReport {
@@ -130,7 +130,7 @@ import Testing
     current.buildArtifact?.products = ["Fixture.xctestrun": "fixture"]
     try Data("*.swift -export-subst\n".utf8).write(to: attributes)
     let reviewed = try MappingMaintenance.reviewHeadOnly(graph: current, proposed: #require(current.mappings), repository: root, base: substitutedBase)
-    #expect(reviewed.proposed?.errors.contains { $0.contains("historical source Package.swift") } == true)
+    #expect(reviewed.proposed?.errors.contains { $0.contains("Git export") && $0.contains("Package.swift") } == true)
     #expect(reviewed.preview?.after.helperOwnershipDecisions?.first?.status == "unproven")
     #expect(reviewed.preview?.after.selectedTests.contains(calendar) == true)
 }
@@ -228,6 +228,13 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
     let scopes = SelectionScopes(scopes: [.init(name: "ui", paths: ["Package.swift"])])
     let review = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root,
                                                       base: base, scopes: scopes)
+    var invalid = grouped
+    invalid.helperOwnershipRules?[0].excludingGroups = ["absentGroup"]
+    let invalidReview = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: invalid, repository: root, base: base)
+    #expect(invalidReview.proposed?.valid == false)
+    #expect(invalidReview.proposed?.errors.contains { $0.contains("absentGroup") } == true)
+    #expect(invalidReview.preview == nil && invalidReview.runComparison == nil)
+    #expect(invalidReview.current.errors == review.current.errors)
     let preview = try #require(review.preview)
     let scoped = try #require(preview.after.selectionScopes?.first?.report)
     #expect(scoped.selectedTests == expected)

@@ -30,6 +30,49 @@ private struct SourceRepository {
     }
 }
 
+@Test func ownershipChecksExportedBuildInputsAndResetDirectories() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    for directory in ["Ignored/More", "IgnoredSlash/More", "Included"] {
+        try FileManager.default.createDirectory(at: repo.root.appendingPathComponent(directory), withIntermediateDirectories: true)
+        try repo.write(directory + "/Reset.swift", "func reset() {}")
+    }
+    try repo.write(".gitattributes", "Ignored export-ignore\nIgnoredSlash/ export-ignore\n*.xcconfig export-subst\nApp.swift export-subst\n")
+    let config = "Target Inputs.xcconfig"
+    try repo.write(config, "EXCLUDED_SOURCE_FILE_NAMES = $Format:%H$.swift")
+    try repo.write("App.swift", "let identifier = \"$Format:%H$\"")
+    try repo.write("Plain.xcconfig", "SWIFT_VERSION = 6")
+    let base = try repo.commit()
+    try repo.write("Added.swift", "struct Added {}")
+    let head = try repo.commit()
+    // The working checkout is irrelevant to both pinned exports.
+    try repo.write(".gitattributes", "")
+    let cache = try XcodeBaseSourceCache(root: repo.root, base: base)
+    let headExport = repo.root.appendingPathComponent("head-export")
+    try GitChanges.export(base: head, from: repo.root, into: headExport)
+    let tree = try #require(try GitSourceTree.read(revision: head, root: repo.root))
+    let receipt = try CapturedGitExport.read(tree: tree, source: headExport)
+    #expect(Set(receipt.modified) == [config, "App.swift"])
+    let evidence = try cache.ownershipEvidence(headRevision: head, capturedExport: receipt)
+    #expect(evidence.unverifiedArchiveSources == ["App.swift", "Ignored/More/Reset.swift", "IgnoredSlash/More/Reset.swift"])
+    #expect(evidence.archiveBuildInputs == [config, "App.swift"])
+    #expect(evidence.validationFailure(ignoringDocumentation: [], allowingAdditions: ["Added.swift"])?.contains("App.swift") == true)
+    let export = repo.root.appendingPathComponent("export")
+    try GitChanges.export(base: base, from: repo.root, into: export)
+    let archive = try cache.exportedInputs()
+    for path in ["Ignored/More/Reset.swift", "IgnoredSlash/More/Reset.swift", "Included/Reset.swift"] {
+        #expect(archive.verifies(path) == FileManager.default.fileExists(atPath: export.appendingPathComponent(path).path))
+    }
+    let settings = try String(contentsOf: export.appendingPathComponent(config), encoding: .utf8)
+    #expect(settings.contains(base))
+    try repo.write(".git/info/attributes", "* -export-subst\nIgnored -export-ignore\nIgnoredSlash/ -export-ignore\n")
+    let other = try XcodeBaseSourceCache(root: repo.root, base: base)
+    let replay = try other.ownershipEvidence(headRevision: head, capturedExport: receipt)
+    #expect(replay.archiveBuildInputs?.contains(config) == true)
+    #expect(replay.unverifiedArchiveSources.contains("Ignored/More/Reset.swift"))
+    #expect(try other.ownershipEvidence(headRevision: head, capturedExport: nil).archiveFailure != nil)
+}
+
 @Test func retainedComparisonSyntaxRequiresTheCapturedHeadBytes() throws {
     let repo = try SourceRepository()
     defer { try? FileManager.default.removeItem(at: repo.root) }
