@@ -25,21 +25,24 @@ import Testing
     """
     let after = before.replacingOccurrences(of: "oldHelper()", with: "XCTAssertTrue(true)", options: [], range: before.range(of: "oldHelper()"))
         .replacingOccurrences(of: "    private func oldHelper() { XCTAssertTrue(true) }\n", with: "")
-    var current = try boundaryGraph(["UI.swift": after], tests: tests, root: root)
-    let rule = HelperOwnershipRule(target: "UI", source: "UI.swift", declaration: "Notes.oldHelper",
+    var current = try boundaryGraph(["Package.swift": after], tests: tests, root: root)
+    let rule = HelperOwnershipRule(target: "UI", source: "Package.swift", declaration: "Notes.oldHelper",
         callers: [caller], sharedState: [.init(name: "note state", observers: [observer])],
         excluding: [calendar], rationale: "The calendar case initializes its own fixture.")
     current.mappings?.helperOwnershipRules = [rule]
-    func write(_ string: String) throws { try Data(string.utf8).write(to: root.appendingPathComponent("UI.swift")) }
+    func write(_ string: String) throws { try Data(string.utf8).write(to: root.appendingPathComponent("Package.swift")) }
     func git(_ args: [String]) throws -> String {
         try CommandRunner.run("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"] + args, at: root)
             .text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
-    try write(before)
+    try write("// swift-tools-version: 6.0\nimport PackageDescription\nlet package = Package(name: \"Fixture\")\n")
     try Data("func resetReceiptStore() {}\n".utf8).write(to: root.appendingPathComponent("Reset.swift"))
     try JSONEncoder().encode(current.mappings).write(to: root.appendingPathComponent(".swift-test-selection.json"))
     _ = try git(["init", "-q"])
-    _ = try git(["add", "UI.swift", "Reset.swift", ".swift-test-selection.json"])
+    _ = try git(["add", "Package.swift", "Reset.swift", ".swift-test-selection.json"])
+    _ = try git(["commit", "-qm", "base with a SwiftPM manifest"])
+    try write(before)
+    _ = try git(["add", "Package.swift"])
     let deletedSource = "Removed.swift"
     try Data("extension Notes { fileprivate func oldHelper(_ value: Int) {} }".utf8)
         .write(to: root.appendingPathComponent(deletedSource))
@@ -60,7 +63,7 @@ import Testing
     current.buildArtifact = .init(revision: head, context: [:], toolchain: "fixture", buildLogDigest: "log",
         buildSettingsDigest: "settings", productsDirectory: "", xctestrun: "", products: [:])
     current.buildArtifact?.headOnlyBuildEvidence = .init(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [])
-    let changes = [FileChange(path: "UI.swift")]
+    let changes = [FileChange(path: "Package.swift")]
     let evidence = try XcodeHeadOnlySources.read(current: current, changes: changes, base: base, root: root, mappingPath: ".swift-test-selection.json")
     func select(_ graph: XcodeTestGraph, _ source: XcodeHeadOnlySources, changes: [FileChange]) -> ImpactReport {
         XcodeHeadOnlySelector.select(current: graph, source: source, changes: changes, baseRevision: base)
@@ -126,7 +129,7 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
         var graph = current, inputs = evidence
         graph.mappings = head
         inputs.mappings = basePolicy
-        return XcodeHeadOnlySelector.select(current: graph, source: inputs, changes: [.init(path: "UI.swift")], baseRevision: base)
+        return XcodeHeadOnlySelector.select(current: graph, source: inputs, changes: [.init(path: "Package.swift")], baseRevision: base)
     }
     let groupedReportResult = groupedReport(base: grouped, head: grouped)
     #expect(groupedReportResult.selectedTests == expected)
@@ -197,7 +200,7 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
         "sdkAndArchitecture": "fixture"]
     capture.buildArtifact?.xctestrun = "Fixture.xctestrun"
     capture.buildArtifact?.products = ["Fixture.xctestrun": "fixture"]
-    let scopes = SelectionScopes(scopes: [.init(name: "ui", paths: ["UI.swift"])])
+    let scopes = SelectionScopes(scopes: [.init(name: "ui", paths: ["Package.swift"])])
     let review = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root,
                                                       base: base, scopes: scopes)
     let preview = try #require(review.preview)
@@ -212,11 +215,13 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
     let deleted = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root, base: base + "^")
     #expect(deleted.proposed?.valid == false)
     #expect(deleted.proposed?.errors.contains { $0.contains(rule.declaration) && $0.contains("historical target membership") } == true)
+    let manifest = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root, base: base + "^^")
+    #expect(manifest.proposed?.errors.contains { $0.contains("Changed build, resource or policy input") && $0.contains("Package.swift") } == true)
     var typo = grouped
     typo.helperOwnershipRules?[0].declaration = "Notes.missingHelper"
     let typoReview = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: typo, repository: root, base: base)
     #expect(typoReview.proposed?.valid == false)
-    #expect(typoReview.proposed?.errors.contains { $0.contains("Notes.missingHelper") && $0.contains("UI.swift") } == true)
+    #expect(typoReview.proposed?.errors.contains { $0.contains("Notes.missingHelper") && $0.contains("Package.swift") } == true)
 
     // A member found in a sibling target source cannot satisfy the named file.
     var misplaced = grouped, extraSource = capture
@@ -224,7 +229,7 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
     extraSource.sources["UI:Reset.swift"] = .parse("func resetReceiptStore() {}\n", path: "Reset.swift", module: "UI")
     misplaced.helperOwnershipRules?[0].source = "Reset.swift"
     let misplacedReview = try MappingMaintenance.reviewHeadOnly(graph: extraSource, proposed: misplaced, repository: root, base: base)
-    #expect(misplacedReview.proposed?.errors.contains { $0.contains("UI.swift") && $0.contains("Reset.swift") && $0.contains(rule.declaration) } == true)
+    #expect(misplacedReview.proposed?.errors.contains { $0.contains("Package.swift") && $0.contains("Reset.swift") && $0.contains(rule.declaration) } == true)
 
     for policy in [reset, staleReset] {
         // Reset.swift is committed but outside the capture's compiler inputs.

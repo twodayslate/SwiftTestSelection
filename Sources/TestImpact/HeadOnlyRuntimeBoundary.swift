@@ -104,8 +104,7 @@ extension TestRuntimeBoundary {
             unchangedPolicy && path.hasSuffix(".md") && !owned.contains(path) &&
                 current.mappings?.ignoredDocumentation?.contains { UIFeatureMappings.matches(path, pattern: $0) } == true
         }
-        let confirmed = current.manifestNamedImplementations(in: current.sources)
-            .intersection(current.manifestNamedImplementations(in: source.base))
+        let confirmed = current.confirmedManifestSources(comparedWith: source.base)
         if let failure = evidence.validationFailure(ignoringDocumentation: documentation, confirmedSources: confirmed) { return prefix + failure }
         guard source.diagnostics.isEmpty, source.unownedBaseSources.isEmpty else {
             return prefix + "missing or unowned historical Swift sources"

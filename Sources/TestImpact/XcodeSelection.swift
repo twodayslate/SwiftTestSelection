@@ -81,6 +81,10 @@ public struct XcodeTestGraph: Codable, Sendable {
         return paths
     }
 
+    func confirmedManifestSources(comparedWith base: [String: SwiftSourceSnapshot]) -> Set<String> {
+        manifestNamedImplementations(in: sources).intersection(manifestNamedImplementations(in: base))
+    }
+
     /// Generated boundaries can establish stable bytes and physical locations,
     /// but contain no inventory of names, calls, macros, or overloads.
     func hasUninspectedSwiftInputs(in module: String? = nil) -> Bool {

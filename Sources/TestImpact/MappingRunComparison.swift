@@ -91,7 +91,10 @@ extension MappingMaintenance {
         config.mappingsPath = mappings
         let analysis = XcodeAnalysis(options: config)
         try proposed.validate()
-        let before = try analysis.replayHeadOnly(base: base, head: artifact.revision, headGraph: graph, selectionScopes: scopes)
+        let before = try analysis.selectHeadOnly(base: base, head: artifact.revision, headGraph: graph, selectionScopes: scopes)
+        let replay = try analysis.replayHeadOnly(base: before.baseRevision, head: artifact.revision, headGraph: graph,
+                                                 selectionScopes: scopes, reviewPolicy: proposed)
+        let confirmed = replay.graph.confirmedManifestSources(comparedWith: replay.sources.base)
         let needsPins = [graph.mappings, proposed].contains { $0?.fixtureStates?.values.contains { $0.resetSources?.isEmpty == false } == true }
         let gitBlobs = needsPins ? try HeadOnlyRuntimeSourceEvidence.swiftSourceTree(revision: artifact.revision, root: root).regularBlobs : nil
         let historical = try XcodeBaseSourceCache(root: root, base: before.baseRevision)
@@ -100,17 +103,16 @@ extension MappingMaintenance {
             let current = try graph.ownershipSource(for: rule, read: head.snapshot)
             // The capture identifies head target members. New Swift files were absent at
             // base, but removed sources and changed build inputs can hide a base overload.
-            let evidence = try historical.runtimeEvidence(headRevision: artifact.revision)
+            let evidence = try replay.sources.runtimeBoundaryEvidence ?? historical.runtimeEvidence(headRevision: artifact.revision)
             let documentation = Set(artifact.headOnlyBuildEvidence?.documentation ?? []).filter { $0.hasSuffix(".md") }
             if let failure = evidence.validationFailure(ignoringDocumentation: documentation.union([mappings]),
-                                                       allowingAdditions: evidence.addedOnlySourcePaths) {
+                                                       confirmedSources: confirmed, allowingAdditions: evidence.addedOnlySourcePaths) {
                 return [.init(failure: "Cannot verify historical target membership for " + rule.source + ". " + failure +
                     ". Supply a base graph to audit both target inventories."), current]
             }
             return try [graph.ownershipSource(for: rule, absentPaths: evidence.addedOnlySourcePaths, read: historical.snapshot), current]
         }
-        let after = try analysis.replayHeadOnly(base: before.baseRevision, head: artifact.revision, headGraph: graph,
-                                                selectionScopes: scopes, reviewPolicy: proposed)
+        let after = replay.report
         result.preview = Preview(before: before, after: after)
         let candidates = try Set((proposed.helperOwnershipRules ?? []).flatMap { try proposed.expanded($0).rule.excluding })
         result.runComparison = try .init(before: before, after: after, candidates: candidates, tiersBefore: tiersBefore,

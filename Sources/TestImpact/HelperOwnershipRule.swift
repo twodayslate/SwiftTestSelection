@@ -366,8 +366,7 @@ extension HelperOwnershipRule {
               let module = current.modules[target], let index, let graph = current.dependencies
         else { return reject("Incomplete Git, build or caller inventory.") }
         let declaration = policy.rule.declaration
-        let confirmed = current.manifestNamedImplementations(in: current.sources)
-            .intersection(current.manifestNamedImplementations(in: sourceEvidence.base))
+        let confirmed = current.confirmedManifestSources(comparedWith: sourceEvidence.base)
         let documentation = Set(artifact.headOnlyBuildEvidence?.documentation ?? []).filter { path in
             path.hasSuffix(".md") && headMapping.ignoredDocumentation == baseMapping.ignoredDocumentation &&
                 headMapping.ignoredDocumentation?.contains { UIFeatureMappings.matches(path, pattern: $0) } == true &&

@@ -60,4 +60,28 @@ with tempfile.TemporaryDirectory(prefix='mapping-review-') as directory:
         assert audit['errors'] == []
         assert audit['graphDiagnostics'] == [diagnostic]
     assert broken_graph.read_bytes() == broken_bytes and candidate.read_bytes() == proposed
+
+    repository = root / 'consumer'
+    config = repository / 'Config'
+    config.mkdir(parents=True)
+    subprocess.run(['git', 'init', '-q', repository], check=True)
+    active = config / 'policy.json'
+    active.write_bytes(proposed)
+    alias = root / 'policy-link.json'
+    alias.symlink_to(active)
+    capture = json.loads(original)
+    capture['buildArtifact'] = dict(schemaVersion=1, id='fixture', revision='HEAD', toolchain='fixture',
+        context=dict(container='project', path='Fixture.xcodeproj', scheme='Fixture',
+                     destination='fixture', mappings='Config/policy.json'),
+        buildLogDigest='log', buildSettingsDigest='settings', productsDirectory='', xctestrun='', products={})
+    graph.write_text(json.dumps(capture))
+    outputs = [active, alias]
+    case_alias = active.with_name('POLICY.json')
+    if case_alias.exists() and case_alias.samefile(active):
+        outputs.append(case_alias)
+    for output in outputs:
+        rejected = subprocess.run(command + ['--repository', str(config), '--base', 'HEAD', '--mappings',
+                                  str(candidate), '--output', str(output)], text=True, capture_output=True)
+        assert rejected.returncode != 0 and 'Review output must differ' in rejected.stderr, rejected.stderr
+        assert active.read_bytes() == proposed
 print('PASS: mapping review finds stale entries and source failures, validates repairs, and preserves inputs')

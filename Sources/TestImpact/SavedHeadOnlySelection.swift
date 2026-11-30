@@ -25,14 +25,14 @@ extension XcodeAnalysis {
                               headGraph: XcodeTestGraph, bindingReviews: [HelperBindingContract]? = nil,
                               selectionScopes: SelectionScopes? = nil, retainedGraphPath: String? = nil) throws -> ImpactReport {
         try replayHeadOnly(base: base, head: head, mergeBase: mergeBase, fullSuite: fullSuite, headGraph: headGraph,
-                           bindingReviews: bindingReviews, selectionScopes: selectionScopes, retainedGraphPath: retainedGraphPath)
+                           bindingReviews: bindingReviews, selectionScopes: selectionScopes, retainedGraphPath: retainedGraphPath).report
     }
 
     /// Only the read-only mapping review overlays a proposed policy on both sides.
     func replayHeadOnly(base: String, head: String, mergeBase: Bool = false, fullSuite: Bool = false,
                         headGraph: XcodeTestGraph, bindingReviews: [HelperBindingContract]? = nil,
                         selectionScopes: SelectionScopes? = nil, retainedGraphPath: String? = nil,
-                        reviewPolicy: UIFeatureMappings? = nil) throws -> ImpactReport {
+                        reviewPolicy: UIFeatureMappings? = nil) throws -> (report: ImpactReport, graph: XcodeTestGraph, sources: XcodeHeadOnlySources) {
         let root = try GitChanges.repositoryRoot(at: options.path.deletingLastPathComponent())
         let comparison = try RevisionComparison(base: base, head: head, mergeBase: mergeBase, root: root)
         let artifact = try validateArtifactGraph(headGraph, root: root)
@@ -87,7 +87,7 @@ extension XcodeAnalysis {
             report.explanations += report.selectedTests.map { .init(test: $0, reason: "Full suite explicitly requested", revision: "head", path: [], kind: "fullSuite") }
         }
         selectionGraphObserver?(current)
-        return report
+        return (report, current, source)
     }
 }
 

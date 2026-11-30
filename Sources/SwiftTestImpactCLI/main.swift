@@ -470,14 +470,25 @@ if arguments.isEmpty || arguments.contains("--help") || arguments.contains("-h")
             guard let path = values["--graph"], (values["--base-graph"] == nil) == (values["--changes"] == nil) else {
                 throw ImpactError("mapping-review requires --graph and both --base-graph/--changes for a comparison")
             }
-            if let output = values["--output"] {
-                let destination = URL(fileURLWithPath: output).standardizedFileURL.resolvingSymlinksInPath()
-                guard values.filter({ $0.key != "--output" }).values.allSatisfy({ URL(fileURLWithPath: $0).standardizedFileURL.resolvingSymlinksInPath() != destination }) else {
-                    throw ImpactError("Review output must differ from every input")
-                }
-            }
             func data(_ path: String) throws -> Data { try Data(contentsOf: URL(fileURLWithPath: path)) }
             let graph = try GraphArchive.decode(data(path))
+            if let output = values["--output"] {
+                let fileOptions = ["--graph", "--mappings", "--base-graph", "--changes", "--selection-scopes", "--before-tiers", "--after-tiers"]
+                var inputs = fileOptions.compactMap { values[$0] }.map { URL(fileURLWithPath: $0) }
+                if let repository = values["--repository"], let mappings = graph.buildArtifact?.context["mappings"] {
+                    let root = try GitChanges.repositoryRoot(at: URL(fileURLWithPath: repository))
+                    inputs.append(root.appendingPathComponent(mappings))
+                }
+                let destination = URL(fileURLWithPath: output).standardizedFileURL.resolvingSymlinksInPath()
+                let destinationID = try? destination.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+                for input in inputs {
+                    let file = input.standardizedFileURL.resolvingSymlinksInPath()
+                    let inputID = try? file.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+                    if file == destination || (inputID != nil && destinationID?.isEqual(inputID) == true) {
+                        throw ImpactError("Review output must differ from every input: " + file.path)
+                    }
+                }
+            }
             let proposed = try values["--mappings"].map { try JSONDecoder().decode(UIFeatureMappings.self, from: data($0)) }
             let base = try values["--base-graph"].map { try GraphArchive.decode(data($0)) }
             let changes = try values["--changes"].map { try JSONDecoder().decode([FileChange].self, from: data($0)) }
