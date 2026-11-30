@@ -102,9 +102,9 @@ public enum GitChanges {
         return change
     }
 
-    static func export(base: String, from root: URL, into destination: URL) throws {
+    static func export(base: String, from root: URL, into destination: URL, paths: [String] = []) throws {
         // An archive leaves the user's checkout and Git worktree registry untouched.
-        let archive = try CommandRunner.run("git", ["archive", "--format=tar", base], at: root).stdout
+        let archive = try CommandRunner.run("git", ["--literal-pathspecs", "archive", "--format=tar", base, "--"] + paths, at: root).stdout
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         _ = try CommandRunner.run("tar", ["-xf", "-", "-C", destination.path], at: root, input: archive)
     }

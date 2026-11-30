@@ -96,11 +96,20 @@ such as a file with an active `export-subst` placeholder, also requires a base
 graph for declaration verification. This also applies when Git can transform
 build inputs, such as a project file that selects sources during export.
 
-New retained graphs record which regular Git files the original head export
-omitted or rewrote. A replay in another checkout uses that record, even if local
-Git attributes have changed. For older graphs, keep the original retained source
-directory, SIL capture seal and export manifest at the recorded build location.
-When that evidence is unavailable, ownership rules leave the affected tests selected.
+New retained head-only graphs record export evidence for the resolved base and
+head in the checkout that built the head. Replay uses that evidence even when
+local Git attributes differ. A substitution that applies only at base can keep
+a test selected. An ordinary conversion such as CRLF preserves ownership
+exclusions when the exported bytes are identical at both revisions. Replaying
+against a different base requires a new capture to apply these exclusions.
+
+For older graphs, keep the original retained source directory, SIL capture seal
+and export manifest at the recorded build location. A historical substitution
+marker or an unverified conversion can keep tests selected until recapture.
+When export evidence is unavailable, affected helper ownership rules keep their
+tests selected. Existing runtime boundary rules use their own build and source
+evidence. Repository-backed review protects the retained source directory,
+manifest and seal when writing a report with `--output`.
 
 The audit verifies each `resetSources` pin against the captured source hashes.
 Use `--repository` and `--base` to verify committed reset files outside the

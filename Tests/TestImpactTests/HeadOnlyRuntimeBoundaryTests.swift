@@ -73,6 +73,16 @@ import Testing
     #expect(narrowed.selectedTests == [current.tests[1]], "\(narrowed.diagnostics)")
     #expect(narrowed.runtimeBoundaryDecisions?.first?.status == "validated")
     #expect(narrowed.runtimeBoundaryDecisions?.first?.boundedUncertaintyTests == [current.tests[0]])
+    var overlay = policy
+    overlay.helperOwnershipRules = [.init(target: "UI", source: "Fixture.swift", declaration: "Fixture.check",
+        callers: ["UI/Fixture/testSource()"], sharedState: [], excluding: ["UI/Fixture/testOther()"], rationale: "Independent UI fixture")]
+    var candidate = current
+    candidate.mappings = overlay
+    let reviewed = try XcodeHeadOnlySources.read(current: candidate, changes: changes, base: base, root: root,
+        mappingPath: ".swift-test-selection.json", reviewPolicy: overlay)
+    #expect(reviewed.runtimeBoundaryEvidence?.archiveFailure != nil)
+    #expect(select(candidate, reviewed).selectedTests == narrowed.selectedTests)
+    #expect(select(candidate, reviewed).runtimeBoundaryDecisions?.first?.status == "validated")
     // The same captured code plus authenticated documentation must compose with
     // a closed boundary, including a scope that only sees the App change.
     try Data("Documentation only\n".utf8).write(to: root.appendingPathComponent("AGENTS.md"))

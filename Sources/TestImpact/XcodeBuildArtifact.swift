@@ -19,6 +19,14 @@ public struct XcodeBuildArtifact: Codable, Sendable {
     public var productsDirectory: String
     public var xctestrun: String
     public var products: [String: String]
+    /// Retained bundles publish Products under DerivedData/Build beside the sealed source export.
+    package var retainedWorkspace: URL? {
+        guard productsDirectory.hasPrefix("/") else { return nil }
+        let products = URL(fileURLWithPath: productsDirectory, isDirectory: true).standardizedFileURL
+        guard products.pathComponents.suffix(3) == ["DerivedData", "Build", "Products"] else { return nil }
+        return products.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    }
+
     var macroDeclarations: CompilerMacroDeclarations? = nil
     public var helperBindingBuildFailure: String? = nil
     public var headOnlyBuildEvidence: HeadOnlyBuildEvidence? = nil

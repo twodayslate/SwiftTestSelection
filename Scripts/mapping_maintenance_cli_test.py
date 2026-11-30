@@ -4,6 +4,7 @@
 """Exercise read-only mapping maintenance, including partially stale features."""
 import argparse
 import json
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -75,6 +76,25 @@ with tempfile.TemporaryDirectory(prefix='mapping-review-') as directory:
                      destination='fixture', mappings='Config/policy.json'),
         buildLogDigest='log', buildSettingsDigest='settings', productsDirectory='', xctestrun='', products={})
     graph.write_text(json.dumps(capture))
+    retained = root / 'retained'
+    seal = retained / 'SILCapture/build.json'
+    source = retained / 'source/App.swift'
+    manifest = retained / 'source-export.json'
+    for file in [seal, source, manifest]:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b'retained input')
+    capture['buildArtifact']['productsDirectory'] = str(retained / 'DerivedData/Build/Products')
+    graph.write_text(json.dumps(capture))
+    source_alias = root / 'exported-source'
+    source_alias.symlink_to(source.parent, target_is_directory=True)
+    hardlink = root / 'same-source.swift'
+    os.link(source, hardlink)
+    for output in [seal, manifest, source, source_alias / source.name, source_alias / 'missing.json',
+                   source_alias / '..' / manifest.name, hardlink]:
+        rejected = subprocess.run(command + ['--repository', str(repository), '--base', 'HEAD', '--mappings',
+                                  str(candidate), '--output', str(output)], text=True, capture_output=True)
+        assert rejected.returncode != 0 and 'Review output must differ' in rejected.stderr, (output, rejected.stderr)
+    assert all(file.read_bytes() == b'retained input' for file in [seal, source, manifest])
     outputs = [active, alias]
     case_alias = active.with_name('POLICY.json')
     case_insensitive = case_alias.exists() and case_alias.samefile(active)

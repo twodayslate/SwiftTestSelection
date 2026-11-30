@@ -385,24 +385,56 @@ private struct ReviewFileLocation {
     let missingComponents: [String]
 
     init(_ url: URL) throws {
-        var existing = url.standardizedFileURL
-        var missing: [String] = []
-        var visitedLinks = Set<URL>()
-        while !FileManager.default.fileExists(atPath: existing.path) {
-            if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: existing.path) {
-                let parent = existing.deletingLastPathComponent().resolvingSymlinksInPath()
-                guard visitedLinks.insert(parent.appendingPathComponent(existing.lastPathComponent)).inserted else {
-                    throw ImpactError("Circular symbolic link in review path: " + url.path)
-                }
-                existing = URL(fileURLWithPath: target, relativeTo: parent).standardizedFileURL
-            } else {
-                missing.append(existing.lastPathComponent)
-                existing.deleteLastPathComponent()
+        // Resolve directory links before interpreting "..", including for new reports.
+        var existing = URL(fileURLWithPath: "/", isDirectory: true)
+        var remaining = Array(url.pathComponents.reversed())
+        var links = 0
+        while let component = remaining.popLast() {
+            switch component {
+            case "/", ".": continue
+            case "..": existing.deleteLastPathComponent()
+            default:
+                let child = existing.appendingPathComponent(component)
+                if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: child.path) {
+                    links += 1
+                    guard links <= 40 else { throw ImpactError("Too many symbolic links in review path: " + url.path) }
+                    if target.hasPrefix("/") { existing = URL(fileURLWithPath: "/", isDirectory: true) }
+                    remaining.append(contentsOf: target.split(separator: "/").reversed().map(String.init))
+                } else { existing = child }
             }
         }
-        ancestor = existing.resolvingSymlinksInPath()
+        var missing: [String] = []
+        while !FileManager.default.fileExists(atPath: existing.path) {
+            missing.append(existing.lastPathComponent)
+            existing.deleteLastPathComponent()
+        }
+        ancestor = existing
         attributes = try ancestor.resourceValues(forKeys: [.fileResourceIdentifierKey, .volumeSupportsCaseSensitiveNamesKey])
         missingComponents = missing.reversed()
+    }
+
+    var resolvedPath: String {
+        missingComponents.reduce(ancestor) { $0.appendingPathComponent($1) }.path
+    }
+
+    /// Also protect children reached through directory aliases and existing hard links.
+    func conflictsWithContents(of directory: URL) throws -> Bool {
+        let root = try Self(directory)
+        if conflicts(with: root) { return true }
+        guard root.missingComponents.isEmpty else { return false }
+        var parent = ancestor
+        while parent.path != "/" {
+            if try root.conflicts(with: Self(parent)) { return true }
+            parent.deleteLastPathComponent()
+        }
+        if missingComponents.isEmpty,
+           (try FileManager.default.attributesOfItem(atPath: ancestor.path)[.referenceCount] as? NSNumber)?.intValue ?? 0 > 1,
+           let files = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.fileResourceIdentifierKey]) {
+            for case let file as URL in files {
+                if try conflicts(with: Self(file)) { return true }
+            }
+        }
+        return false
     }
 
     func conflicts(with other: Self) -> Bool {
@@ -519,6 +551,15 @@ if arguments.isEmpty || arguments.contains("--help") || arguments.contains("-h")
                     inputs.append(root.appendingPathComponent(mappings))
                 }
                 let destination = try ReviewFileLocation(URL(fileURLWithPath: output))
+                values["--output"] = destination.resolvedPath
+                if values["--repository"] != nil, let workspace = graph.buildArtifact?.retainedWorkspace {
+                    inputs.append(workspace.appendingPathComponent("source-export.json"))
+                    inputs.append(workspace.appendingPathComponent("SILCapture/build.json"))
+                    let source = workspace.appendingPathComponent("source", isDirectory: true)
+                    if try destination.conflictsWithContents(of: source) {
+                        throw ImpactError("Review output must differ from retained source inputs: " + source.path)
+                    }
+                }
                 for input in inputs {
                     if try destination.conflicts(with: ReviewFileLocation(input)) {
                         throw ImpactError("Review output must differ from every input: " + input.path)

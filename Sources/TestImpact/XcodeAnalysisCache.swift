@@ -372,7 +372,8 @@ extension XcodeAnalysis {
             }
             var gitExport: CapturedGitExport?
             if headOnly && keepBuild {
-                gitExport = try? CapturedGitExport.capture(root: root, revision: revision, source: source)
+                gitExport = (try? CapturedGitExport.capture(root: root, revision: revision, baseRevision: comparison.base, source: source))
+                    ?? .unavailable(baseRevision: comparison.base)
             }
             var options = self.options; options.path = source.appendingPathComponent(context["path"]!)
             // Resolve settings/packages before lookup. No build, enumeration, or

@@ -113,8 +113,11 @@ extension MappingMaintenance {
         let gitBlobs: [String: String]?
         if needsPins {
             guard let tree = try head.sourceTree() else { throw ImpactError("Missing Git source inventory for fixture reset sources") }
-            let archive = try head.exportedInputs()
-            let unavailable = receipt.map { Set($0.omitted + $0.modified) }
+            let archive = receipt?.comparison == nil ? try head.exportedInputs() : GitArchiveInputs()
+            let unavailable = receipt.flatMap { receipt -> Set<String>? in
+                if let pair = receipt.comparison, pair.buildInputs == nil { return nil }
+                return Set(receipt.omitted + receipt.modified)
+            }
             gitBlobs = tree.regularSwiftBlobs.filter { archive.verifies($0.key) && unavailable?.contains($0.key) == false }
         } else { gitBlobs = nil }
         var result = review(current: graph, proposed: proposed, gitBlobs: gitBlobs) { rule in
@@ -132,7 +135,7 @@ extension MappingMaintenance {
                 evidence = try historical.ownershipEvidence(headRevision: artifact.revision, capturedExport: receipt)
             }
             let documentation = Set(artifact.headOnlyBuildEvidence?.documentation ?? []).filter { $0.hasSuffix(".md") }
-            if let failure = evidence.validationFailure(ignoringDocumentation: documentation, confirmedSources: confirmed,
+            if let failure = evidence.ownershipValidationFailure(ignoringDocumentation: documentation, confirmedSources: confirmed,
                                                        allowingAdditions: evidence.addedOnlySourcePaths, mappingPath: mappings) {
                 return [.init(failure: "Cannot verify historical target membership for " + rule.source + ". " + failure +
                     ". Supply a base graph to audit both target inventories."), current]

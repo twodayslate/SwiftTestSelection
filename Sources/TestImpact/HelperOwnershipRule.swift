@@ -384,7 +384,7 @@ extension HelperOwnershipRule {
             else { return false }
             return file.diagnostics.isEmpty && file.sourceBlobIDs?.contains(blob) == true
         }
-        if let failure = evidence.validationFailure(ignoringDocumentation: documentation, confirmedSources: confirmed,
+        if let failure = evidence.ownershipValidationFailure(ignoringDocumentation: documentation, confirmedSources: confirmed,
                                                     allowingAdditions: outsideAdditions) { return reject(failure) }
         let sourceKey = module + ":" + source
         guard hasUniqueUISource(in: current.targets),

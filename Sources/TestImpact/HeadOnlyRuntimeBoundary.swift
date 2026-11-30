@@ -21,12 +21,18 @@ struct HeadOnlyRuntimeSourceEvidence {
     var archiveBuildInputs: Set<String>?
     var failure: String? { validationFailure(ignoringDocumentation: []) }
 
-    func validationFailure(ignoringDocumentation documentation: Set<String>, confirmedSources: Set<String> = [],
+    func ownershipValidationFailure(ignoringDocumentation documentation: Set<String>, confirmedSources: Set<String> = [],
                            allowingAdditions: Set<String> = [], mappingPath: String? = nil) -> String? {
         if let archiveFailure { return archiveFailure }
         if let path = archiveBuildInputs?.subtracting(documentation).min() {
             return "Git export may change the historical source or build input " + path
         }
+        return validationFailure(ignoringDocumentation: documentation, confirmedSources: confirmedSources,
+                                 allowingAdditions: allowingAdditions, mappingPath: mappingPath)
+    }
+
+    func validationFailure(ignoringDocumentation documentation: Set<String>, confirmedSources: Set<String> = [],
+                           allowingAdditions: Set<String> = [], mappingPath: String? = nil) -> String? {
         if let structuralFailure, addedOnlySourcePaths.isEmpty || !addedOnlySourcePaths.isSubset(of: allowingAdditions) {
             return structuralFailure
         }

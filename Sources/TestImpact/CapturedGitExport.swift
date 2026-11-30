@@ -12,12 +12,73 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
     var modified: [String] = []
     var revisionDependent: [String]?
 
-    static func capture(root: URL, revision: String, source: URL) throws -> Self {
+    /// Evidence observed in the original checkout, including attributes that affected only the base.
+    struct Comparison: Codable, Equatable, Sendable {
+        let baseRevision: String
+        let unverifiedSources: [String]
+        /// Nil when the original export could not be verified.
+        let buildInputs: [String]?
+    }
+    var comparison: Comparison?
+
+    static func unavailable(baseRevision: String) -> Self {
+        Self(comparison: Comparison(baseRevision: baseRevision, unverifiedSources: [], buildInputs: nil))
+    }
+
+    static func capture(root: URL, revision: String, baseRevision: String, source: URL) throws -> Self {
         let cache = try XcodeBaseSourceCache(root: root, base: revision)
         guard let tree = try cache.sourceTree() else { throw ImpactError("Missing Git source inventory for capture") }
         var result = try read(tree: tree, source: source)
-        result.revisionDependent = try cache.exportedInputs().revisionDependent.sorted()
+        let head = try cache.exportedInputs()
+        let historical = try XcodeBaseSourceCache(root: root, base: baseRevision)
+        let base = try historical.exportedInputs()
+        guard let baseTree = try historical.sourceTree() else { throw ImpactError("Missing base export inventory") }
+        let omitted = Set(result.omitted)
+        let unverified = base.omitted.union(base.transformed).union(omitted).union(result.modified).union(head.transformed)
+        var inputs = base.omitted.intersection(baseTree.regularBlobs.keys).symmetricDifference(omitted)
+        inputs.formUnion(base.omitted.intersection(baseTree.nonRegularPaths).symmetricDifference(head.omitted.intersection(tree.nonRegularPaths)))
+        if baseRevision != revision {
+            inputs.formUnion(base.revisionDependent)
+            inputs.formUnion(head.revisionDependent)
+        }
+        // Compare actual exported bytes for ordinary conversions such as CRLF, encoding and ident.
+        // Never run a historical external filter to obtain that evidence.
+        let comparable = result.modified.filter { !inputs.contains($0) && !base.omitted.contains($0) &&
+            !base.revisionDependent.contains($0) && !head.revisionDependent.contains($0) &&
+            baseTree.regularBlobs[$0] != nil }
+        let stable = (try? matchingExports(paths: comparable, base: baseRevision, root: root, headSource: source)) ?? []
+        inputs.formUnion(Set(result.modified).subtracting(stable))
+        result.revisionDependent = head.revisionDependent.sorted()
+        result.comparison = Comparison(baseRevision: baseRevision, unverifiedSources: unverified.filter { $0.hasSuffix(".swift") }.sorted(),
+                                       buildInputs: inputs.sorted())
         return result
+    }
+
+    private static func matchingExports(paths: [String], base: String, root: URL, headSource: URL) throws -> Set<String> {
+        guard !paths.isEmpty else { return [] }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var batch: [String] = [], bytes = 0
+        var matches = Set<String>()
+        func compareBatch() throws {
+            try GitChanges.export(base: base, from: root, into: directory, paths: batch)
+            for path in batch {
+                let old = directory.appendingPathComponent(path), new = headSource.appendingPathComponent(path)
+                if try ArtifactFiles.digest(old) == ArtifactFiles.digest(new) { matches.insert(path) }
+            }
+        }
+        for path in paths {
+            if bytes + path.utf8.count > 32_768 && !batch.isEmpty {
+                try compareBatch()
+                batch.removeAll()
+                bytes = 0
+            }
+            batch.append(path)
+            bytes += path.utf8.count + 1
+        }
+        try compareBatch()
+        return matches
     }
 
     static func read(tree: GitSourceTree, source: URL, sealedFiles: [String: String]? = nil) throws -> Self {
@@ -63,9 +124,7 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
     /// Older graphs stored the original export manifest alongside their sealed SIL capture.
     static func recover(artifact: XcodeBuildArtifact, root: URL) throws -> Self {
         struct Manifest: Decodable { var revision: String; var files: [String: String] }
-        guard !artifact.productsDirectory.isEmpty else { throw ImpactError("Missing retained products directory") }
-        let workspace = URL(fileURLWithPath: artifact.productsDirectory, isDirectory: true)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        guard let workspace = artifact.retainedWorkspace else { throw ImpactError("Missing retained products directory") }
         let sealFile = workspace.appendingPathComponent("SILCapture/build.json")
         let seal = try JSONDecoder().decode(CapturedSIL.Seal.self, from: Data(contentsOf: sealFile))
         let data = try Data(contentsOf: workspace.appendingPathComponent("source-export.json"))
