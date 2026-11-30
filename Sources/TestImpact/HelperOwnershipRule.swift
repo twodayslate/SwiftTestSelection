@@ -250,24 +250,27 @@ struct OwnershipTypeIndex {
         return qualified
     }
 
-    /// A same-named member with an opaque owner also prevents a uniqueness proof.
-    func declarations(named declaration: String) -> (matches: [SourceUnit], unresolvedPath: String?) {
+    func declarations(named declaration: String) -> (matches: [SourceUnit], failure: String?) {
         guard let dot = declaration.lastIndex(of: ".") else { return ([], nil) }
         let expectedOwner = module + "." + declaration[..<dot]
         let member = declaration[declaration.index(after: dot)...]
         var matches: [SourceUnit] = []
-        var unresolved: Set<String> = []
+        var failures: Set<String> = []
         for (file, source) in sources.enumerated() {
             for unit in source.units where unit.kind == "function" && !unit.scope.isEmpty {
-                guard let name = unit.helperCallableName, SDKTestHelperSyntax.canonicalName(name) == member else { continue }
+                guard let name = unit.helperCallableName else {
+                    failures.insert("Missing member names in " + unit.region.path + ". Refresh the capture for this revision.")
+                    continue
+                }
+                guard SDKTestHelperSyntax.canonicalName(name) == member else { continue }
                 guard let owner = owner(of: unit.scope, in: file) else {
-                    unresolved.insert(unit.region.path)
+                    failures.insert("Could not resolve the owner of a same-named member in " + unit.region.path)
                     continue
                 }
                 if owner == expectedOwner { matches.append(unit) }
             }
         }
-        return (matches, unresolved.min())
+        return (matches, failures.min())
     }
 
     func conformingTypes() -> Set<String>? {
@@ -393,9 +396,7 @@ extension HelperOwnershipRule {
             OwnershipTypeIndex(snapshots.filter { $0.key.hasPrefix(module + ":") }.map(\.value), module: module)
         }
         let declarations = revisions.map { $0.declarations(named: declaration) }
-        if let path = declarations.compactMap(\.unresolvedPath).first {
-            return reject("Could not resolve the owner of a same-named member in " + path)
-        }
+        if let failure = declarations.compactMap(\.failure).first { return reject(failure) }
         if declarations.contains(where: { $0.matches.contains { $0.region.path != source } }) {
             return reject("The declaration also occurs in another file of the target.")
         }
@@ -475,8 +476,8 @@ extension HelperOwnershipRule {
                   name != "callAsFunction", name != "dynamicallyCall", let member = caller.ownershipDeclaration else { return nil }
             let head = revisions[1].declarations(named: member)
             let original = historical ? revisions[0].declarations(named: member) : head
-            guard original.unresolvedPath == nil, original.matches.count == 1,
-                  head.unresolvedPath == nil, head.matches.count == 1, let surviving = head.matches.first,
+            guard original.failure == nil, original.matches.count == 1,
+                  head.failure == nil, head.matches.count == 1, let surviving = head.matches.first,
                   surviving.region.path == source, surviving.key == caller.key,
                   surviving.conditionalBranch == nil, immediate(surviving) else { return nil }
             return compiledSymbols(for: surviving)

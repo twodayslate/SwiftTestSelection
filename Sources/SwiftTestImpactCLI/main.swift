@@ -377,6 +377,45 @@ private func log(_ message: String) {
     FileHandle.standardError.write(Data((message + "\n").utf8))
 }
 
+/// A missing report or policy has no file identifier. Compare its remaining
+/// path components using the naming rules of the nearest existing ancestor.
+private struct ReviewFileLocation {
+    let ancestor: URL
+    let attributes: URLResourceValues
+    let missingComponents: [String]
+
+    init(_ url: URL) throws {
+        var existing = url.standardizedFileURL
+        var missing: [String] = []
+        var visitedLinks = Set<URL>()
+        while !FileManager.default.fileExists(atPath: existing.path) {
+            if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: existing.path) {
+                let parent = existing.deletingLastPathComponent().resolvingSymlinksInPath()
+                guard visitedLinks.insert(parent.appendingPathComponent(existing.lastPathComponent)).inserted else {
+                    throw ImpactError("Circular symbolic link in review path: " + url.path)
+                }
+                existing = URL(fileURLWithPath: target, relativeTo: parent).standardizedFileURL
+            } else {
+                missing.append(existing.lastPathComponent)
+                existing.deleteLastPathComponent()
+            }
+        }
+        ancestor = existing.resolvingSymlinksInPath()
+        attributes = try ancestor.resourceValues(forKeys: [.fileResourceIdentifierKey, .volumeSupportsCaseSensitiveNamesKey])
+        missingComponents = missing.reversed()
+    }
+
+    func conflicts(with other: Self) -> Bool {
+        let otherID = other.attributes.fileResourceIdentifier
+        guard ancestor == other.ancestor || (otherID != nil && attributes.fileResourceIdentifier?.isEqual(otherID) == true)
+        else { return false }
+        // A matching prefix would create a directory where a file belongs.
+        return zip(missingComponents, other.missingComponents).allSatisfy { left, right in
+            left == right || (attributes.volumeSupportsCaseSensitiveNames != true && left.caseInsensitiveCompare(right) == .orderedSame)
+        }
+    }
+}
+
 private func write(_ data: Data, to path: String?) throws {
     if let path {
         let url = URL(fileURLWithPath: path)
@@ -479,13 +518,10 @@ if arguments.isEmpty || arguments.contains("--help") || arguments.contains("-h")
                     let root = try GitChanges.repositoryRoot(at: URL(fileURLWithPath: repository))
                     inputs.append(root.appendingPathComponent(mappings))
                 }
-                let destination = URL(fileURLWithPath: output).standardizedFileURL.resolvingSymlinksInPath()
-                let destinationID = try? destination.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+                let destination = try ReviewFileLocation(URL(fileURLWithPath: output))
                 for input in inputs {
-                    let file = input.standardizedFileURL.resolvingSymlinksInPath()
-                    let inputID = try? file.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
-                    if file == destination || (inputID != nil && destinationID?.isEqual(inputID) == true) {
-                        throw ImpactError("Review output must differ from every input: " + file.path)
+                    if try destination.conflicts(with: ReviewFileLocation(input)) {
+                        throw ImpactError("Review output must differ from every input: " + input.path)
                     }
                 }
             }

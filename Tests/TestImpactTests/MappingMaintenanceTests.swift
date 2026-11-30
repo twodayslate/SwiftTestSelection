@@ -69,6 +69,13 @@ private func maintenanceGraph(value: Int = 1) -> XcodeTestGraph {
     #expect(MappingMaintenance.review(current: graph, proposed: proposed, previous: base).proposed?.valid == false)
     base.sources["UI:UI.swift"] = .parse("class Checkout { func removedHelper() {} }", path: "UI.swift", module: "UI")
     #expect(MappingMaintenance.review(current: graph, proposed: proposed, previous: base).proposed?.valid == true)
+    var external = base
+    external.unsupportedSourceInputs = ["UI": ["/external/Extra.swift"]]
+    let uninspected = try #require(MappingMaintenance.review(current: graph, proposed: proposed, previous: external).proposed)
+    #expect(!uninspected.valid)
+    #expect(uninspected.errors.contains { $0.contains(rule.declaration) && $0.contains("/external/Extra.swift") })
+    external.unsupportedSourceInputs = ["App": ["/external/Extra.swift"]]
+    #expect(MappingMaintenance.review(current: graph, proposed: proposed, previous: external).proposed?.valid == true)
     base.targets[1].sourceFiles.insert("Support.swift")
     base.targets[1].sourceFiles.insert("Aliases.swift")
     base.sources["UI:Aliases.swift"] = .parse("typealias BaseCase = Checkout; class Other {}",
@@ -88,6 +95,13 @@ private func maintenanceGraph(value: Int = 1) -> XcodeTestGraph {
         #expect(sibling.errors.contains { $0.contains("Support.swift") && $0.contains(rule.declaration) } == !valid)
     }
     base.sources["UI:Support.swift"] = .parse("extension Checkout { func removedHelper() {} }", path: "Support.swift", module: "UI")
+    var legacy = base
+    var sibling = try #require(legacy.sources["UI:Support.swift"])
+    for index in sibling.units.indices { sibling.units[index].helperCallableName = nil }
+    legacy.sources["UI:Support.swift"] = sibling
+    let missingNames = try #require(MappingMaintenance.review(current: graph, proposed: proposed, previous: legacy).proposed)
+    #expect(!missingNames.valid)
+    #expect(missingNames.errors.contains { $0.contains("Missing member names in Support.swift") && $0.contains(rule.declaration) })
     var moved = base
     moved.targets[1].sourceFiles.remove(rule.source)
     moved.sources["UI:UI.swift"] = nil

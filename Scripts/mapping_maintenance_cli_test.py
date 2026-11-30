@@ -77,11 +77,28 @@ with tempfile.TemporaryDirectory(prefix='mapping-review-') as directory:
     graph.write_text(json.dumps(capture))
     outputs = [active, alias]
     case_alias = active.with_name('POLICY.json')
-    if case_alias.exists() and case_alias.samefile(active):
+    case_insensitive = case_alias.exists() and case_alias.samefile(active)
+    if case_insensitive:
         outputs.append(case_alias)
     for output in outputs:
         rejected = subprocess.run(command + ['--repository', str(config), '--base', 'HEAD', '--mappings',
                                   str(candidate), '--output', str(output)], text=True, capture_output=True)
         assert rejected.returncode != 0 and 'Review output must differ' in rejected.stderr, rejected.stderr
         assert active.read_bytes() == proposed
+    active.unlink()
+    directory_alias = root / 'config-link'
+    directory_alias.symlink_to(config, target_is_directory=True)
+    for output in [active, active / 'report.json', case_alias, directory_alias / case_alias.name]:
+        result = subprocess.run(command + ['--repository', str(config), '--base', 'HEAD', '--mappings',
+                                str(candidate), '--output', str(output)], text=True, capture_output=True)
+        conflicts = output == active or active in output.parents or case_insensitive
+        assert ('Review output must differ' in result.stderr) == conflicts, (output, result.stderr)
+        assert not active.exists()
+    active.symlink_to('future/policy.json')
+    for name, conflicts in [('policy.json', True), ('POLICY.json', case_insensitive), ('report.json', False)]:
+        output = config / 'future' / name
+        result = subprocess.run(command + ['--repository', str(config), '--base', 'HEAD', '--mappings',
+                                str(candidate), '--output', str(output)], text=True, capture_output=True)
+        assert ('Review output must differ' in result.stderr) == conflicts, (output, result.stderr)
+        assert active.is_symlink() and not active.exists()
 print('PASS: mapping review finds stale entries and source failures, validates repairs, and preserves inputs')

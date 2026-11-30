@@ -102,7 +102,6 @@ public struct MappingMaintenance: Codable, Sendable {
     struct OwnershipSource {
         var count = 0
         var otherPath: String?
-        var unresolvedPath: String?
         var failure: String?
     }
 
@@ -143,8 +142,6 @@ public struct MappingMaintenance: Codable, Sendable {
                         let matches = revisions.map(\.count)
                         if let failure = revisions.compactMap(\.failure).first {
                             errors.append("\(rule.declaration): \(failure)")
-                        } else if let path = revisions.compactMap(\.unresolvedPath).first {
-                            errors.append("Could not resolve the owner of a member named like \(rule.declaration) in \(path)")
                         } else if let other = revisions.compactMap(\.otherPath).first {
                             errors.append("Found ownership declaration \(rule.declaration) in \(other) outside the mapped file \(rule.source)")
                         } else if matches.contains(where: { $0 > 1 }) {
@@ -247,6 +244,10 @@ extension XcodeTestGraph {
                          read: ((String, String) throws -> SwiftSourceSnapshot?)? = nil) throws -> MappingMaintenance.OwnershipSource {
         guard let target = targets.first(where: { $0.name == rule.target && $0.isUITest }) else { return .init() }
         guard let module = modules[rule.target] else { return .init(failure: "Missing compiler module for " + rule.target) }
+        if hasUninspectedSwiftInputs(in: module) {
+            let paths = (unsupportedSourceInputs?[module] ?? []) + (generatedSourceBoundaries?[module]?.map(\.logicalPath) ?? [])
+            return .init(failure: "Cannot verify declaration uniqueness in " + module + ". Uninspected Swift inputs: " + paths.sorted().joined(separator: ", "))
+        }
         if target.sourceFiles.contains(rule.source), !rule.hasUniqueUISource(in: targets) {
             return .init(failure: "Ambiguous target membership for " + rule.source)
         }
@@ -262,7 +263,7 @@ extension XcodeTestGraph {
         }
         let declarations = OwnershipTypeIndex(files, module: module).declarations(named: rule.canonicalDeclaration)
         let other = declarations.matches.first { $0.region.path != rule.source }
-        return .init(count: declarations.matches.count, otherPath: other?.region.path, unresolvedPath: declarations.unresolvedPath)
+        return .init(count: declarations.matches.count, otherPath: other?.region.path, failure: declarations.failure)
     }
 
     mutating func applyReviewMappings(_ proposed: UIFeatureMappings) {
