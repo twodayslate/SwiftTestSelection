@@ -327,6 +327,7 @@ enum XCTestSelectorDispatch {
         var workItemModules = Set<String>()
         for key in keys.sorted() {
             let path = String(key.dropFirst(owner(key).count + 1))
+            if evidence.unverifiedArchiveSources.contains(path) { return "Historical archive source requires a base graph: " + path }
             guard evidence.regularSourcePaths.contains(path), let blob = evidence.sourceBlobIDs[path],
                   current.sources[key]?.sourceBlobIDs?.contains(blob) == true,
                   base[key] != nil || evidence.addedOnlySourcePaths.contains(path) else {

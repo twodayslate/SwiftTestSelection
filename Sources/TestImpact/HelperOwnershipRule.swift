@@ -552,7 +552,8 @@ extension HelperOwnershipRule {
             do { try state.validateInventory(inventory) }
             catch { return reject(name + ": " + String(describing: error)) }
             let verifiedReset = state.resetSources.allSatisfy { path, expected in
-                evidence.regularSourcePaths.contains(path) && !evidence.changedPaths.contains(path) &&
+                evidence.regularSourcePaths.contains(path) && !evidence.unverifiedArchiveSources.contains(path) &&
+                    !evidence.changedPaths.contains(path) &&
                     evidence.sourceBlobIDs[path] == expected
             }
             for test in excluded where !state.neverReads.contains(test) && !(verifiedReset && state.resetBeforeRead.contains(test)) {

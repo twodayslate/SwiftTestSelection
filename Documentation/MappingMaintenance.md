@@ -90,7 +90,9 @@ supplying the base when the head no longer contains the member. If sources were
 removed or build inputs changed, a head-only audit can lack historical target
 membership. Replacing a Swift symlink with a regular file can also hide a base
 overload at the same path. Supply the base graph and changes to check both
-target inventories.
+target inventories. A historical source that Git may transform during export,
+such as a file with an active `export-subst` placeholder, also requires a base
+graph for declaration verification.
 
 The audit verifies each `resetSources` pin against the captured source hashes.
 Use `--repository` and `--base` to verify committed reset files outside the

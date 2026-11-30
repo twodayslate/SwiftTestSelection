@@ -240,7 +240,7 @@ public struct MappingMaintenance: Codable, Sendable {
 }
 
 extension XcodeTestGraph {
-    func ownershipSource(for rule: HelperOwnershipRule, absentPaths: Set<String> = [],
+    func ownershipSource(for rule: HelperOwnershipRule, absentPaths: Set<String> = [], unverifiedArchiveSources: Set<String> = [],
                          read: ((String, String) throws -> SwiftSourceSnapshot?)? = nil) throws -> MappingMaintenance.OwnershipSource {
         guard let target = targets.first(where: { $0.name == rule.target && $0.isUITest }) else { return .init() }
         guard let module = modules[rule.target] else { return .init(failure: "Missing compiler module for " + rule.target) }
@@ -254,6 +254,9 @@ extension XcodeTestGraph {
         let paths = Set(targets.filter { modules[$0.name] == module }.flatMap(\.sourceFiles)).subtracting(absentPaths)
         var files: [SwiftSourceSnapshot] = []
         for path in paths.sorted() where path.hasSuffix(".swift") {
+            if unverifiedArchiveSources.contains(path) {
+                return .init(failure: "Git may transform or omit the historical source " + path + ". Supply a base graph to verify its declarations.")
+            }
             let file: SwiftSourceSnapshot?
             if let read { file = try read(path, module) } else { file = sources[module + ":" + path] }
             guard let file, file.matchesSourceMembership(path: path, module: module), file.diagnostics.isEmpty else {

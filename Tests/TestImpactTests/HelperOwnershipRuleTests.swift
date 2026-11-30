@@ -108,6 +108,31 @@ import Testing
             #expect(MappingMaintenance.inspect(graph).errors.contains(rule.declaration + ": missing compiled exclusion " + calendar))
         }
     }
+
+    // git archive expands the commit body into a second declaration at base.
+    // The identical attribute on the marker-free head does not change its bytes.
+    let attributes = root.appendingPathComponent(".gitattributes")
+    try Data("*.swift export-subst\n".utf8).write(to: attributes)
+    try write(before + "\n// $Format:%b$\n")
+    _ = try git(["add", ".gitattributes", "Package.swift"])
+    let overload = "extension Notes { fileprivate func oldHelper(_ count: Int) {} }"
+    _ = try git(["commit", "-qm", "historical substitution", "-m", "exported source\n" + overload])
+    let substitutedBase = try git(["rev-parse", "HEAD"])
+    let archive = try CommandRunner.run("git", ["archive", substitutedBase, "--", "Package.swift"], at: root)
+    let exported = try CommandRunner.run("tar", ["-xOf", "-", "Package.swift"], at: root, input: archive.stdout)
+    #expect(exported.text.contains(overload))
+    try write(after)
+    _ = try git(["commit", "-qam", "remove helper and substitution"])
+    current.buildArtifact?.revision = try git(["rev-parse", "HEAD"])
+    current.buildArtifact?.context = ["container": "project", "path": "Fixture.xcodeproj", "scheme": "Fixture",
+        "destination": "fixture", "configuration": "", "testPlan": "", "mappings": ".swift-test-selection.json", "sdkAndArchitecture": "fixture"]
+    current.buildArtifact?.xctestrun = "Fixture.xctestrun"
+    current.buildArtifact?.products = ["Fixture.xctestrun": "fixture"]
+    try Data("*.swift -export-subst\n".utf8).write(to: attributes)
+    let reviewed = try MappingMaintenance.reviewHeadOnly(graph: current, proposed: #require(current.mappings), repository: root, base: substitutedBase)
+    #expect(reviewed.proposed?.errors.contains { $0.contains("historical source Package.swift") } == true)
+    #expect(reviewed.preview?.after.helperOwnershipDecisions?.first?.status == "unproven")
+    #expect(reviewed.preview?.after.selectedTests.contains(calendar) == true)
 }
 
 private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHeadOnlySources,

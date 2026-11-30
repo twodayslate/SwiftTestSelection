@@ -127,7 +127,9 @@ extension MappingMaintenance {
                 return [.init(failure: "Cannot verify historical target membership for " + rule.source + ". " + failure +
                     ". Supply a base graph to audit both target inventories."), current]
             }
-            return try [graph.ownershipSource(for: rule, absentPaths: evidence.addedOnlySourcePaths, read: historical.regularSnapshot), current]
+            let prior = try graph.ownershipSource(for: rule, absentPaths: evidence.addedOnlySourcePaths,
+                unverifiedArchiveSources: historical.unverifiedArchiveSources(), read: historical.regularSnapshot)
+            return [prior, current]
         }
         let after = replay.report
         result.preview = Preview(before: before, after: after)

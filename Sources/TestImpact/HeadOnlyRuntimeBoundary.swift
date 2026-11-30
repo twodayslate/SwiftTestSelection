@@ -15,6 +15,7 @@ struct HeadOnlyRuntimeSourceEvidence {
     let buildInputPaths: Set<String>
     /// Populated only when every structural change is a regular Swift file addition.
     var addedOnlySourcePaths: Set<String> = []
+    var unverifiedArchiveSources = Set<String>()
     var failure: String? { validationFailure(ignoringDocumentation: []) }
 
     func validationFailure(ignoringDocumentation documentation: Set<String>, confirmedSources: Set<String> = [],

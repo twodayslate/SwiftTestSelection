@@ -66,6 +66,7 @@ final class XcodeBaseSourceCache {
     private var blobs: [String: Evidence<Data>] = [:]
     private var tree: Evidence<GitSourceTree>?
     private var syntax: [SyntaxKey: SwiftSourceSnapshot] = [:]
+    private var archiveInputs: Set<String>?
     private var macroDeclarations: Evidence<Set<String>>?
     private var runtimeComparisons: [String: HeadOnlyRuntimeSourceEvidence] = [:]
     private(set) var counts = Counts()
@@ -132,6 +133,46 @@ final class XcodeBaseSourceCache {
     }
 
     func paths() throws -> Set<String>? { try sourceTree()?.paths }
+
+    /// A raw historical blob cannot establish declarations in a source that Git
+    /// rewrites or omits on export. Query attributes against the pinned tree,
+    /// even when the working checkout has different attributes.
+    func unverifiedArchiveSources() throws -> Set<String> {
+        if let archiveInputs { return archiveInputs }
+        guard let revision, let tree = try sourceTree() else { throw ImpactError("Missing historical Git source inventory") }
+        let paths = tree.regularSwiftBlobs.keys.sorted()
+        guard !paths.isEmpty else { archiveInputs = []; return [] }
+        let input = Data((paths.joined(separator: "\0") + "\0").utf8)
+        let names = ["export-subst", "export-ignore", "filter", "ident", "working-tree-encoding"]
+        var result = try CommandRunner.run("git", ["check-attr", "--source=" + revision, "-z", "--stdin"] + names,
+                                           at: root, input: input, allowFailure: true)
+        if result.status != 0 {
+            // Older Git releases support reading attributes from a separate index.
+            let index = FileManager.default.temporaryDirectory.appendingPathComponent("swift-test-impact-index-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: index) }
+            let git = ["GIT_INDEX_FILE=" + index.path, "git"]
+            _ = try CommandRunner.run("env", git + ["read-tree", revision], at: root)
+            result = try CommandRunner.run("env", git + ["check-attr", "--cached", "-z", "--stdin"] + names, at: root, input: input)
+        }
+        let fields = result.stdout.dropLast().split(separator: 0, omittingEmptySubsequences: false)
+        guard result.stdout.last == 0, fields.count == paths.count * names.count * 3 else {
+            throw ImpactError("Incomplete historical Git attributes")
+        }
+        var affected = Set<String>()
+        for offset in stride(from: 0, to: fields.count, by: 3) {
+            let value = String(decoding: fields[offset + 2], as: UTF8.self)
+            guard value != "unset", value != "unspecified" else { continue }
+            let path = String(decoding: fields[offset], as: UTF8.self)
+            let attribute = String(decoding: fields[offset + 1], as: UTF8.self)
+            if attribute == "export-subst" || attribute == "ident" {
+                let marker = Data((attribute == "export-subst" ? "$Format:" : "$Id").utf8)
+                if let bytes = try content(path: path), bytes.range(of: marker) == nil { continue }
+            }
+            affected.insert(path)
+        }
+        archiveInputs = affected
+        return affected
+    }
 
     func regularSnapshot(path: String, module: String) throws -> SwiftSourceSnapshot? {
         guard try sourceTree()?.regularSwiftBlobs[path] != nil else { return nil }
