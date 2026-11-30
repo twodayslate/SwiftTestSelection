@@ -56,6 +56,25 @@ private func maintenanceGraph(value: Int = 1) -> XcodeTestGraph {
     _ = try JSONDecoder().decode(MappingMaintenance.self, from: JSONEncoder().encode(review))
 }
 
+@Test func mappingMaintenanceRequiresUniqueUISourceForOwnershipRule() throws {
+    var graph = maintenanceGraph()
+    var proposed = try #require(graph.mappings)
+    let rule = HelperOwnershipRule(target: "UI", source: "UI.swift", declaration: "Checkout.removedHelper",
+        callers: ["UI/Checkout"], sharedState: [], excluding: ["UI/Login/testLogin()"], rationale: "Independent fixtures.")
+    proposed.helperOwnershipRules = [rule]
+    #expect(MappingMaintenance.review(current: graph, proposed: proposed).proposed?.valid == true)
+    for path in ["Missing.swift", "App.swift", "UI.swift"] {
+        if path == "UI.swift" { graph.targets[0].sourceFiles.insert(path) }
+        proposed.helperOwnershipRules?[0].source = path
+        let audit = try #require(MappingMaintenance.review(current: graph, proposed: proposed).proposed)
+        #expect(!audit.valid)
+        #expect(audit.errors.contains { $0.contains(path) && $0.contains(rule.declaration) })
+    }
+    graph.targets[0].sourceFiles.remove("UI.swift")
+    graph.targets[1].productType = "com.apple.product-type.bundle.unit-test"
+    #expect(MappingMaintenance.review(current: graph, proposed: proposed).proposed?.valid == false)
+}
+
 @Test func mappingMaintenancePreviewsWideningNarrowingAndExplainsSharedPaths() throws {
     var base = maintenanceGraph(), head = maintenanceGraph(value: 2)
     let newSuite = UIFeatureMappings.Feature(name: "new-suite", symbols: ["App.shared()"], tests: ["UI/NewSuite"])

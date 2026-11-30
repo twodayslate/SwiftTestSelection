@@ -179,9 +179,10 @@ enum XCTestSelectorDispatch {
             guard let reference = token.parent?.as(DeclReferenceExprSyntax.self) else { return true }
             let member = reference.parent?.as(MemberAccessExprSyntax.self)
             let qualified = member.flatMap { $0.declName.id == reference.id ? Syntax($0) : nil }
+            if qualified == nil && isLocalRead(reference) { return false }
             let expression = qualified ?? Syntax(reference)
             guard let call = expression.parent?.as(FunctionCallExprSyntax.self), call.calledExpression.id == expression.id else {
-                return qualified != nil || !isLocalRead(reference)
+                return true
             }
             return matchingCall(call)
         }

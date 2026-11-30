@@ -433,8 +433,28 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         let conformances = try #require(HelperOwnershipRule.conformingTypes(in: files, module: "UI"))
         #expect(PrivateTestHelperIsolation.safeHierarchy("Reviewed", module: "UI", sources: files, excluding: conformances) == (owner == "Other"))
     }
-    let alias = parse("typealias Hidden = Reviewed; extension Hidden: ReviewIterator {}")
-    #expect(HelperOwnershipRule.conformingTypes(in: [classes, alias], module: "UI") == nil)
+    for owner in ["Reviewed", "Parent", "Other"] {
+        let alias = parse("typealias Hidden = " + owner)
+        let use = parse("private typealias Local = Hidden; extension Local: ReviewIterator {}")
+        let files = [classes, alias, use]
+        let conformances = try #require(HelperOwnershipRule.conformingTypes(in: files, module: "UI"))
+        #expect(conformances == ["UI." + owner])
+        #expect(PrivateTestHelperIsolation.safeHierarchy("Reviewed", module: "UI", sources: files, excluding: conformances) == (owner == "Other"))
+    }
+    let use = parse("extension Hidden: ReviewIterator {}")
+    for declaration in ["private typealias Hidden = Other", "typealias Hidden = Missing",
+                        "typealias Hidden = Again; typealias Again = Hidden", "typealias Hidden<T> = T",
+                        "#if FLAG\ntypealias Hidden = Reviewed\n#else\ntypealias Hidden = Other\n#endif"] {
+        #expect(HelperOwnershipRule.conformingTypes(in: [classes, parse(declaration), use], module: "UI") == nil)
+    }
+    let other = parse("private struct Choice {}; private typealias Hidden = Choice; extension Hidden: Equatable {}")
+    let reviewed = parse("private typealias Hidden = Reviewed; extension Hidden: ReviewIterator {}")
+    #expect(HelperOwnershipRule.conformingTypes(in: [classes, other, reviewed], module: "UI") == ["UI.Choice", "UI.Reviewed"])
+    let scoped = parse("import typealias Support.Other\ntypealias Hidden = Other; extension Hidden: ReviewIterator {}")
+    #expect(HelperOwnershipRule.conformingTypes(in: [classes, scoped], module: "UI") == nil)
+    var legacy = other
+    legacy.ownershipTypeBindings = nil
+    #expect(HelperOwnershipRule.conformingTypes(in: [classes, legacy], module: "UI") == nil)
 }
 
 @Test func helperOwnershipAuditsSelectorsInRunnerDependencies() {
@@ -460,6 +480,8 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     }
     #expect(blocker(graph.sources) == nil)
     for code in [#"func f() { let method = "GET"; consume(method) }"#,
+                 #"func f() { let method = { "GET" }; consume(method()) }"#,
+                 "func f(method: () -> String) { consume(method()) }",
                  #"func f() { var method = "GET"; method = "PUT"; consume(method) }"#,
                  "func f(method: String) { consume(method: method) }"] {
         var base = graph.sources
@@ -467,6 +489,8 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         #expect(blocker(base) == nil, "\(code)")
     }
     for code in ["let get = method(for:)", "func f(method: String) { use(self.method) }",
+                 "func f() { let method = self.method(for:); method(selector) }",
+                 "func f() { let method = { 1 }; self.method(for: selector) }",
                  "func f() { if ok { let method = 1 }; use(method) }"] {
         var base = graph.sources
         base["Support:Support.swift"] = snapshot(code, module: "Support")

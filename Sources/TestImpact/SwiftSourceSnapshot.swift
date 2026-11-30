@@ -270,7 +270,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Bump when parsing or supplemental syntax evidence changes; nil archives
     /// must be reparsed from Git rather than substituted for historical syntax.
     var indexedActor: IndexedActorLocations?
-    static let currentParserVersion = 65
+    static let currentParserVersion = 66
     /// Older snapshots can recover this inventory from Git while retaining their original parser version.
     var macroInputVersion: Int? = nil
     /// Ordinary module imports can only look up publicly visible Swift macros.
@@ -389,6 +389,21 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Alias declarations shadow nominal names even when their targets cannot
     /// be resolved by the source index.
     public var typeAliases: Set<String>? = nil
+    /// File-scope bindings used to resolve the owner of an extension through
+    /// type aliases. Scoped imports and conditional declarations are opaque.
+    struct OwnershipTypeBinding: Codable, Sendable {
+        enum Kind: Codable, Sendable { case nominal, alias(String), unresolved }
+        let kind: Kind
+        let fileOnly: Bool
+
+        static func alias(_ declaration: TypeAliasDeclSyntax) -> Kind {
+            guard declaration.genericParameterClause == nil, declaration.attributes.isEmpty,
+                  let type = declaration.initializer.value.as(IdentifierTypeSyntax.self),
+                  type.genericArgumentClause == nil, let name = type.name.identifier?.name else { return .unresolved }
+            return .alias(name)
+        }
+    }
+    var ownershipTypeBindings: [String: OwnershipTypeBinding]? = nil
     /// All written declarations of these type/alias/macro names are private or
     /// fileprivate, possibly through an enclosing declaration. Nil is legacy
     /// evidence and cannot exclude a namesake in another source file.
@@ -499,6 +514,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
         result.helperGlobalDeclarations = [:]
         result.dispatchOverrides = []
         result.typeAliases = []
+        result.ownershipTypeBindings = [:]
         result.helperFileRestrictedIdentityNames = HelperIdentityVisibility.fileRestrictedNames(tree)
         result.superclasses = [:]
         let identifiers = Dictionary(grouping: tree.tokens(viewMode: .sourceAccurate).filter { $0.identifier != nil }, by: { $0.identifier!.name })
@@ -763,8 +779,23 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
         }
         var discovery = SwiftTestingSourceDeclarations()
         var branch = ""
+        func fileOnly(_ modifiers: DeclModifierListSyntax) -> Bool {
+            modifiers.contains { ["private", "fileprivate"].contains($0.name.text) }
+        }
+        func recordBinding(_ name: TokenSyntax, _ kind: OwnershipTypeBinding.Kind, fileOnly: Bool) {
+            let name = SDKTestHelperSyntax.canonicalName(name.text)
+            if branch.isEmpty, result.ownershipTypeBindings?[name] == nil {
+                result.ownershipTypeBindings?[name] = .init(kind: kind, fileOnly: fileOnly)
+            } else {
+                result.ownershipTypeBindings?[name] = .init(kind: .unresolved, fileOnly: false)
+            }
+        }
         func add(_ node: Syntax, header: Syntax, kind: String, scope: [String], originalAttributes: AttributeListSyntax? = nil, plainExtension: Bool? = nil) {
             var declaredMembers = Set<String>()
+            if kind == "type", scope.count == 1, let nominal = node.asProtocol(NamedDeclSyntax.self),
+               let group = node.asProtocol(DeclGroupSyntax.self) {
+                recordBinding(nominal.name, .nominal, fileOnly: fileOnly(group.modifiers))
+            }
             if scope.isEmpty {
                 if let function = node.as(FunctionDeclSyntax.self) {
                     let name = SDKTestHelperSyntax.canonicalName(function.name.text)
@@ -779,10 +810,12 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
                     }
                 } else if let alias = node.as(TypeAliasDeclSyntax.self) {
                     result.helperGlobalDeclarations![SDKTestHelperSyntax.canonicalName(alias.name.text)] = false
+                    recordBinding(alias.name, OwnershipTypeBinding.alias(alias), fileOnly: fileOnly(alias.modifiers))
                 } else if let actor = node.as(ActorDeclSyntax.self) {
                     // Actor bodies retain their existing opaque source boundary.
                     // Their constructors cannot borrow a head struct's proof.
                     result.helperGlobalDeclarations![SDKTestHelperSyntax.canonicalName(actor.name.text)] = false
+                    recordBinding(actor.name, .nominal, fileOnly: fileOnly(actor.modifiers))
                 }
             }
             if let function = node.as(FunctionDeclSyntax.self), ["!", "==", "!=", "&&", "||"].contains(function.name.text) {
@@ -1168,6 +1201,11 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
             } else if node.is(InitializerDeclSyntax.self) || node.is(DeinitializerDeclSyntax.self) || node.is(VariableDeclSyntax.self) || node.is(SubscriptDeclSyntax.self) {
                 add(node, header: node, kind: "state", scope: scope)
             } else if let imported = node.as(ImportDeclSyntax.self) {
+                if imported.importKindSpecifier != nil, let name = imported.path.last?.name {
+                    recordBinding(name, .unresolved, fileOnly: !imported.attributes.contains {
+                        $0.as(AttributeSyntax.self)?.attributeName.trimmedDescription == "_exported"
+                    })
+                }
                 if imported.attributes.contains(where: { $0.as(AttributeSyntax.self)?.attributeName.trimmedDescription == "_exported" }),
                    !SDKTestHelperSyntax.trustedModules.contains(imported.path.trimmedDescription) {
                     result.sdkHelperNamesUnshadowed = false

@@ -84,6 +84,9 @@ public struct MappingMaintenance: Codable, Sendable {
                 }
                 for original in mappings.helperOwnershipRules ?? [] {
                     let rule = try mappings.expanded(original).rule
+                    if !rule.hasUniqueUISource(in: snapshot.targets) {
+                        errors.append("\(rule.declaration): \(rule.source) must belong exclusively to UI test target \(rule.target)")
+                    }
                     do {
                         _ = try rule.validatedCallers(in: inventory, graph: graph)
                     } catch { errors.append(rule.declaration + ": " + String(describing: error)) }

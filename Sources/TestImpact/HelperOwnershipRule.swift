@@ -179,6 +179,11 @@ extension SourceUnit {
 }
 
 extension HelperOwnershipRule {
+    func hasUniqueUISource(in targets: [XcodeTarget]) -> Bool {
+        let owners = targets.filter { $0.sourceFiles.contains(source) }
+        return owners.count == 1 && owners[0].name == target && owners[0].isUITest
+    }
+
     // Limit the historical projection to instance members of a final class.
     // A direct call in a chained expression is still identifiable. A stored
     // function, selector or call inside a deferred closure has no such owner.
@@ -239,20 +244,49 @@ extension HelperOwnershipRule {
     // disappeared before the head build. Resolve extension targets in each
     // revision; an alias can hide the owner even when it has a different name.
     static func conformingTypes(in sources: [SwiftSourceSnapshot], module: String) -> Set<String>? {
-        let extensions = sources.flatMap(\.units).filter { $0.kind == "extension" && $0.helperInheritedTypes?.isEmpty != true }
+        let extensions = sources.enumerated().flatMap { file, source in
+            source.units.filter { $0.kind == "extension" && $0.helperInheritedTypes?.isEmpty != true }.map { (file, $0) }
+        }
         guard !extensions.isEmpty else { return [] }
         guard sources.allSatisfy({ $0.typeAliases != nil }) else { return nil }
         let aliases = Set(sources.flatMap { $0.typeAliases ?? [] }.compactMap {
             SDKTestHelperSyntax.canonicalName($0).split(separator: ".").last.map(String.init)
         })
         let types = Set(sources.flatMap(\.units).filter { $0.kind == "type" }.map { module + "." + SDKTestHelperSyntax.canonicalName($0.scope) })
+        func resolveAlias(_ name: String, from file: Int) -> String? {
+            var name = name, file = file
+            var visited = Set<String>()
+            while visited.insert(name).inserted {
+                // A private alias is meaningful in its declaring file only.
+                // Look up each successive spelling from the file defining it.
+                let matches = sources.enumerated().compactMap { index, source -> (Int, SwiftSourceSnapshot.OwnershipTypeBinding)? in
+                    guard let binding = source.ownershipTypeBindings?[name], index == file || !binding.fileOnly else { return nil }
+                    return (index, binding)
+                }
+                guard matches.count == 1, let (owner, binding) = matches.first else { return nil }
+                switch binding.kind {
+                case .nominal: return module + "." + name
+                case .alias(let next): name = next; file = owner
+                case .unresolved: return nil
+                }
+            }
+            return nil
+        }
         var owners = Set<String>()
-        for unit in extensions {
+        for (file, unit) in extensions {
             guard let type = SwiftSourceSnapshot.nominalTypeName(unit.scope) else { return nil }
             let name = SDKTestHelperSyntax.canonicalName(type)
             let qualified = name.hasPrefix(module + ".") ? name : module + "." + name
-            guard (!name.contains(".") || types.contains(qualified)), name.split(separator: ".").allSatisfy({ !aliases.contains(String($0)) }) else { return nil }
-            owners.insert(qualified)
+            if name.split(separator: ".").contains(where: { aliases.contains(String($0)) }) {
+                let local = String(qualified.dropFirst(module.count + 1))
+                guard !local.contains("."), !aliases.contains(module), !types.contains(module + "." + module),
+                      sources.allSatisfy({ $0.ownershipTypeBindings != nil }),
+                      let owner = resolveAlias(local, from: file) else { return nil }
+                owners.insert(owner)
+            } else {
+                guard !name.contains(".") || types.contains(qualified) else { return nil }
+                owners.insert(qualified)
+            }
         }
         return owners
     }
@@ -296,9 +330,8 @@ extension HelperOwnershipRule {
         }
         if let failure = evidence.validationFailure(ignoringDocumentation: documentation, confirmedSources: confirmed,
                                                     allowingAdditions: outsideAdditions) { return reject(failure) }
-        let owners = current.targets.filter { $0.sourceFiles.contains(source) }
         let sourceKey = module + ":" + source
-        guard owners.count == 1, owners[0].name == target, owners[0].isUITest, !owners[0].hasProductionRole,
+        guard hasUniqueUISource(in: current.targets),
               let old = sourceEvidence.base[sourceKey], let new = current.sources[sourceKey],
               old.receiverPhysicalLocations == true, old.diagnostics.isEmpty, new.diagnostics.isEmpty, old.sourceBlobIDs?.isEmpty == false,
               new.sourceBlobIDs?.contains(blob) == true, callerIndex.physicalModules.contains(module)

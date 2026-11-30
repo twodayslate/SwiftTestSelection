@@ -63,16 +63,24 @@ private struct SourceRepository {
     #expect(graph.sources[key]?.parserVersion == 4)
 }
 
-@Test(arguments: [59, 60]) func legacyOwnershipRecoversPredicateKeysInUnchangedRunnerSources(_ version: Int) throws {
+@Test(arguments: [59, 60, 65]) func legacyOwnershipRecoversEvidenceInUnchangedRunnerSources(_ version: Int) throws {
     let repo = try SourceRepository()
     defer { try? FileManager.default.removeItem(at: repo.root) }
     let path = "Runner.swift", key = "UI:Runner.swift"
-    let text = #"let order = NSSortDescriptor(key: "testInner", ascending: true)"#
+    let text = """
+    let order = NSSortDescriptor(key: "testInner", ascending: true)
+    struct Choice {}
+    typealias Alias = Choice
+    extension Alias: Equatable {}
+    func request() { let method = { "GET" }; _ = method() }
+    """
     try repo.write(path, text)
     let head = try repo.commit()
     var archived = SwiftSourceSnapshot.parse(text, path: path, module: "UI")
     archived.parserVersion = version
     archived.ownershipPredicateAudit = nil
+    archived.ownershipTypeBindings = nil
+    archived.ownershipMayLookupMethod = true
     var graph = XcodeTestGraph(targets: [], tests: [])
     graph.sources[key] = archived
     graph.mappings = .init(features: [])
@@ -82,8 +90,13 @@ private struct SourceRepository {
     let other = try repo.commit()
     try graph.refreshLegacyComparisonSyntax(paths: ["Tests.swift"], revision: other, root: repo.root)
     #expect(graph.sources[key]?.ownershipPredicateAudit?.keys == nil)
+    #expect(graph.sources[key]?.ownershipTypeBindings == nil)
+    #expect(graph.sources[key]?.ownershipMayLookupMethod == true)
     try graph.refreshLegacyComparisonSyntax(paths: ["Tests.swift"], revision: head, root: repo.root)
     #expect(graph.sources[key]?.ownershipPredicateAudit?.keys == ["testInner"])
+    let refreshed = try #require(graph.sources[key])
+    #expect(HelperOwnershipRule.conformingTypes(in: [refreshed], module: "UI") == ["UI.Choice"])
+    #expect(refreshed.ownershipMayLookupMethod == false)
 }
 
 @Test func legacySourceKeysRequireIndependentModuleOwnership() throws {
