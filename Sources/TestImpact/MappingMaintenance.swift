@@ -99,7 +99,12 @@ public struct MappingMaintenance: Codable, Sendable {
         return errors
     }
 
-    typealias OwnershipSources = (HelperOwnershipRule) throws -> [SwiftSourceSnapshot?]
+    struct OwnershipSource {
+        var file: SwiftSourceSnapshot?
+        var otherPath: String?
+    }
+
+    typealias OwnershipSources = (HelperOwnershipRule) throws -> [OwnershipSource]
 
     public static func inspect(_ snapshot: XcodeTestGraph) -> Audit {
         inspect(snapshot, gitBlobs: nil)
@@ -133,9 +138,11 @@ public struct MappingMaintenance: Codable, Sendable {
                         errors.append("\(rule.declaration): \(rule.source) must belong exclusively to UI test target \(rule.target)")
                     } else {
                         let revisions = try ownershipSources?(rule) ?? [captured.ownershipSource(for: rule)]
-                        let files = revisions.compactMap { $0 }
+                        let files = revisions.compactMap(\.file)
                         let matches = files.map { file in file.units.filter { $0.ownershipDeclaration == rule.declaration }.count }
-                        if files.contains(where: { !$0.diagnostics.isEmpty }) {
+                        if let other = revisions.compactMap(\.otherPath).first {
+                            errors.append("Found ownership declaration \(rule.declaration) in \(other) outside the mapped file \(rule.source)")
+                        } else if files.contains(where: { !$0.diagnostics.isEmpty }) {
                             errors.append("Cannot verify \(rule.declaration) in \(rule.source) because of source diagnostics")
                         } else if matches.contains(where: { $0 > 1 }) {
                             errors.append("Ambiguous ownership declaration \(rule.declaration) in \(rule.source)")
@@ -186,7 +193,7 @@ public struct MappingMaintenance: Codable, Sendable {
                               previous: XcodeTestGraph? = nil, changes: [FileChange]? = nil) -> Self {
         let ownershipSources: OwnershipSources? = previous.map { previous in
             lazy var graphs = [previous.comparisonGraph, current.comparisonGraph]
-            return { rule in graphs.map { $0.ownershipSource(for: rule) } }
+            return { rule in try graphs.map { try $0.ownershipSource(for: rule) } }
         }
         return review(current: current, proposed: proposed, previous: previous, changes: changes, gitBlobs: nil, ownershipSources: ownershipSources)
     }
@@ -233,10 +240,20 @@ public struct MappingMaintenance: Codable, Sendable {
 }
 
 extension XcodeTestGraph {
-    fileprivate func ownershipSource(for rule: HelperOwnershipRule) -> SwiftSourceSnapshot? {
-        guard let module = modules[rule.target], rule.hasUniqueUISource(in: targets),
-              let file = sources[module + ":" + rule.source], file.matchesSourceMembership(path: rule.source, module: module) else { return nil }
-        return file
+    func ownershipSource(for rule: HelperOwnershipRule,
+                         read: ((String, String) throws -> SwiftSourceSnapshot?)? = nil) throws -> MappingMaintenance.OwnershipSource {
+        guard let module = modules[rule.target], rule.hasUniqueUISource(in: targets) else { return .init() }
+        func source(_ path: String) throws -> SwiftSourceSnapshot? {
+            let file: SwiftSourceSnapshot?
+            if let read { file = try read(path, module) } else { file = sources[module + ":" + path] }
+            return file.flatMap { $0.matchesSourceMembership(path: path, module: module) ? $0 : nil }
+        }
+        let paths = Set(targets.filter { modules[$0.name] == module }.flatMap(\.sourceFiles))
+        let other = try paths.sorted().first { path in
+            guard path != rule.source, path.hasSuffix(".swift"), let file = try source(path) else { return false }
+            return rule.occurs(in: file)
+        }
+        return try .init(file: source(rule.source), otherPath: other)
     }
 
     mutating func applyReviewMappings(_ proposed: UIFeatureMappings) {

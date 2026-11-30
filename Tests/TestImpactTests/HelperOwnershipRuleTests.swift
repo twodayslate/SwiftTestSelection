@@ -209,6 +209,14 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
     #expect(typoReview.proposed?.valid == false)
     #expect(typoReview.proposed?.errors.contains { $0.contains("Notes.missingHelper") && $0.contains("UI.swift") } == true)
 
+    // A member found in a sibling target source cannot satisfy the named file.
+    var misplaced = grouped, extraSource = capture
+    extraSource.targets[0].sourceFiles.insert("Reset.swift")
+    extraSource.sources["UI:Reset.swift"] = .parse("func resetReceiptStore() {}\n", path: "Reset.swift", module: "UI")
+    misplaced.helperOwnershipRules?[0].source = "Reset.swift"
+    let misplacedReview = try MappingMaintenance.reviewHeadOnly(graph: extraSource, proposed: misplaced, repository: root, base: base)
+    #expect(misplacedReview.proposed?.errors.contains { $0.contains("UI.swift") && $0.contains("Reset.swift") && $0.contains(rule.declaration) } == true)
+
     for policy in [reset, staleReset] {
         // Reset.swift is committed but outside the capture's compiler inputs.
         let audit = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: policy, repository: root, base: base)

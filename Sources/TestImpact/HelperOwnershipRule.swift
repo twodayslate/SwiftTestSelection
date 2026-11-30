@@ -183,6 +183,11 @@ extension SourceUnit {
 }
 
 extension HelperOwnershipRule {
+    func occurs(in file: SwiftSourceSnapshot) -> Bool {
+        let member = canonicalDeclaration
+        return file.units.contains { $0.ownershipDeclaration == member }
+    }
+
     func hasUniqueUISource(in targets: [XcodeTarget]) -> Bool {
         let owners = targets.filter { $0.sourceFiles.contains(source) }
         return owners.count == 1 && owners[0].name == target && owners[0].isUITest
@@ -345,7 +350,7 @@ extension HelperOwnershipRule {
         }
         for snapshots in [sourceEvidence.base, current.sources] {
             if snapshots.contains(where: { key, file in
-                key != sourceKey && key.hasPrefix(module + ":") && file.units.contains(where: matches)
+                key != sourceKey && key.hasPrefix(module + ":") && self.occurs(in: file)
             }) { return reject("The declaration also occurs in another file of the target.") }
         }
         // Swift can bind these calls without the member name occurring at the
