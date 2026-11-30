@@ -172,4 +172,19 @@ import Testing
     let evidence = try cache.runtimeEvidence(headRevision: revision)
     #expect(evidence.sourcePaths == ["Real.swift", "Link.swift"])
     #expect(evidence.regularSourcePaths == ["Real.swift"])
+    #expect(try cache.regularSnapshot(path: "Link.swift", module: "UI") == nil)
+
+    // A type change preserves the path inventory. An unrelated regular addition
+    // must not make the changed link eligible for a head-only ownership proof.
+    let link = root.appendingPathComponent("Link.swift")
+    try FileManager.default.removeItem(at: link)
+    try Data("struct Replacement {}".utf8).write(to: link)
+    try Data("struct Added {}".utf8).write(to: root.appendingPathComponent("Added.swift"))
+    _ = try git(["add", "."])
+    _ = try git(["-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-qm", "replace link and add source"])
+    let next = try git(["rev-parse", "HEAD"])
+    for (old, new) in [(revision, next), (next, revision)] {
+        let comparison = try XcodeBaseSourceCache(root: root, base: old).runtimeEvidence(headRevision: new)
+        #expect(comparison.validationFailure(ignoringDocumentation: [], allowingAdditions: ["Added.swift"])?.contains("Link.swift") == true)
+    }
 }

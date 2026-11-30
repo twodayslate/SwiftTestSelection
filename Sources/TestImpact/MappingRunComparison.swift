@@ -83,24 +83,41 @@ extension MappingMaintenance {
             throw ImpactError("Head-only mapping review requires a captured Xcode build context")
         }
         let root = try GitChanges.repositoryRoot(at: repository)
-        _ = try UIFeatureMappings.fileURL(path: path, root: root)
-        _ = try UIFeatureMappings.fileURL(path: mappings, root: root)
+        // These paths identify entries in the captured revision. The working tree
+        // may omit the container entirely or have a different symlink at its path.
+        func capturedURL(_ path: String) throws -> URL {
+            let url = root.appendingPathComponent(path, isDirectory: false).standardized
+            guard !path.hasPrefix("/"), url.path.hasPrefix(root.path + "/") else {
+                throw ImpactError("Captured path must be inside the repository: " + path)
+            }
+            return url
+        }
+        let containerURL = try capturedURL(path)
+        _ = try capturedURL(mappings)
         func optional(_ key: String) -> String? { artifact.context[key].flatMap { $0.isEmpty ? nil : $0 } }
-        var config = XcodeConfiguration(container: kind, path: root.appendingPathComponent(path), scheme: scheme,
+        var config = XcodeConfiguration(container: kind, resolvedPath: containerURL, scheme: scheme,
                                         destination: destination, configuration: optional("configuration"), testPlan: optional("testPlan"))
         config.mappingsPath = mappings
         let analysis = XcodeAnalysis(options: config)
         try proposed.validate()
-        let before = try analysis.selectHeadOnly(base: base, head: artifact.revision, headGraph: graph, selectionScopes: scopes)
-        let replay = try analysis.replayHeadOnly(base: before.baseRevision, head: artifact.revision, headGraph: graph,
+        let before = try analysis.replayHeadOnly(root: root, base: base, head: artifact.revision, headGraph: graph, selectionScopes: scopes).report
+        let replay = try analysis.replayHeadOnly(root: root, base: before.baseRevision, head: artifact.revision, headGraph: graph,
                                                  selectionScopes: scopes, reviewPolicy: proposed)
         let confirmed = replay.graph.confirmedManifestSources(comparedWith: replay.sources.base)
         let needsPins = [graph.mappings, proposed].contains { $0?.fixtureStates?.values.contains { $0.resetSources?.isEmpty == false } == true }
-        let gitBlobs = needsPins ? try HeadOnlyRuntimeSourceEvidence.swiftSourceTree(revision: artifact.revision, root: root).regularBlobs : nil
         let historical = try XcodeBaseSourceCache(root: root, base: before.baseRevision)
         let head = try XcodeBaseSourceCache(root: root, base: artifact.revision)
+        let gitBlobs: [String: String]?
+        if needsPins {
+            guard let tree = try head.sourceTree() else { throw ImpactError("Missing Git source inventory for fixture reset sources") }
+            gitBlobs = tree.regularSwiftBlobs
+        } else { gitBlobs = nil }
         var result = review(current: graph, proposed: proposed, gitBlobs: gitBlobs) { rule in
-            let current = try graph.ownershipSource(for: rule, read: head.snapshot)
+            let current = try graph.ownershipSource(for: rule) { path, module in
+                guard let blob = try head.sourceTree()?.regularSwiftBlobs[path],
+                      replay.graph.sources[module + ":" + path]?.sourceBlobIDs?.contains(blob) == true else { return nil }
+                return try head.snapshot(path: path, module: module)
+            }
             // The capture identifies head target members. New Swift files were absent at
             // base, but removed sources and changed build inputs can hide a base overload.
             let evidence = try replay.sources.runtimeBoundaryEvidence ?? historical.runtimeEvidence(headRevision: artifact.revision)
@@ -110,7 +127,7 @@ extension MappingMaintenance {
                 return [.init(failure: "Cannot verify historical target membership for " + rule.source + ". " + failure +
                     ". Supply a base graph to audit both target inventories."), current]
             }
-            return try [graph.ownershipSource(for: rule, absentPaths: evidence.addedOnlySourcePaths, read: historical.snapshot), current]
+            return try [graph.ownershipSource(for: rule, absentPaths: evidence.addedOnlySourcePaths, read: historical.regularSnapshot), current]
         }
         let after = replay.report
         result.preview = Preview(before: before, after: after)

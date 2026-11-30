@@ -3,6 +3,36 @@
 
 import Foundation
 
+/// Git stores a symlink's destination as a blob. Its bytes are not Swift source.
+struct GitSourceTree {
+    private(set) var paths = Set<String>()
+    private(set) var nonRegularPaths = Set<String>()
+    private(set) var regularSwiftBlobs: [String: String] = [:]
+
+    static func read(revision: String, root: URL) throws -> Self? {
+        let listing = try CommandRunner.run("git", ["ls-tree", "-r", "-z", revision, "--"], at: root, allowFailure: true)
+        return listing.status == 0 ? Self(listing.stdout) : nil
+    }
+
+    private init?(_ listing: Data) {
+        for record in listing.split(separator: 0) {
+            guard let tab = record.firstIndex(of: 9),
+                  let path = String(data: record.suffix(from: tab + 1), encoding: .utf8) else {
+                return nil
+            }
+            let entry = record.prefix(upTo: tab)
+            guard paths.insert(path).inserted else { return nil }
+            if entry.starts(with: "100644 blob ".utf8) || entry.starts(with: "100755 blob ".utf8) {
+                if path.hasSuffix(".swift"), let separator = entry.lastIndex(of: 32) {
+                    regularSwiftBlobs[path] = String(decoding: entry.suffix(from: separator + 1), as: UTF8.self)
+                }
+            } else {
+                nonRegularPaths.insert(path)
+            }
+        }
+    }
+}
+
 /// Owned by one synchronous selection invocation. Only immutable Git evidence
 /// and native syntax are shared; scope policy and diagnostics are never cached.
 /// The repository and resolved commit bind every entry. Parser identity is the
@@ -34,8 +64,7 @@ final class XcodeBaseSourceCache {
     private let requestedRevision: String
     private let revision: String?
     private var blobs: [String: Evidence<Data>] = [:]
-    private var tree: Evidence<Set<String>>?
-    private(set) var allBaseSwiftSourcesRegular = false
+    private var tree: Evidence<GitSourceTree>?
     private var syntax: [SyntaxKey: SwiftSourceSnapshot] = [:]
     private var macroDeclarations: Evidence<Set<String>>?
     private var runtimeComparisons: [String: HeadOnlyRuntimeSourceEvidence] = [:]
@@ -90,28 +119,23 @@ final class XcodeBaseSourceCache {
         }
     }
 
-    func paths() throws -> Set<String>? {
+    func sourceTree() throws -> GitSourceTree? {
         if let tree { counts.treeHits += 1; return tree.value }
         guard let revision else { tree = .unavailable; return nil }
         counts.treeReads += 1
-        let listing = try CommandRunner.run("git", ["ls-tree", "-r", "-z", revision, "--"], at: root, allowFailure: true)
-        guard listing.status == 0 else { tree = .unavailable; return nil }
-        var paths = Set<String>(), regular = true
-        for record in listing.stdout.split(separator: 0) {
-            guard let tab = record.firstIndex(of: 9),
-                  let path = String(data: record.suffix(from: tab + 1), encoding: .utf8) else {
-                tree = .unavailable
-                return nil
-            }
-            paths.insert(path)
-            let mode = record.prefix(upTo: tab)
-            if path.hasSuffix(".swift") && !mode.starts(with: "100644 blob ".utf8) && !mode.starts(with: "100755 blob ".utf8) {
-                regular = false
-            }
+        guard let snapshot = try GitSourceTree.read(revision: revision, root: root) else {
+            tree = .unavailable
+            return nil
         }
-        allBaseSwiftSourcesRegular = regular
-        tree = .available(paths)
-        return tree?.value
+        tree = .available(snapshot)
+        return snapshot
+    }
+
+    func paths() throws -> Set<String>? { try sourceTree()?.paths }
+
+    func regularSnapshot(path: String, module: String) throws -> SwiftSourceSnapshot? {
+        guard try sourceTree()?.regularSwiftBlobs[path] != nil else { return nil }
+        return try snapshot(path: path, module: module)
     }
 
     func content(path: String) throws -> Data? {

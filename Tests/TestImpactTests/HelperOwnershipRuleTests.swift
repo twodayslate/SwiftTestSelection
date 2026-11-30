@@ -195,7 +195,7 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
     // Replay both primary and scoped queries through the read-only review entry point.
     var capture = current
     capture.mappings?.helperOwnershipRules = nil
-    capture.buildArtifact?.context = ["container": "project", "path": "Fixture.xcodeproj", "scheme": "Fixture",
+    capture.buildArtifact?.context = ["container": "project", "path": "Sparse/Mobile/Fixture.xcodeproj", "scheme": "Fixture",
         "destination": "fixture", "configuration": "", "testPlan": "", "mappings": ".swift-test-selection.json",
         "sdkAndArchitecture": "fixture"]
     capture.buildArtifact?.xctestrun = "Fixture.xctestrun"
@@ -212,6 +212,21 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
     #expect(review.runComparison?.scopes["ui"]?.retainedCandidates[future]?.isEmpty == false)
     #expect(capture.mappings?.helperOwnershipRules == nil)
     #expect(review.proposed?.valid == true) // The declaration exists only at base.
+    // A capture may have compiled archive-substituted bytes. The Git copy
+    // alone cannot verify which declarations belonged to the compiled target.
+    var substituted = capture
+    substituted.sources["UI:Package.swift"] = .parse("extension Notes { func oldHelper(_ count: Int) {} }",
+                                                     path: "Package.swift", module: "UI")
+    let substitutedReview = try MappingMaintenance.reviewHeadOnly(graph: substituted, proposed: grouped, repository: root, base: base)
+    #expect(substitutedReview.proposed?.valid == false)
+    #expect(substitutedReview.proposed?.errors.contains { $0.contains("Package.swift") } == true)
+
+    let localProject = root.appendingPathComponent("Other/Mobile/Fixture.xcodeproj")
+    try FileManager.default.createDirectory(at: localProject, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("Sparse"), withDestinationURL: root.appendingPathComponent("Other"))
+    let redirected = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root, base: base, scopes: scopes)
+    #expect(redirected.runComparison?.scopes["ui"]?.delta.removed == [calendar])
+
     let deleted = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root, base: base + "^")
     #expect(deleted.proposed?.valid == false)
     #expect(deleted.proposed?.errors.contains { $0.contains(rule.declaration) && $0.contains("historical target membership") } == true)

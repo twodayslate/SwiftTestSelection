@@ -27,41 +27,31 @@ struct HeadOnlyRuntimeSourceEvidence {
         }
     }
 
-    static func swiftSourceTree(revision: String, root: URL) throws -> (paths: Set<String>, regularBlobs: [String: String]) {
-        let listing = try CommandRunner.run("git", ["ls-tree", "-r", "-z", revision, "--"], at: root)
-        var headPaths = Set<String>()
-        var blobIDs: [String: String] = [:]
-        for record in listing.stdout.split(separator: 0) {
-            let fields = String(decoding: record, as: UTF8.self).split(separator: "\t", maxSplits: 1)
-            guard fields.count == 2 else { throw ImpactError("Malformed Git source inventory") }
-            let path = String(fields[1])
-            guard path.hasSuffix(".swift") else { continue }
-            headPaths.insert(path)
-            if fields[0].hasPrefix("100644 blob ") || fields[0].hasPrefix("100755 blob ") {
-                blobIDs[path] = fields[0].split(separator: " ").last.map(String.init)
-            }
-        }
-        return (headPaths, blobIDs)
-    }
-
     static func read(head: String, root: URL, cache: XcodeBaseSourceCache) throws -> Self {
         guard let baseRevision = cache.resolvedRevision else { throw ImpactError("Cannot resolve historical runtime boundary source revision") }
         let headRevision = try GitChanges.revision(head, at: root)
         guard head == headRevision else { throw ImpactError("Runtime boundary requires a resolved captured head revision") }
         let changes = try GitChanges.readComparison(base: baseRevision, head: headRevision, at: root)
         let paths = Set(changes.flatMap(\.paths))
-        let (headPaths, blobIDs) = try swiftSourceTree(revision: headRevision, root: root)
+        guard let headTree = try GitSourceTree.read(revision: headRevision, root: root), let baseTree = try cache.sourceTree() else {
+            throw ImpactError("Missing Git source inventory for the comparison")
+        }
+        let basePaths = baseTree.paths.filter { $0.hasSuffix(".swift") }
+        let headPaths = headTree.paths.filter { $0.hasSuffix(".swift") }
+        let blobIDs = headTree.regularSwiftBlobs
         let regularPaths = Set(blobIDs.keys)
-        let basePaths = try cache.paths().map { Set($0.filter { $0.hasSuffix(".swift") }) }
+        let changedLinks = paths.intersection(baseTree.nonRegularPaths.union(headTree.nonRegularPaths))
         let ambiguous = changes.contains { $0.previousPath != nil || $0.requiresFallback }
         var additions = Set<String>()
-        if !ambiguous, let basePaths, basePaths.isSubset(of: headPaths) {
+        if !ambiguous, changedLinks.isEmpty, basePaths.isSubset(of: headPaths) {
             let added = headPaths.subtracting(basePaths)
             let newFiles = Set(changes.filter { $0.absentRevision == .base }.map(\.path))
             if added.isSubset(of: regularPaths) && added.isSubset(of: newFiles) { additions = added }
         }
         let failure: String?
-        if basePaths != headPaths { failure = "Added/deleted/moved Swift sources lack historical module ownership" }
+        if let path = changedLinks.min() {
+            failure = "Changed non-regular Git input requires historical target membership: " + path
+        } else if basePaths != headPaths { failure = "Added/deleted/moved Swift sources lack historical module ownership" }
         else if ambiguous {
             failure = "Moved or unclassified source lacks historical ownership"
         } else { failure = nil }

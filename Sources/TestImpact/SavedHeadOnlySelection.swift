@@ -24,16 +24,16 @@ extension XcodeAnalysis {
     public func selectHeadOnly(base: String, head: String, mergeBase: Bool = false, fullSuite: Bool = false,
                               headGraph: XcodeTestGraph, bindingReviews: [HelperBindingContract]? = nil,
                               selectionScopes: SelectionScopes? = nil, retainedGraphPath: String? = nil) throws -> ImpactReport {
-        try replayHeadOnly(base: base, head: head, mergeBase: mergeBase, fullSuite: fullSuite, headGraph: headGraph,
-                           bindingReviews: bindingReviews, selectionScopes: selectionScopes, retainedGraphPath: retainedGraphPath).report
+        let root = try GitChanges.repositoryRoot(at: options.path.deletingLastPathComponent())
+        return try replayHeadOnly(root: root, base: base, head: head, mergeBase: mergeBase, fullSuite: fullSuite, headGraph: headGraph,
+                                  bindingReviews: bindingReviews, selectionScopes: selectionScopes, retainedGraphPath: retainedGraphPath).report
     }
 
     /// Only the read-only mapping review overlays a proposed policy on both sides.
-    func replayHeadOnly(base: String, head: String, mergeBase: Bool = false, fullSuite: Bool = false,
+    func replayHeadOnly(root: URL, base: String, head: String, mergeBase: Bool = false, fullSuite: Bool = false,
                         headGraph: XcodeTestGraph, bindingReviews: [HelperBindingContract]? = nil,
                         selectionScopes: SelectionScopes? = nil, retainedGraphPath: String? = nil,
                         reviewPolicy: UIFeatureMappings? = nil) throws -> (report: ImpactReport, graph: XcodeTestGraph, sources: XcodeHeadOnlySources) {
-        let root = try GitChanges.repositoryRoot(at: options.path.deletingLastPathComponent())
         let comparison = try RevisionComparison(base: base, head: head, mergeBase: mergeBase, root: root)
         let artifact = try validateArtifactGraph(headGraph, root: root)
         guard artifact.revision == comparison.head else { throw ImpactError("Saved head graph revision does not match the resolved comparison head") }

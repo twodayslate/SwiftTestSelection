@@ -79,6 +79,8 @@ The head revision and Xcode configuration come from the capture. The baseline
 replays its captured head policy and Git base policy. The proposal replays the
 same changes with the proposed central policy at both revisions. The preview
 reads the original Git sources and uses the captured compiler and build evidence.
+The selected revisions must be available locally. The captured project directory
+can be absent from a sparse checkout.
 Normal selection still requires policy agreement across the actual revisions.
 
 The audit resolves each ownership declaration in its named Swift file at both
@@ -86,7 +88,9 @@ revisions. A member present only at base or only at head can match. A misspellin
 or an overloaded member produces an error. A single-graph audit can suggest
 supplying the base when the head no longer contains the member. If sources were
 removed or build inputs changed, a head-only audit can lack historical target
-membership. Supply the base graph and changes to check both target inventories.
+membership. Replacing a Swift symlink with a regular file can also hide a base
+overload at the same path. Supply the base graph and changes to check both
+target inventories.
 
 The audit verifies each `resetSources` pin against the captured source hashes.
 Use `--repository` and `--base` to verify committed reset files outside the
