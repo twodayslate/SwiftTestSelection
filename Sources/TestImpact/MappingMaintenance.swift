@@ -100,10 +100,10 @@ public struct MappingMaintenance: Codable, Sendable {
     }
 
     struct OwnershipSource {
-        var file: SwiftSourceSnapshot?
         var count = 0
         var otherPath: String?
         var unresolvedPath: String?
+        var failure: String?
     }
 
     typealias OwnershipSources = (HelperOwnershipRule) throws -> [OwnershipSource]
@@ -140,14 +140,13 @@ public struct MappingMaintenance: Codable, Sendable {
                         errors.append("\(rule.declaration): \(rule.source) must belong exclusively to UI test target \(rule.target)")
                     } else {
                         let revisions = try ownershipSources?(rule) ?? [captured.ownershipSource(for: rule)]
-                        let files = revisions.compactMap(\.file)
                         let matches = revisions.map(\.count)
-                        if let path = revisions.compactMap(\.unresolvedPath).first {
+                        if let failure = revisions.compactMap(\.failure).first {
+                            errors.append("\(rule.declaration): \(failure)")
+                        } else if let path = revisions.compactMap(\.unresolvedPath).first {
                             errors.append("Could not resolve the owner of a member named like \(rule.declaration) in \(path)")
                         } else if let other = revisions.compactMap(\.otherPath).first {
                             errors.append("Found ownership declaration \(rule.declaration) in \(other) outside the mapped file \(rule.source)")
-                        } else if files.contains(where: { !$0.diagnostics.isEmpty }) {
-                            errors.append("Cannot verify \(rule.declaration) in \(rule.source) because of source diagnostics")
                         } else if matches.contains(where: { $0 > 1 }) {
                             errors.append("Ambiguous ownership declaration \(rule.declaration) in \(rule.source)")
                         } else if !matches.contains(1), ownershipSources == nil {
@@ -244,25 +243,26 @@ public struct MappingMaintenance: Codable, Sendable {
 }
 
 extension XcodeTestGraph {
-    func ownershipSource(for rule: HelperOwnershipRule,
+    func ownershipSource(for rule: HelperOwnershipRule, absentPaths: Set<String> = [],
                          read: ((String, String) throws -> SwiftSourceSnapshot?)? = nil) throws -> MappingMaintenance.OwnershipSource {
-        guard let module = modules[rule.target], rule.hasUniqueUISource(in: targets) else { return .init() }
-        func source(_ path: String) throws -> SwiftSourceSnapshot? {
+        guard let target = targets.first(where: { $0.name == rule.target && $0.isUITest }) else { return .init() }
+        guard let module = modules[rule.target] else { return .init(failure: "Missing compiler module for " + rule.target) }
+        if target.sourceFiles.contains(rule.source), !rule.hasUniqueUISource(in: targets) {
+            return .init(failure: "Ambiguous target membership for " + rule.source)
+        }
+        let paths = Set(targets.filter { modules[$0.name] == module }.flatMap(\.sourceFiles)).subtracting(absentPaths)
+        var files: [SwiftSourceSnapshot] = []
+        for path in paths.sorted() where path.hasSuffix(".swift") {
             let file: SwiftSourceSnapshot?
             if let read { file = try read(path, module) } else { file = sources[module + ":" + path] }
-            return file.flatMap { $0.matchesSourceMembership(path: path, module: module) ? $0 : nil }
-        }
-        let paths = Set(targets.filter { modules[$0.name] == module }.flatMap(\.sourceFiles))
-        var mapped: SwiftSourceSnapshot?
-        let files = try paths.sorted().filter { $0.hasSuffix(".swift") }.compactMap { path in
-            let file = try source(path)
-            if path == rule.source { mapped = file }
-            return file
+            guard let file, file.matchesSourceMembership(path: path, module: module), file.diagnostics.isEmpty else {
+                return .init(failure: "Cannot verify the declarations in " + path)
+            }
+            files.append(file)
         }
         let declarations = OwnershipTypeIndex(files, module: module).declarations(named: rule.canonicalDeclaration)
         let other = declarations.matches.first { $0.region.path != rule.source }
-        return .init(file: mapped, count: declarations.matches.count, otherPath: other?.region.path,
-                     unresolvedPath: declarations.unresolvedPath)
+        return .init(count: declarations.matches.count, otherPath: other?.region.path, unresolvedPath: declarations.unresolvedPath)
     }
 
     mutating func applyReviewMappings(_ proposed: UIFeatureMappings) {

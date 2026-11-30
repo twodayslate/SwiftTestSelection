@@ -76,13 +76,26 @@ private func maintenanceGraph(value: Int = 1) -> XcodeTestGraph {
     for (aliases, owner, valid) in [("", "Checkout", false), ("", "UI.Checkout", false),
                                     ("private typealias Case = BaseCase", "Case", false),
                                     ("typealias Case<T> = T", "Case<Checkout>", false),
-                                    ("private typealias Case = Other", "Case", true)] {
+                                    ("private typealias Case = Other", "Case", true),
+                                    ("", "Int", true), ("", "Swift.Int", true),
+                                    ("typealias Int = Checkout", "Swift.Int", true),
+                                    ("enum Swift { typealias Int = Checkout }", "Swift.Int", false),
+                                    ("import struct Support.Swift", "Swift.Int", false)] {
         base.sources["UI:Support.swift"] = .parse(aliases + "\nextension " + owner + " { func removedHelper(_ n: Int) {} }",
                                                  path: "Support.swift", module: "UI")
         let sibling = try #require(MappingMaintenance.review(current: graph, proposed: proposed, previous: base).proposed)
         #expect(sibling.valid == valid, "\(owner) \(sibling.errors)")
         #expect(sibling.errors.contains { $0.contains("Support.swift") && $0.contains(rule.declaration) } == !valid)
     }
+    base.sources["UI:Support.swift"] = .parse("extension Checkout { func removedHelper() {} }", path: "Support.swift", module: "UI")
+    var moved = base
+    moved.targets[1].sourceFiles.remove(rule.source)
+    moved.sources["UI:UI.swift"] = nil
+    let conflict = try #require(MappingMaintenance.review(current: graph, proposed: proposed, previous: moved).proposed)
+    #expect(conflict.errors.contains { $0.contains("Support.swift") && $0.contains(rule.declaration) })
+    var incomplete = base
+    incomplete.sources["UI:Support.swift"] = nil
+    #expect(MappingMaintenance.review(current: graph, proposed: proposed, previous: incomplete).proposed?.valid == false)
     base.targets[1].sourceFiles.remove("Aliases.swift")
     base.targets[1].sourceFiles.remove("Support.swift")
     base.sources["UI:UI.swift"] = .parse("class Checkout { func removedHelper() {}; func removedHelper(_ n: Int) {} }", path: "UI.swift", module: "UI")

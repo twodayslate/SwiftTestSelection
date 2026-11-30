@@ -94,13 +94,20 @@ extension MappingMaintenance {
         let before = try analysis.replayHeadOnly(base: base, head: artifact.revision, headGraph: graph, selectionScopes: scopes)
         let needsPins = [graph.mappings, proposed].contains { $0?.fixtureStates?.values.contains { $0.resetSources?.isEmpty == false } == true }
         let gitBlobs = needsPins ? try HeadOnlyRuntimeSourceEvidence.swiftSourceTree(revision: artifact.revision, root: root).regularBlobs : nil
-        let revisions = try [before.baseRevision, artifact.revision].map { try XcodeBaseSourceCache(root: root, base: $0) }
+        let historical = try XcodeBaseSourceCache(root: root, base: before.baseRevision)
+        let head = try XcodeBaseSourceCache(root: root, base: artifact.revision)
         var result = review(current: graph, proposed: proposed, gitBlobs: gitBlobs) { rule in
-            try revisions.map { revision in
-                try graph.ownershipSource(for: rule) { path, module in
-                    return try revision.snapshot(path: path, module: module)
-                }
+            let current = try graph.ownershipSource(for: rule, read: head.snapshot)
+            // The capture identifies head target members. New Swift files were absent at
+            // base, but removed sources and changed build inputs can hide a base overload.
+            let evidence = try historical.runtimeEvidence(headRevision: artifact.revision)
+            let documentation = Set(artifact.headOnlyBuildEvidence?.documentation ?? []).filter { $0.hasSuffix(".md") }
+            if let failure = evidence.validationFailure(ignoringDocumentation: documentation.union([mappings]),
+                                                       allowingAdditions: evidence.addedOnlySourcePaths) {
+                return [.init(failure: "Cannot verify historical target membership for " + rule.source + ". " + failure +
+                    ". Supply a base graph to audit both target inventories."), current]
             }
+            return try [graph.ownershipSource(for: rule, absentPaths: evidence.addedOnlySourcePaths, read: historical.snapshot), current]
         }
         let after = try analysis.replayHeadOnly(base: before.baseRevision, head: artifact.revision, headGraph: graph,
                                                 selectionScopes: scopes, reviewPolicy: proposed)

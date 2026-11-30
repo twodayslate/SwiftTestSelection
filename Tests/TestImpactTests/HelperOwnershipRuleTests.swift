@@ -40,6 +40,12 @@ import Testing
     try JSONEncoder().encode(current.mappings).write(to: root.appendingPathComponent(".swift-test-selection.json"))
     _ = try git(["init", "-q"])
     _ = try git(["add", "UI.swift", "Reset.swift", ".swift-test-selection.json"])
+    let deletedSource = "Removed.swift"
+    try Data("extension Notes { fileprivate func oldHelper(_ value: Int) {} }".utf8)
+        .write(to: root.appendingPathComponent(deletedSource))
+    _ = try git(["add", deletedSource])
+    _ = try git(["commit", "-qm", "base with sibling overload"])
+    _ = try git(["rm", deletedSource])
     _ = try git(["commit", "-qm", "base"])
     let base = try git(["rev-parse", "HEAD"])
     try write(after)
@@ -203,6 +209,9 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
     #expect(review.runComparison?.scopes["ui"]?.retainedCandidates[future]?.isEmpty == false)
     #expect(capture.mappings?.helperOwnershipRules == nil)
     #expect(review.proposed?.valid == true) // The declaration exists only at base.
+    let deleted = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root, base: base + "^")
+    #expect(deleted.proposed?.valid == false)
+    #expect(deleted.proposed?.errors.contains { $0.contains(rule.declaration) && $0.contains("historical target membership") } == true)
     var typo = grouped
     typo.helperOwnershipRules?[0].declaration = "Notes.missingHelper"
     let typoReview = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: typo, repository: root, base: base)

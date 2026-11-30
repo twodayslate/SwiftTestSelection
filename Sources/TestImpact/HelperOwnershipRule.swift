@@ -227,6 +227,17 @@ struct OwnershipTypeIndex {
     private func owner(of scope: String, in file: Int) -> String? {
         guard hasAliasInventory, let type = SwiftSourceSnapshot.nominalTypeName(scope) else { return nil }
         let name = SDKTestHelperSyntax.canonicalName(type)
+        // A top-level standard-library type cannot belong to this UI module.
+        // An imported or locally declared type named Swift can change that lookup.
+        if name.hasPrefix("Swift."), module != "Swift", name.split(separator: ".").count == 2,
+           hasBindingInventory, sources[file].units.first?.receiverUnsupportedImports?.isEmpty == true,
+           sources.enumerated().allSatisfy({ index, source in
+               guard source.helperImportsLocal == true else { return false }
+               guard let binding = source.ownershipTypeBindings?["Swift"] else { return true }
+               return binding.fileOnly && index != file
+           }) {
+            return name
+        }
         let qualified = name.hasPrefix(module + ".") ? name : module + "." + name
         if name.hasPrefix(module + "."), types.contains(module + "." + module) { return nil }
         if name.split(separator: ".").contains(where: { aliases.contains(String($0)) }) {

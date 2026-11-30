@@ -84,7 +84,9 @@ Normal selection still requires policy agreement across the actual revisions.
 The audit resolves each ownership declaration in its named Swift file at both
 revisions. A member present only at base or only at head can match. A misspelling
 or an overloaded member produces an error. A single-graph audit can suggest
-supplying the base when the head no longer contains the member.
+supplying the base when the head no longer contains the member. If sources were
+removed or build inputs changed, a head-only audit can lack historical target
+membership. Supply the base graph and changes to check both target inventories.
 
 The audit verifies each `resetSources` pin against the captured source hashes.
 Use `--repository` and `--base` to verify committed reset files outside the
