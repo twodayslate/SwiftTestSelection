@@ -81,6 +81,11 @@ same changes with the proposed central policy at both revisions. The preview
 reads the original Git sources and uses the captured compiler and build evidence.
 Normal selection still requires policy agreement across the actual revisions.
 
+The audit verifies each `resetSources` pin against the captured source hashes.
+Use `--repository` and `--base` to verify committed reset files outside the
+capture. Repository-backed reviews read the regular file at the captured head
+commit. A stale hash or missing file appears in the audit errors.
+
 * `groupChanges` shows added and removed selectors and their expanded method
   changes against the captured inventory.
 * `runComparison.primary` and `runComparison.scopes` report added and removed

@@ -91,8 +91,10 @@ extension MappingMaintenance {
         config.mappingsPath = mappings
         let analysis = XcodeAnalysis(options: config)
         try proposed.validate()
-        var result = review(current: graph, proposed: proposed)
         let before = try analysis.replayHeadOnly(base: base, head: artifact.revision, headGraph: graph, selectionScopes: scopes)
+        let needsPins = [graph.mappings, proposed].contains { $0?.fixtureStates?.values.contains { $0.resetSources?.isEmpty == false } == true }
+        let gitBlobs = needsPins ? try HeadOnlyRuntimeSourceEvidence.swiftSourceTree(revision: artifact.revision, root: root).regularBlobs : nil
+        var result = review(current: graph, proposed: proposed, gitBlobs: gitBlobs)
         let after = try analysis.replayHeadOnly(base: base, head: artifact.revision, headGraph: graph,
                                                 selectionScopes: scopes, reviewPolicy: proposed)
         result.preview = Preview(before: before, after: after)

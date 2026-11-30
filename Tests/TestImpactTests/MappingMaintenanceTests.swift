@@ -75,6 +75,26 @@ private func maintenanceGraph(value: Int = 1) -> XcodeTestGraph {
     #expect(MappingMaintenance.review(current: graph, proposed: proposed).proposed?.valid == false)
 }
 
+@Test func mappingMaintenanceValidatesResetPinsAgainstCapturedHashes() throws {
+    var graph = maintenanceGraph()
+    var policy = try #require(graph.mappings)
+    policy.version = 3
+    policy.fixtures?["readers"] = ["UI/Login/testLogin()"]
+    let hashes = try #require(graph.sources["App:App.swift"]?.sourceBlobIDs)
+    let expected = try #require(hashes.first { $0.count == 40 })
+    graph.buildArtifact = .init(revision: String(repeating: "a", count: 40), context: [:], toolchain: "fixture",
+        buildLogDigest: "", buildSettingsDigest: "", productsDirectory: "", xctestrun: "", products: [:])
+    for (path, pin) in [("App.swift", expected), ("App.swift", try #require(hashes.first { $0.count == 64 })),
+                        ("Missing.swift", expected), ("App.swift", String(repeating: "0", count: 40))] {
+        policy.fixtureStates = ["login": .init(readerGroups: ["readers"], neverReadsGroups: [], resetBeforeReadGroups: ["readers"],
+            rationale: "The fixture resets before reading.", resetSources: [path: pin])]
+        let audit = try #require(MappingMaintenance.review(current: graph, proposed: policy).proposed)
+        let matches = path == "App.swift" && pin == expected
+        #expect(audit.valid == matches)
+        #expect(audit.errors.contains { $0.contains(path) && $0.contains(pin) } == !matches)
+    }
+}
+
 @Test func mappingMaintenancePreviewsWideningNarrowingAndExplainsSharedPaths() throws {
     var base = maintenanceGraph(), head = maintenanceGraph(value: 2)
     let newSuite = UIFeatureMappings.Feature(name: "new-suite", symbols: ["App.shared()"], tests: ["UI/NewSuite"])

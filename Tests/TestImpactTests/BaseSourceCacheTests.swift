@@ -63,7 +63,7 @@ private struct SourceRepository {
     #expect(graph.sources[key]?.parserVersion == 4)
 }
 
-@Test(arguments: [59, 60, 65]) func legacyOwnershipRecoversEvidenceInUnchangedRunnerSources(_ version: Int) throws {
+@Test(arguments: [59, 60, 65, 66]) func legacyOwnershipRecoversEvidenceInUnchangedRunnerSources(_ version: Int) throws {
     let repo = try SourceRepository()
     defer { try? FileManager.default.removeItem(at: repo.root) }
     let path = "Runner.swift", key = "UI:Runner.swift"
@@ -73,6 +73,7 @@ private struct SourceRepository {
     typealias Alias = Choice
     extension Alias: Equatable {}
     func request() { let method = { "GET" }; _ = method() }
+    func dispatch() { DispatchWorkItem(block: {}).perform() }
     """
     try repo.write(path, text)
     let head = try repo.commit()
@@ -81,6 +82,7 @@ private struct SourceRepository {
     archived.ownershipPredicateAudit = nil
     archived.ownershipTypeBindings = nil
     archived.ownershipMayLookupMethod = true
+    archived.ownershipPerformUse = nil
     var graph = XcodeTestGraph(targets: [], tests: [])
     graph.sources[key] = archived
     graph.mappings = .init(features: [])
@@ -92,11 +94,13 @@ private struct SourceRepository {
     #expect(graph.sources[key]?.ownershipPredicateAudit?.keys == nil)
     #expect(graph.sources[key]?.ownershipTypeBindings == nil)
     #expect(graph.sources[key]?.ownershipMayLookupMethod == true)
+    #expect(graph.sources[key]?.ownershipPerformUse == nil)
     try graph.refreshLegacyComparisonSyntax(paths: ["Tests.swift"], revision: head, root: repo.root)
     #expect(graph.sources[key]?.ownershipPredicateAudit?.keys == ["testInner"])
     let refreshed = try #require(graph.sources[key])
     #expect(HelperOwnershipRule.conformingTypes(in: [refreshed], module: "UI") == ["UI.Choice"])
     #expect(refreshed.ownershipMayLookupMethod == false)
+    #expect(refreshed.ownershipPerformUse == .workItem)
 }
 
 @Test func legacySourceKeysRequireIndependentModuleOwnership() throws {

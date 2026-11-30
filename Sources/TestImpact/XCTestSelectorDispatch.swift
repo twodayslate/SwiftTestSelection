@@ -6,7 +6,7 @@ import SwiftSyntax
 /// a compiler edge to that entry. Check both revisions of the UI runner's code.
 enum XCTestSelectorDispatch {
     private static let invocationNames: Set<String> = [
-        "perform", "performSelector", "performSelectorOnMainThread", "performSelectorInBackground",
+        "performSelector", "performSelectorOnMainThread", "performSelectorInBackground",
         "makeObjectsPerformSelector", "invokeTest", "performTest", "NSInvocation", "invokeWithTarget",
         "instanceMethod", "methodFor", "instanceMethodFor", "methodSignatureForSelector",
         "method_getImplementation", "method_setImplementation", "method_exchangeImplementations",
@@ -139,6 +139,27 @@ enum XCTestSelectorDispatch {
 
     static func mayLookupMethod(_ tokens: [TokenSyntax]) -> Bool {
         mayReferenceMethod(tokens) { _ in true }
+    }
+
+    enum PerformUse: String, Codable, Sendable { case local, workItem, unknown }
+
+    static func performUse(_ tokens: [TokenSyntax], supportedImports: Bool) -> PerformUse {
+        var usesWorkItem = false
+        let unknown = mayReferenceMethod(tokens) { call in
+            guard supportedImports, call.arguments.isEmpty, call.trailingClosure == nil,
+                  let receiver = call.calledExpression.as(MemberAccessExprSyntax.self)?.base else { return true }
+            let binding = XCTestPredicateDispatch.binding(of: receiver, at: Syntax(call))
+            let type = binding?.parent?.as(FunctionParameterSyntax.self)?.type
+                ?? binding?.parent?.parent?.as(PatternBindingSyntax.self)?.typeAnnotation?.type
+            let constructor = XCTestPredicateDispatch.localConstructor(receiver, at: Syntax(call))
+            let spelling = type?.trimmedDescription ?? constructor?.calledExpression.trimmedDescription
+            guard let spelling, ["DispatchWorkItem", "Dispatch.DispatchWorkItem", "DispatchWorkItem.init",
+                                 "Dispatch.DispatchWorkItem.init"].contains(spelling) else { return true }
+            usesWorkItem = true
+            return false
+        }
+        if unknown { return .unknown }
+        return usesWorkItem ? .workItem : .local
     }
 
     private static func mayReferenceMethod(_ tokens: [TokenSyntax], matchingCall: (FunctionCallExprSyntax) -> Bool) -> Bool {
@@ -303,6 +324,7 @@ enum XCTestSelectorDispatch {
         var predicateSites: [String: Set<String>] = [:]
         var expectationOwners: [String: Set<SourceRegion>] = [:]
         var requiredSDKMembers = Set<String>()
+        var workItemModules = Set<String>()
         for key in keys.sorted() {
             let path = String(key.dropFirst(owner(key).count + 1))
             guard evidence.regularSourcePaths.contains(path), let blob = evidence.sourceBlobIDs[path],
@@ -321,10 +343,12 @@ enum XCTestSelectorDispatch {
                     return "Possible nested XCTest execution in " + key
                 }
                 if mayInvokeSelector(identifiers, references: references) ||
+                    (identifiers.contains("perform") && (snapshot.ownershipPerformUse ?? .unknown) == .unknown) ||
                     (identifiers.contains("method") && snapshot.ownershipMayLookupMethod != false) ||
                     (!identifiers.isDisjoint(with: dispatchReferenceLabels) && snapshot.ownershipReferencesDispatchMethod != false) {
                     return "Possible runtime XCTest selector invocation in " + key
                 }
+                if snapshot.ownershipPerformUse == .workItem { workItemModules.insert(owner(key)) }
                 let possibleShadows = identifiers.intersection(XCTestPredicateDispatch.bindingNames)
                 shadowedPredicateBindings.formUnion(snapshot.ownershipPredicateShadows ?? possibleShadows)
                 // Earlier snapshots recorded only NSPredicate, XCUIElement and map.
@@ -390,8 +414,17 @@ enum XCTestSelectorDispatch {
         }) else {
             return "Unverified initializer for a stored predicate in the XCTest runner."
         }
+        let revisions = [base, current.sources].map { revision in keys.compactMap { revision[$0] } }
+        if !workItemModules.isEmpty {
+            let names: Set<String> = ["Dispatch", "DispatchWorkItem"]
+            let imports = SDKTestHelperSyntax.trustedCallerModules.union(["Dispatch"])
+            guard workItemModules.allSatisfy({ current.dependencies?.compilerImplicitImports?[$0]?.isSubset(of: imports) == true }),
+                  revisions.joined().allSatisfy({ file in
+                      file.helperImportsLocal == true && (file.ownershipDeclaredNames ?? file.identifierNames)?.isDisjoint(with: names) == true
+                  }), SDKTestHelperIsolation.memberBindingsUnshadowed(revisions: revisions, members: ["perform", "init"], sdkOwners: ["DispatchWorkItem"])
+            else { return "Unverified DispatchWorkItem binding in the XCTest runner." }
+        }
         if !requiredSDKMembers.isEmpty {
-            let revisions = [base, current.sources].map { revision in keys.compactMap { revision[$0] } }
             guard SDKTestHelperIsolation.memberBindingsUnshadowed(revisions: revisions, members: requiredSDKMembers,
                 sdkOwners: ["XCUIApplication", "XCUIElement", "XCUIElementQuery", "XCUIElementAttributes", "DateFormatter", "NSPredicate", "NSObject"]) else {
                 return "Unverified SDK getter for a predicate argument."

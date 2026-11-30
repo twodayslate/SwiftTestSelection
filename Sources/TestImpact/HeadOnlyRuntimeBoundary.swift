@@ -27,14 +27,9 @@ struct HeadOnlyRuntimeSourceEvidence {
         }
     }
 
-    static func read(head: String, root: URL, cache: XcodeBaseSourceCache) throws -> Self {
-        guard let baseRevision = cache.resolvedRevision else { throw ImpactError("Cannot resolve historical runtime boundary source revision") }
-        let headRevision = try GitChanges.revision(head, at: root)
-        guard head == headRevision else { throw ImpactError("Runtime boundary requires a resolved captured head revision") }
-        let changes = try GitChanges.readComparison(base: baseRevision, head: headRevision, at: root)
-        let paths = Set(changes.flatMap(\.paths))
-        let listing = try CommandRunner.run("git", ["ls-tree", "-r", "-z", headRevision, "--"], at: root)
-        var headPaths = Set<String>(), regularPaths = Set<String>()
+    static func swiftSourceTree(revision: String, root: URL) throws -> (paths: Set<String>, regularBlobs: [String: String]) {
+        let listing = try CommandRunner.run("git", ["ls-tree", "-r", "-z", revision, "--"], at: root)
+        var headPaths = Set<String>()
         var blobIDs: [String: String] = [:]
         for record in listing.stdout.split(separator: 0) {
             let fields = String(decoding: record, as: UTF8.self).split(separator: "\t", maxSplits: 1)
@@ -43,10 +38,20 @@ struct HeadOnlyRuntimeSourceEvidence {
             guard path.hasSuffix(".swift") else { continue }
             headPaths.insert(path)
             if fields[0].hasPrefix("100644 blob ") || fields[0].hasPrefix("100755 blob ") {
-                regularPaths.insert(path)
                 blobIDs[path] = fields[0].split(separator: " ").last.map(String.init)
             }
         }
+        return (headPaths, blobIDs)
+    }
+
+    static func read(head: String, root: URL, cache: XcodeBaseSourceCache) throws -> Self {
+        guard let baseRevision = cache.resolvedRevision else { throw ImpactError("Cannot resolve historical runtime boundary source revision") }
+        let headRevision = try GitChanges.revision(head, at: root)
+        guard head == headRevision else { throw ImpactError("Runtime boundary requires a resolved captured head revision") }
+        let changes = try GitChanges.readComparison(base: baseRevision, head: headRevision, at: root)
+        let paths = Set(changes.flatMap(\.paths))
+        let (headPaths, blobIDs) = try swiftSourceTree(revision: headRevision, root: root)
+        let regularPaths = Set(blobIDs.keys)
         let basePaths = try cache.paths().map { Set($0.filter { $0.hasSuffix(".swift") }) }
         let ambiguous = changes.contains { $0.previousPath != nil || $0.requiresFallback }
         var additions = Set<String>()

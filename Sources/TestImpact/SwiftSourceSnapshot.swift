@@ -270,7 +270,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Bump when parsing or supplemental syntax evidence changes; nil archives
     /// must be reparsed from Git rather than substituted for historical syntax.
     var indexedActor: IndexedActorLocations?
-    static let currentParserVersion = 66
+    static let currentParserVersion = 67
     /// Older snapshots can recover this inventory from Git while retaining their original parser version.
     var macroInputVersion: Int? = nil
     /// Ordinary module imports can only look up publicly visible Swift macros.
@@ -413,6 +413,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     public var superclasses: [String: [String]]? = nil
     /// Optional proof inventory; older captures conservatively decline isolation.
     var ownershipMayLookupMethod: Bool? = nil
+    var ownershipPerformUse: XCTestSelectorDispatch.PerformUse? = nil
     var ownershipExplicitSelectors: [String: Set<String>]? = nil
     var ownershipReferencesDispatchMethod: Bool? = nil
     // Older snapshots lack authenticated receiver and predicate expectation evidence.
@@ -546,6 +547,9 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
         // expansion evidence, unknown attributes may be member/peer/extension
         // macros and unknown #expressions may be declaration expansions.
         let unsupportedCallerImports = SDKTestHelperSyntax.unsupportedCallerImports(tree)
+        result.ownershipPerformUse = identifiers["perform"].map {
+            XCTestSelectorDispatch.performUse($0, supportedImports: unsupportedCallerImports.isSubset(of: ["import Dispatch"]))
+        }
         let callerImportsSupported = unsupportedCallerImports.isEmpty
         result.helperImportsLocal = !tree.tokens(viewMode: .sourceAccurate).contains { token in
             guard token.tokenKind == .keyword(.import), let declaration = token.parent?.as(ImportDeclSyntax.self) else { return false }

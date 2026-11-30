@@ -62,7 +62,48 @@ public struct MappingMaintenance: Codable, Sendable {
     public var preview: Preview?
     public var previewLimitation: String
 
+    private static func resetPinErrors(in mappings: UIFeatureMappings, snapshot: XcodeTestGraph,
+                                       gitBlobs: [String: String]?) -> [String] {
+        let states = mappings.fixtureStates ?? [:]
+        let paths = Set(states.values.flatMap { ($0.resetSources ?? [:]).keys })
+        guard !paths.isEmpty else { return [] }
+        var blobs: [String: Set<String>] = [:]
+        if let gitBlobs {
+            for path in paths {
+                if let hash = gitBlobs[path] { blobs[path] = [hash] }
+            }
+        } else {
+            // Captures hash the same source bytes with SHA-1 and SHA-256. A Git
+            // pin must use the captured commit's object format when it is known.
+            let hashLength = snapshot.buildArtifact?.revision.utf8.count
+            for (key, file) in snapshot.sources {
+                guard let id = file.sourceIdentity(storedAs: key), paths.contains(id.path) else { continue }
+                guard file.matchesSourceMembership(path: id.path, module: id.module) else {
+                    blobs[id.path] = []
+                    continue
+                }
+                let candidates = (file.sourceBlobIDs ?? []).filter { hashLength != 40 && hashLength != 64 || $0.utf8.count == hashLength }
+                blobs[id.path] = blobs[id.path]?.intersection(candidates) ?? candidates
+            }
+        }
+        var errors: [String] = []
+        for (name, state) in states {
+            for (path, expected) in state.resetSources ?? [:] {
+                let actual = blobs[path] ?? []
+                if !actual.contains(expected) {
+                    let found = actual.isEmpty ? "no verified source blob" : actual.sorted().joined(separator: ", ")
+                    errors.append("\(name): resetSources pin for \(path) expects \(expected), found \(found)")
+                }
+            }
+        }
+        return errors
+    }
+
     public static func inspect(_ snapshot: XcodeTestGraph) -> Audit {
+        inspect(snapshot, gitBlobs: nil)
+    }
+
+    private static func inspect(_ snapshot: XcodeTestGraph, gitBlobs: [String: String]?) -> Audit {
         var errors: [String] = []
         do { try snapshot.validateMappingSymbols(mappingFile: "<captured>", revision: "head", buildContext: [:]) }
         catch { errors.append(String(describing: error)) }
@@ -78,6 +119,7 @@ public struct MappingMaintenance: Codable, Sendable {
             do {
                 try mappings.validate()
                 let inventory = Set(snapshot.tests)
+                errors += resetPinErrors(in: mappings, snapshot: snapshot, gitBlobs: gitBlobs)
                 for (name, definition) in mappings.fixtureStates ?? [:] {
                     do { try mappings.expanded(definition).validateInventory(inventory) }
                     catch { errors.append(name + ": " + String(describing: error)) }
@@ -126,7 +168,12 @@ public struct MappingMaintenance: Codable, Sendable {
 
     public static func review(current: XcodeTestGraph, proposed: UIFeatureMappings? = nil,
                               previous: XcodeTestGraph? = nil, changes: [FileChange]? = nil) -> Self {
-        var result = Self(current: inspect(current), proposed: nil, preview: nil,
+        review(current: current, proposed: proposed, previous: previous, changes: changes, gitBlobs: nil)
+    }
+
+    static func review(current: XcodeTestGraph, proposed: UIFeatureMappings?, previous: XcodeTestGraph? = nil,
+                       changes: [FileChange]? = nil, gitBlobs: [String: String]?) -> Self {
+        var result = Self(current: inspect(current, gitBlobs: gitBlobs), proposed: nil, preview: nil,
                           previewLimitation: "No representative comparison supplied. Audit results are not a behavioral completeness proof.")
         var candidate = current
         if let proposed {
@@ -142,7 +189,7 @@ public struct MappingMaintenance: Codable, Sendable {
             }
             result.groupChanges = changes
             candidate.applyReviewMappings(proposed)
-            result.proposed = inspect(candidate)
+            result.proposed = inspect(candidate, gitBlobs: gitBlobs)
         }
         if let previous, let changes {
             // Evaluate each policy at both revisions; otherwise a policy-only

@@ -203,6 +203,15 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
     #expect(review.runComparison?.scopes["ui"]?.retainedCandidates[future]?.isEmpty == false)
     #expect(capture.mappings?.helperOwnershipRules == nil)
 
+    for policy in [reset, staleReset] {
+        // Reset.swift is committed but outside the capture's compiler inputs.
+        let audit = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: policy, repository: root, base: base)
+        let pin = policy.fixtureStates?["note"]?.resetSources?["Reset.swift"]
+        let matches = pin == evidence.runtimeBoundaryEvidence?.sourceBlobIDs["Reset.swift"]
+        #expect(audit.proposed?.valid == matches)
+        #expect(audit.proposed?.errors.contains { $0.contains("Reset.swift") } == !matches)
+    }
+
     capture.mappings = nil
     capture.mappingLoadError = "Malformed JSON"
     let loadError = "Invalid UI mappings: Malformed JSON"
@@ -221,7 +230,8 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
     #expect(capture.diagnostics.contains("Unresolved compiler input"))
 }
 
-@Test(arguments: ["surviving", "historical only", "compiler only"])
+@Test(arguments: ["surviving", "historical only", "compiler only", "private wrappers", "compiled wrapper caller",
+                  "escaped wrapper", "wrapper predicate"])
 func removedHelperRetainsIndirectTestCallers(chain: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -230,25 +240,32 @@ func removedHelperRetainsIndirectTestCallers(chain: String) throws {
     let other = "UI/Calendar/testOther()"
     // Removing the member rebinds the unchanged call to the file-level function.
     let member = "    private func effect() { XCTFail() }\n"
+    let wraps = chain.contains("wrapper")
+    let compiledOnly = chain == "compiler only" || chain == "compiled wrapper caller"
+    var innerBody = wraps ? "prepareFixture()" : "effect()"
+    if chain == "escaped wrapper" { innerBody = "let prepare = prepareFixture; prepare()" }
     let base = """
     import XCTest
     private func effect() {}
     final class Notes: XCTestCase {
         private func effect() { XCTFail() }
-        func testInner() { effect() }
+        \(wraps ? "private func forwardEffect(_ value: Int) { effect() }\n    private func prepareFixture() { forwardEffect(1) }" : "")
+        func testInner() { \(innerBody) }
         func testMiddle() { testInner() }
-        func testOuter() { \(chain == "compiler only" ? "" : "testMiddle()") }
+        func testOuter() { \(compiledOnly ? "" : "testMiddle()") }
     }
-    final class Calendar: XCTestCase { func testOther() {} }
+    final class Calendar: XCTestCase {
+        func testOther() { \(chain == "wrapper predicate" ? #"_ = NSPredicate(format: "prepareFixture == nil").evaluate(with: self)"# : "") }
+    }
     """
     var head = base.replacingOccurrences(of: member, with: "")
     if chain == "historical only" {
         head = head.replacingOccurrences(of: "testOuter() { testMiddle() }", with: "testOuter() {}")
     }
     var graph = try boundaryGraph(["UI.swift": head], tests: [inner, middle, outer, other], root: root)
-    if chain == "compiler only" {
+    if compiledOnly {
         let outerID = try #require(graph.dependencies?.tests[outer]?.first { graph.dependencies?.functions[$0]?.name == "Notes.testOuter()" })
-        let innerID = try #require(graph.dependencies?.tests[inner]?.first { graph.dependencies?.functions[$0]?.name == "Notes.testInner()" })
+        let innerID = try #require(graph.dependencies?.functions.values.first { $0.name == (wraps ? "Notes.prepareFixture()" : "Notes.testInner()") }?.id)
         graph.dependencies?.functions[outerID]?.dependencies.insert(innerID)
     }
     graph.buildArtifact = .init(revision: "head", context: [:], toolchain: "fixture", buildLogDigest: "log",
@@ -268,6 +285,11 @@ func removedHelperRetainsIndirectTestCallers(chain: String) throws {
     #expect(denied.helperOwnershipDecisions?.first?.status == "unproven")
     #expect(denied.selectedTests.contains(outer))
     let covered = select(callers: [inner, middle, outer], excluding: other)
+    if chain == "escaped wrapper" || chain == "wrapper predicate" {
+        #expect(covered.helperOwnershipDecisions?.first?.status == "unproven")
+        #expect(covered.selectedTests.contains(other))
+        return
+    }
     #expect(covered.helperOwnershipDecisions?.first?.excludedFromFallback == [other])
     #expect(!covered.selectedTests.contains(other))
 }
@@ -479,6 +501,17 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         XCTestSelectorDispatch.blocker(module: "UI", current: graph, base: old, evidence: evidence, names: names)
     }
     #expect(blocker(graph.sources) == nil)
+    graph.dependencies = DependencyGraph()
+    graph.dependencies?.compilerImplicitImports = ["Support": []]
+    for body in ["DispatchWorkItem(block: {}).perform()", "let local = Dispatch.DispatchWorkItem {}; local.perform()",
+                 "item.perform()"] {
+        let file = snapshot("func f(_ item: DispatchWorkItem) { " + body + " }", module: "Support")
+        var files = graph.sources
+        files["Support:Support.swift"] = file
+        #expect(blocker(files) == nil, "\(body)")
+        files["UI:UI.swift"] = snapshot("import Support\ntypealias DispatchWorkItem = CustomItem", module: "UI")
+        #expect(blocker(files) != nil)
+    }
     for code in [#"func f() { let method = "GET"; consume(method) }"#,
                  #"func f() { let method = { "GET" }; consume(method()) }"#,
                  "func f(method: () -> String) { consume(method()) }",
@@ -489,6 +522,8 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         #expect(blocker(base) == nil, "\(code)")
     }
     for code in ["let get = method(for:)", "func f(method: String) { use(self.method) }",
+                 "func f(_ item: NSObject) { item.perform(selector) }", "func f(_ item: Custom) { item.perform() }",
+                 "func f(_ item: DispatchWorkItem) { consume(item.perform) }",
                  "func f() { let method = self.method(for:); method(selector) }",
                  "func f() { let method = { 1 }; self.method(for: selector) }",
                  "func f() { if ok { let method = 1 }; use(method) }"] {

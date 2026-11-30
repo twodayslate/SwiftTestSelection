@@ -386,21 +386,21 @@ extension HelperOwnershipRule {
         do { direct = try policy.rule.validatedCallers(in: inventory, graph: graph) }
         catch { return reject(String(describing: error)) }
         let excluded = Set(policy.rule.excluding)
-        if let reason = XCTestSelectorDispatch.blocker(module: module, current: current, base: sourceEvidence.base,
-                evidence: evidence, names: Set((before + after).compactMap(\.helperCallableName)), excluded: excluded) {
-            return reject(reason)
-        }
         func uncoveredCaller(of symbols: Set<String>) -> String? {
             guard !symbols.isEmpty else { return nil }
             let paths = index.paths(to: symbols)
             return inventory.sorted().first { !direct.contains($0) && paths.path(from: graph.tests[$0] ?? []) != nil }
         }
-        if let unit = after.first {
+        func compiledSymbols(for unit: SourceUnit) -> Set<String>? {
+            guard let declaration = unit.ownershipDeclaration else { return nil }
             let ids = Set((index.byFile[source] ?? []).filter { id in
                 guard let node = graph.functions[id], node.module == module else { return false }
                 return unit.containsCompilerLocation(of: node, physicalModules: callerIndex.physicalModules)
             })
-            guard ids.contains(where: { graph.functions[$0]?.name.hasPrefix(declaration + "(") == true }) else {
+            return ids.contains(where: { graph.functions[$0]?.name.hasPrefix(declaration + "(") == true }) ? ids : nil
+        }
+        if let unit = after.first {
+            guard let ids = compiledSymbols(for: unit) else {
                 return reject("No compiled head definition matches the reviewed declaration.")
             }
             if let other = uncoveredCaller(of: ids) {
@@ -417,6 +417,16 @@ extension HelperOwnershipRule {
         // checked when the original helper no longer exists in the binary.
         var headNames = Set(after.compactMap(\.helperCallableName))
         var callerSymbols = Set<String>()
+        var selectorNames = Set<String>()
+        func wrapperSymbols(_ caller: SourceUnit, in file: SwiftSourceSnapshot) -> Set<String>? {
+            guard let name = caller.helperCallableName, !name.hasPrefix("test"),
+                  name != "callAsFunction", name != "dynamicallyCall", let member = caller.ownershipDeclaration,
+                  file.units.filter({ $0.ownershipDeclaration == member }).count == 1 else { return nil }
+            let matches = new.units.filter { $0.ownershipDeclaration == member }
+            guard matches.count == 1, let surviving = matches.first, surviving.key == caller.key,
+                  surviving.conditionalBranch == nil, immediate(surviving) else { return nil }
+            return compiledSymbols(for: surviving)
+        }
         func auditCallers(of names: Set<String>, in revision: XcodeHeadOnlySources, historical: Bool) -> String? {
             var pending = names, visited = Set<String>()
             while !pending.isEmpty {
@@ -430,12 +440,20 @@ extension HelperOwnershipRule {
                     guard !lines.isEmpty, lines.allSatisfy({ line in owners.filter { $0.baseRegion.startLine <= line && line <= $0.baseRegion.endLine }.count == 1 })
                     else { return "Historical reference lacks an identifiable caller in " + sourceKey }
                     for owner in owners {
-                        guard let caller = revision.base[sourceKey]?.units.first(where: { $0.key == owner.declaration && $0.region == owner.baseRegion }),
+                        guard let file = revision.base[sourceKey],
+                              let caller = file.units.first(where: { $0.key == owner.declaration && $0.region == owner.baseRegion }),
                               immediate(caller), hasReviewedHierarchy(caller), caller.conditionalBranch == nil, let name = caller.helperCallableName
                         else { return "Unverified enclosing caller: " + owner.declaration }
                         if !visited.contains(name) { pending.insert(name) }
                         let entries = Set(owner.survivingTestEntries)
                         if entries.isEmpty {
+                            // A private wrapper has no enumerated entry. Check its surviving
+                            // implementation and follow its callers in both source revisions.
+                            if let symbols = wrapperSymbols(caller, in: file) {
+                                callerSymbols.formUnion(symbols)
+                                if historical { headNames.insert(name) }
+                                continue
+                            }
                             guard historical, !new.units.contains(where: { $0.key == caller.key }),
                                   caller.independentAddedTestEntry != nil, policy.rule.callers.contains(target + "/" + SDKTestHelperSyntax.canonicalName(caller.scope))
                             else { return "Historical caller has no covered head entry: " + owner.declaration }
@@ -458,6 +476,7 @@ extension HelperOwnershipRule {
                     }
                 }
             }
+            selectorNames.formUnion(visited)
             return nil
         }
         if let failure = auditCallers(of: Set(before.compactMap(\.helperCallableName)), in: sourceEvidence, historical: true) {
@@ -465,6 +484,10 @@ extension HelperOwnershipRule {
         }
         if let failure = auditCallers(of: headNames, in: XcodeHeadOnlySources(base: current.sources), historical: false) {
             return reject(failure)
+        }
+        if let reason = XCTestSelectorDispatch.blocker(module: module, current: current, base: sourceEvidence.base,
+                evidence: evidence, names: selectorNames, excluded: excluded) {
+            return reject(reason)
         }
         if let other = uncoveredCaller(of: callerSymbols) {
             return reject("Compiled caller outside the declared callers: " + other)
