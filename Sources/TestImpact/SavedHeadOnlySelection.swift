@@ -111,7 +111,7 @@ extension XcodeTestGraph {
                   let blobs = archived.sourceBlobIDs, !blobs.isEmpty,
                   let id = archived.sourceIdentity(storedAs: key) else { continue }
             let touched = paths.contains(id.path)
-            let refreshOwnership = version < 68 && reviewedFiles.contains(id.path)
+            let refreshOwnership = version < 69 && reviewedFiles.contains(id.path)
             // A file that only takes an initializer reference can supply an opaque
             // predicate to another file. Refresh the complete reviewed runner.
             let refreshDispatch = version < 67 && comparingSwift && !reviewedFiles.isEmpty && (runnerModules?.contains(id.module) ?? true)

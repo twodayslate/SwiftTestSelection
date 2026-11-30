@@ -14,7 +14,7 @@ import Testing
     let before = """
     import XCTest
     final class Notes: XCTestCase {
-        func testCaller() { oldHelper() }
+        func testCaller() -> () { oldHelper() }
         func testObserver() {}
         private func oldHelper() { XCTAssertTrue(true) }
     }
@@ -245,7 +245,7 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
 }
 
 @Test(arguments: ["surviving", "historical only", "compiler only", "private wrappers", "compiled wrapper caller",
-                  "escaped wrapper", "wrapper predicate", "test-prefixed wrapper", "test-prefixed member"])
+                  "escaped wrapper", "wrapper predicate", "test-prefixed wrapper", "test-prefixed member", "aliased overload"])
 func removedHelperRetainsIndirectTestCallers(chain: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -279,7 +279,11 @@ func removedHelperRetainsIndirectTestCallers(chain: String) throws {
     if chain == "historical only" {
         head = head.replacingOccurrences(of: "testOuter() { testMiddle() }", with: "testOuter() {}")
     }
-    var graph = try boundaryGraph(["UI.swift": head], tests: [inner, middle, outer, other], root: root)
+    var files = ["UI.swift": head]
+    if chain == "aliased overload" {
+        files["Other.swift"] = "private typealias Case = Notes; extension Case { fileprivate func effect(_ count: Int) {} }"
+    }
+    var graph = try boundaryGraph(files, tests: [inner, middle, outer, other], root: root)
     if compiledOnly {
         let outerID = try #require(graph.dependencies?.tests[outer]?.first { graph.dependencies?.functions[$0]?.name == "Notes.testOuter()" })
         let innerID = try #require(graph.dependencies?.functions.values.first { $0.name == (wraps ? "Notes.prepareFixture()" : "Notes.testInner()") }?.id)
@@ -288,7 +292,8 @@ func removedHelperRetainsIndirectTestCallers(chain: String) throws {
     graph.buildArtifact = .init(revision: "head", context: [:], toolchain: "fixture", buildLogDigest: "log",
         buildSettingsDigest: "settings", productsDirectory: "", xctestrun: "", products: [:])
     graph.buildArtifact?.headOnlyBuildEvidence = .init(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [])
-    var inputs = XcodeHeadOnlySources(base: ["UI:UI.swift": SwiftSourceSnapshot.parse(base, path: "UI.swift", module: "UI")])
+    var inputs = XcodeHeadOnlySources(base: graph.sources)
+    inputs.base["UI:UI.swift"] = SwiftSourceSnapshot.parse(base, path: "UI.swift", module: "UI")
     let blob = try #require(graph.sources["UI:UI.swift"]?.sourceBlobIDs?.first)
     inputs.runtimeBoundaryEvidence = .init(baseRevision: "base", headRevision: "head", changedPaths: ["UI.swift"],
         sourcePaths: ["UI.swift"], regularSourcePaths: ["UI.swift"], sourceBlobIDs: ["UI.swift": blob], structuralFailure: nil, buildInputPaths: [])
@@ -302,7 +307,10 @@ func removedHelperRetainsIndirectTestCallers(chain: String) throws {
     #expect(denied.helperOwnershipDecisions?.first?.status == "unproven")
     #expect(denied.selectedTests.contains(outer))
     let covered = select(callers: [inner, middle, outer], excluding: other)
-    if chain == "escaped wrapper" || chain == "wrapper predicate" {
+    if chain == "aliased overload" {
+        #expect(covered.helperOwnershipDecisions?.first?.reason.contains("another file") == true)
+    }
+    if ["escaped wrapper", "wrapper predicate", "aliased overload"].contains(chain) {
         #expect(covered.helperOwnershipDecisions?.first?.status == "unproven")
         #expect(covered.selectedTests.contains(other))
         return
@@ -469,14 +477,14 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     let classes = parse("class Parent: XCTestCase {}; final class Reviewed: Parent {}; struct Other {}")
     for owner in ["Reviewed", "UI.Reviewed", "Parent", "Other"] {
         let files = [classes, parse("extension " + owner + ": ReviewIterator {}")]
-        let conformances = try #require(HelperOwnershipRule.conformingTypes(in: files, module: "UI"))
+        let conformances = try #require(OwnershipTypeIndex(files, module: "UI").conformingTypes())
         #expect(PrivateTestHelperIsolation.safeHierarchy("Reviewed", module: "UI", sources: files, excluding: conformances) == (owner == "Other"))
     }
     for owner in ["Reviewed", "Parent", "Other"] {
         let alias = parse("typealias Hidden = " + owner)
         let use = parse("private typealias Local = Hidden; extension Local: ReviewIterator {}")
         let files = [classes, alias, use]
-        let conformances = try #require(HelperOwnershipRule.conformingTypes(in: files, module: "UI"))
+        let conformances = try #require(OwnershipTypeIndex(files, module: "UI").conformingTypes())
         #expect(conformances == ["UI." + owner])
         #expect(PrivateTestHelperIsolation.safeHierarchy("Reviewed", module: "UI", sources: files, excluding: conformances) == (owner == "Other"))
     }
@@ -484,16 +492,16 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     for declaration in ["private typealias Hidden = Other", "typealias Hidden = Missing",
                         "typealias Hidden = Again; typealias Again = Hidden", "typealias Hidden<T> = T",
                         "#if FLAG\ntypealias Hidden = Reviewed\n#else\ntypealias Hidden = Other\n#endif"] {
-        #expect(HelperOwnershipRule.conformingTypes(in: [classes, parse(declaration), use], module: "UI") == nil)
+        #expect(OwnershipTypeIndex([classes, parse(declaration), use], module: "UI").conformingTypes() == nil)
     }
     let other = parse("private struct Choice {}; private typealias Hidden = Choice; extension Hidden: Equatable {}")
     let reviewed = parse("private typealias Hidden = Reviewed; extension Hidden: ReviewIterator {}")
-    #expect(HelperOwnershipRule.conformingTypes(in: [classes, other, reviewed], module: "UI") == ["UI.Choice", "UI.Reviewed"])
+    #expect(OwnershipTypeIndex([classes, other, reviewed], module: "UI").conformingTypes() == ["UI.Choice", "UI.Reviewed"])
     let scoped = parse("import typealias Support.Other\ntypealias Hidden = Other; extension Hidden: ReviewIterator {}")
-    #expect(HelperOwnershipRule.conformingTypes(in: [classes, scoped], module: "UI") == nil)
+    #expect(OwnershipTypeIndex([classes, scoped], module: "UI").conformingTypes() == nil)
     var legacy = other
     legacy.ownershipTypeBindings = nil
-    #expect(HelperOwnershipRule.conformingTypes(in: [classes, legacy], module: "UI") == nil)
+    #expect(OwnershipTypeIndex([classes, legacy], module: "UI").conformingTypes() == nil)
 }
 
 @Test func helperOwnershipAuditsSelectorsInRunnerDependencies() {

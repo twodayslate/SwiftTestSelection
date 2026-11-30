@@ -182,12 +182,96 @@ extension SourceUnit {
     }
 }
 
-extension HelperOwnershipRule {
-    func occurs(in file: SwiftSourceSnapshot) -> Bool {
-        let member = canonicalDeclaration
-        return file.units.contains { $0.ownershipDeclaration == member }
+/// Resolve ownership in one module revision, respecting the file visibility of each alias.
+struct OwnershipTypeIndex {
+    let sources: [SwiftSourceSnapshot]
+    let module: String
+    private let hasAliasInventory: Bool
+    private let hasBindingInventory: Bool
+    private let aliases: Set<String>
+    private let types: Set<String>
+
+    init(_ sources: [SwiftSourceSnapshot], module: String) {
+        self.sources = sources
+        self.module = module
+        hasAliasInventory = sources.allSatisfy { $0.typeAliases != nil }
+        hasBindingInventory = sources.allSatisfy { $0.ownershipTypeBindings != nil }
+        aliases = Set(sources.flatMap { $0.typeAliases ?? [] }.compactMap {
+            SDKTestHelperSyntax.canonicalName($0).split(separator: ".").last.map(String.init)
+        })
+        types = Set(sources.flatMap(\.units).filter { $0.kind == "type" }.map {
+            module + "." + SDKTestHelperSyntax.canonicalName($0.scope)
+        })
     }
 
+    private func resolveAlias(_ name: String, from file: Int) -> String? {
+        var name = name, file = file
+        var visited = Set<String>()
+        while visited.insert(name).inserted {
+            // A private alias is meaningful in its declaring file only.
+            // Look up each successive spelling from the file defining it.
+            let matches = sources.enumerated().compactMap { index, source -> (Int, SwiftSourceSnapshot.OwnershipTypeBinding)? in
+                guard let binding = source.ownershipTypeBindings?[name], index == file || !binding.fileOnly else { return nil }
+                return (index, binding)
+            }
+            guard matches.count == 1, let (owner, binding) = matches.first else { return nil }
+            switch binding.kind {
+            case .nominal: return module + "." + name
+            case .alias(let next): name = next; file = owner
+            case .unresolved: return nil
+            }
+        }
+        return nil
+    }
+
+    private func owner(of scope: String, in file: Int) -> String? {
+        guard hasAliasInventory, let type = SwiftSourceSnapshot.nominalTypeName(scope) else { return nil }
+        let name = SDKTestHelperSyntax.canonicalName(type)
+        let qualified = name.hasPrefix(module + ".") ? name : module + "." + name
+        if name.hasPrefix(module + "."), types.contains(module + "." + module) { return nil }
+        if name.split(separator: ".").contains(where: { aliases.contains(String($0)) }) {
+            let local = String(qualified.dropFirst(module.count + 1))
+            guard !local.contains("."), !aliases.contains(module), !types.contains(module + "." + module),
+                  hasBindingInventory else { return nil }
+            return resolveAlias(local, from: file)
+        }
+        guard !name.contains(".") || types.contains(qualified) else { return nil }
+        return qualified
+    }
+
+    /// A same-named member with an opaque owner also prevents a uniqueness proof.
+    func declarations(named declaration: String) -> (matches: [SourceUnit], unresolvedPath: String?) {
+        guard let dot = declaration.lastIndex(of: ".") else { return ([], nil) }
+        let expectedOwner = module + "." + declaration[..<dot]
+        let member = declaration[declaration.index(after: dot)...]
+        var matches: [SourceUnit] = []
+        var unresolved: Set<String> = []
+        for (file, source) in sources.enumerated() {
+            for unit in source.units where unit.kind == "function" && !unit.scope.isEmpty {
+                guard let name = unit.helperCallableName, SDKTestHelperSyntax.canonicalName(name) == member else { continue }
+                guard let owner = owner(of: unit.scope, in: file) else {
+                    unresolved.insert(unit.region.path)
+                    continue
+                }
+                if owner == expectedOwner { matches.append(unit) }
+            }
+        }
+        return (matches, unresolved.min())
+    }
+
+    func conformingTypes() -> Set<String>? {
+        var owners = Set<String>()
+        for (file, source) in sources.enumerated() {
+            for unit in source.units where unit.kind == "extension" && unit.helperInheritedTypes?.isEmpty != true {
+                guard let owner = owner(of: unit.scope, in: file) else { return nil }
+                owners.insert(owner)
+            }
+        }
+        return owners
+    }
+}
+
+extension HelperOwnershipRule {
     func hasUniqueUISource(in targets: [XcodeTarget]) -> Bool {
         let owners = targets.filter { $0.sourceFiles.contains(source) }
         return owners.count == 1 && owners[0].name == target && owners[0].isUITest
@@ -202,6 +286,7 @@ extension HelperOwnershipRule {
 
     static func immediateUses(_ function: FunctionDeclSyntax, uses: [TokenSyntax], trustedImports: Bool) -> ImmediateUses? {
         let name = function.name.identifier?.name ?? function.name.text
+        let returnsEmptyTuple = function.signature.returnClause.map { $0.type.as(TupleTypeSyntax.self)?.elements.isEmpty == true } ?? true
         guard let type = function.parent?.parent?.parent?.parent?.as(ClassDeclSyntax.self),
               type.modifiers.contains(where: { $0.name.text == "final" }),
               type.attributes.allSatisfy({ $0.as(AttributeSyntax.self)?.attributeName.trimmedDescription == "MainActor" }),
@@ -210,7 +295,7 @@ extension HelperOwnershipRule {
               !SDKTestHelperSyntax.lifecycle.contains(name), function.body != nil,
               function.genericParameterClause == nil, function.genericWhereClause == nil,
               function.modifiers.contains(where: { $0.name.text == "private" || $0.name.text == "fileprivate" }) ||
-                (name.hasPrefix("test") && function.signature.parameterClause.parameters.isEmpty && function.signature.returnClause == nil)
+                (name.hasPrefix("test") && function.signature.parameterClause.parameters.isEmpty && returnsEmptyTuple)
         else { return nil }
         var kind = ImmediateUses.direct
         let immediate = uses.allSatisfy { token in
@@ -247,57 +332,6 @@ extension HelperOwnershipRule {
             return false
         }
         return immediate ? kind : nil
-    }
-
-    // A conformance on the owner or its superclass can invoke a witness that
-    // disappeared before the head build. Resolve extension targets in each
-    // revision; an alias can hide the owner even when it has a different name.
-    static func conformingTypes(in sources: [SwiftSourceSnapshot], module: String) -> Set<String>? {
-        let extensions = sources.enumerated().flatMap { file, source in
-            source.units.filter { $0.kind == "extension" && $0.helperInheritedTypes?.isEmpty != true }.map { (file, $0) }
-        }
-        guard !extensions.isEmpty else { return [] }
-        guard sources.allSatisfy({ $0.typeAliases != nil }) else { return nil }
-        let aliases = Set(sources.flatMap { $0.typeAliases ?? [] }.compactMap {
-            SDKTestHelperSyntax.canonicalName($0).split(separator: ".").last.map(String.init)
-        })
-        let types = Set(sources.flatMap(\.units).filter { $0.kind == "type" }.map { module + "." + SDKTestHelperSyntax.canonicalName($0.scope) })
-        func resolveAlias(_ name: String, from file: Int) -> String? {
-            var name = name, file = file
-            var visited = Set<String>()
-            while visited.insert(name).inserted {
-                // A private alias is meaningful in its declaring file only.
-                // Look up each successive spelling from the file defining it.
-                let matches = sources.enumerated().compactMap { index, source -> (Int, SwiftSourceSnapshot.OwnershipTypeBinding)? in
-                    guard let binding = source.ownershipTypeBindings?[name], index == file || !binding.fileOnly else { return nil }
-                    return (index, binding)
-                }
-                guard matches.count == 1, let (owner, binding) = matches.first else { return nil }
-                switch binding.kind {
-                case .nominal: return module + "." + name
-                case .alias(let next): name = next; file = owner
-                case .unresolved: return nil
-                }
-            }
-            return nil
-        }
-        var owners = Set<String>()
-        for (file, unit) in extensions {
-            guard let type = SwiftSourceSnapshot.nominalTypeName(unit.scope) else { return nil }
-            let name = SDKTestHelperSyntax.canonicalName(type)
-            let qualified = name.hasPrefix(module + ".") ? name : module + "." + name
-            if name.split(separator: ".").contains(where: { aliases.contains(String($0)) }) {
-                let local = String(qualified.dropFirst(module.count + 1))
-                guard !local.contains("."), !aliases.contains(module), !types.contains(module + "." + module),
-                      sources.allSatisfy({ $0.ownershipTypeBindings != nil }),
-                      let owner = resolveAlias(local, from: file) else { return nil }
-                owners.insert(owner)
-            } else {
-                guard !name.contains(".") || types.contains(qualified) else { return nil }
-                owners.insert(qualified)
-            }
-        }
-        return owners
     }
 
     func decision(code: String, current: XcodeTestGraph, sourceEvidence: XcodeHeadOnlySources,
@@ -345,30 +379,29 @@ extension HelperOwnershipRule {
               old.receiverPhysicalLocations == true, old.diagnostics.isEmpty, new.diagnostics.isEmpty, old.sourceBlobIDs?.isEmpty == false,
               new.sourceBlobIDs?.contains(blob) == true, callerIndex.physicalModules.contains(module)
         else { return reject("The reviewed source lacks unique UI ownership or matching Git and compiler locations.") }
-        func matches(_ u: SourceUnit) -> Bool {
-            u.ownershipDeclaration == declaration
+        let revisions = [sourceEvidence.base, current.sources].map { snapshots in
+            OwnershipTypeIndex(snapshots.filter { $0.key.hasPrefix(module + ":") }.map(\.value), module: module)
         }
-        for snapshots in [sourceEvidence.base, current.sources] {
-            if snapshots.contains(where: { key, file in
-                key != sourceKey && key.hasPrefix(module + ":") && self.occurs(in: file)
-            }) { return reject("The declaration also occurs in another file of the target.") }
+        let declarations = revisions.map { $0.declarations(named: declaration) }
+        if let path = declarations.compactMap(\.unresolvedPath).first {
+            return reject("Could not resolve the owner of a same-named member in " + path)
+        }
+        if declarations.contains(where: { $0.matches.contains { $0.region.path != source } }) {
+            return reject("The declaration also occurs in another file of the target.")
         }
         // Swift can bind these calls without the member name occurring at the
         // call site. A removed overload leaves no edge in the head compiler graph.
         if let name = declaration.split(separator: ".").last, ["callAsFunction", "dynamicallyCall"].contains(String(name)) {
             return reject("Implicit Swift invocation cannot establish historical callers: " + declaration)
         }
-        let before = old.units.filter(matches), after = new.units.filter(matches)
-        let revisions = [sourceEvidence.base, current.sources].map { snapshots in
-            snapshots.filter { $0.key.hasPrefix(module + ":") }.map(\.value)
-        }
-        let conformances = revisions.compactMap { Self.conformingTypes(in: $0, module: module) }
+        let before = declarations[0].matches, after = declarations[1].matches
+        let conformances = revisions.compactMap { $0.conformingTypes() }
         guard conformances.count == revisions.count else { return reject("Unresolved protocol conformance in the reviewed module.") }
         var hierarchies: [String: Bool] = [:]
         func hasReviewedHierarchy(_ unit: SourceUnit) -> Bool {
             if let cached = hierarchies[unit.scope] { return cached }
-            let safe = zip(revisions, conformances).allSatisfy { files, owners in
-                PrivateTestHelperIsolation.safeHierarchy(unit.scope, module: module, sources: files, excluding: owners)
+            let safe = zip(revisions, conformances).allSatisfy { revision, owners in
+                PrivateTestHelperIsolation.safeHierarchy(unit.scope, module: module, sources: revision.sources, excluding: owners)
             }
             hierarchies[unit.scope] = safe
             return safe
@@ -427,12 +460,14 @@ extension HelperOwnershipRule {
         var headNames = Set(after.compactMap(\.helperCallableName))
         var callerSymbols = Set<String>()
         var selectorNames = Set<String>()
-        func wrapperSymbols(_ caller: SourceUnit, in file: SwiftSourceSnapshot) -> Set<String>? {
+        func wrapperSymbols(_ caller: SourceUnit, historical: Bool) -> Set<String>? {
             guard let name = caller.helperCallableName, !caller.mayBeXCTestEntry,
-                  name != "callAsFunction", name != "dynamicallyCall", let member = caller.ownershipDeclaration,
-                  file.units.filter({ $0.ownershipDeclaration == member }).count == 1 else { return nil }
-            let matches = new.units.filter { $0.ownershipDeclaration == member }
-            guard matches.count == 1, let surviving = matches.first, surviving.key == caller.key,
+                  name != "callAsFunction", name != "dynamicallyCall", let member = caller.ownershipDeclaration else { return nil }
+            let head = revisions[1].declarations(named: member)
+            let original = historical ? revisions[0].declarations(named: member) : head
+            guard original.unresolvedPath == nil, original.matches.count == 1,
+                  head.unresolvedPath == nil, head.matches.count == 1, let surviving = head.matches.first,
+                  surviving.region.path == source, surviving.key == caller.key,
                   surviving.conditionalBranch == nil, immediate(surviving) else { return nil }
             return compiledSymbols(for: surviving)
         }
@@ -458,7 +493,7 @@ extension HelperOwnershipRule {
                         if entries.isEmpty {
                             // A private wrapper has no enumerated entry. Check its surviving
                             // implementation and follow its callers in both source revisions.
-                            if let symbols = wrapperSymbols(caller, in: file) {
+                            if let symbols = wrapperSymbols(caller, historical: historical) {
                                 callerSymbols.formUnion(symbols)
                                 if historical { headNames.insert(name) }
                                 continue

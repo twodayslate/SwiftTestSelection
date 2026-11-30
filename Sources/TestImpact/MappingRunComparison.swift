@@ -96,14 +96,8 @@ extension MappingMaintenance {
         let gitBlobs = needsPins ? try HeadOnlyRuntimeSourceEvidence.swiftSourceTree(revision: artifact.revision, root: root).regularBlobs : nil
         let revisions = try [before.baseRevision, artifact.revision].map { try XcodeBaseSourceCache(root: root, base: $0) }
         var result = review(current: graph, proposed: proposed, gitBlobs: gitBlobs) { rule in
-            let name = rule.canonicalDeclaration.split(separator: ".").last.map(String.init) ?? rule.declaration
-            return try revisions.map { revision in
+            try revisions.map { revision in
                 try graph.ownershipSource(for: rule) { path, module in
-                    // Parse sibling files only when they can declare this member.
-                    if path != rule.source {
-                        guard let bytes = try revision.content(path: path),
-                              String(decoding: bytes, as: UTF8.self).contains(name) else { return nil }
-                    }
                     return try revision.snapshot(path: path, module: module)
                 }
             }

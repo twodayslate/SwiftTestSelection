@@ -98,7 +98,7 @@ private struct SourceRepository {
     try graph.refreshLegacyComparisonSyntax(paths: ["Tests.swift"], revision: head, root: repo.root)
     #expect(graph.sources[key]?.ownershipPredicateAudit?.keys == ["testInner"])
     let refreshed = try #require(graph.sources[key])
-    #expect(HelperOwnershipRule.conformingTypes(in: [refreshed], module: "UI") == ["UI.Choice"])
+    #expect(OwnershipTypeIndex([refreshed], module: "UI").conformingTypes() == ["UI.Choice"])
     #expect(refreshed.ownershipMayLookupMethod == false)
     #expect(refreshed.ownershipPerformUse == .workItem)
 }
