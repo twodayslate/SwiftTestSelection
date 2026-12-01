@@ -105,9 +105,11 @@ against a different base requires a new capture to apply these exclusions.
 
 A configured smudge or process command can change historical build inputs.
 An optional filter with neither command passes the bytes through, including
-when a checkout configures only a clean command.
+when a checkout configures only a clean command. A path with `-filter` also passes
+through, even when a driver is literally named `unset`.
 
-Older head-only graphs lack the original comparison's export evidence. Recapture
+Head-only graphs with missing or unversioned export comparisons require a fresh
+comparison because earlier captures could miss markers in Unicode paths. Recapture
 with the requested base to enable helper ownership exclusions. Until then the
 affected tests stay selected. The retained head source, manifest and SIL seal
 can still verify reset-source pins at head. Existing runtime boundary rules use their own build and source

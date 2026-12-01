@@ -123,7 +123,9 @@ final class XcodeBaseSourceCache {
         if let (receipt, result) = ownershipComparisons[headRevision], receipt == capturedExport { return result }
         var result = try runtimeEvidence(headRevision: headRevision)
         if let pair = capturedExport?.comparison {
-            if let inputs = pair.buildInputs, pair.baseRevision == result.baseRevision {
+            if pair.version != CapturedGitExport.Comparison.currentVersion {
+                result.archiveFailure = "Recapture with the requested base to verify the original Git export paths."
+            } else if let inputs = pair.buildInputs, pair.baseRevision == result.baseRevision {
                 result.unverifiedArchiveSources = Set(pair.unverifiedSources)
                 result.archiveBuildInputs = Set(inputs)
             } else if pair.buildInputs == nil {
@@ -180,7 +182,13 @@ final class XcodeBaseSourceCache {
             var entry = path[...]
             while let slash = entry.lastIndex(of: "/") {
                 entry = entry[..<slash]
-                if !entries.insert(String(entry)).inserted { break }
+                let existing = entries.insert(String(entry))
+                if !existing.inserted {
+                    guard existing.memberAfterInsert.utf8.elementsEqual(entry.utf8) else {
+                        throw ImpactError("Ambiguous directory spelling in Git export: " + entry)
+                    }
+                    break
+                }
             }
         }
         let paths = entries.sorted()
@@ -214,8 +222,6 @@ final class XcodeBaseSourceCache {
             let path = query.hasSuffix("/") ? String(query.dropLast()) : query
             let attribute = String(decoding: fields[offset + 1], as: UTF8.self)
             if attribute == "filter", tree.regularBlobs[path] != nil {
-                // check-attr prints the same spelling for a literal driver named "unset"
-                // and the boolean attribute. Check the effective driver in either case.
                 filterPaths[Data(fields[offset + 2]), default: []].insert(path)
                 continue
             }
@@ -233,11 +239,17 @@ final class XcodeBaseSourceCache {
             }
         }
         if !filterPaths.isEmpty {
-            for driver in try configuredExportFilters() {
-                if let paths = filterPaths[driver] {
-                    inputs.transformed.formUnion(paths)
-                    inputs.revisionDependent.formUnion(paths)
+            let active = try configuredExportFilters().intersection(filterPaths.keys)
+            let reservedNames = ["set", "unset", "unspecified"].filter { active.contains(Data($0.utf8)) }
+            // check-attr prints the same bytes for boolean states and these literal values.
+            let literalPaths = try pathsWithLiteralFilters(reservedNames, revision: revision)
+            for driver in active {
+                var paths = filterPaths[driver] ?? []
+                if reservedNames.contains(String(decoding: driver, as: UTF8.self)) {
+                    paths.formIntersection(literalPaths)
                 }
+                inputs.transformed.formUnion(paths)
+                inputs.revisionDependent.formUnion(paths)
             }
         }
         for path in paths {
@@ -247,7 +259,7 @@ final class XcodeBaseSourceCache {
         }
         inputs.omitted.formIntersection(tree.paths)
         for (marker, candidates) in markerCandidates {
-            let matches = try archiveMarkerPaths(marker, candidates: candidates.subtracting(inputs.omitted), revision: revision)
+            let matches = try archiveMarkerPaths(marker, candidates: candidates.subtracting(inputs.omitted), tree: tree)
             inputs.transformed.formUnion(matches)
             if marker == "$Format:" { inputs.revisionDependent.formUnion(matches) }
         }
@@ -284,24 +296,53 @@ final class XcodeBaseSourceCache {
         return drivers
     }
 
-    /// Git searches blobs directly, so a repository-wide attribute does not
-    /// load every matching binary or resource into the Swift source cache.
-    private func archiveMarkerPaths(_ marker: String, candidates: Set<String>, revision: String) throws -> Set<String> {
-        guard !candidates.isEmpty else { return [] }
-        // Limit the argument list; intersect the full-tree result for large queries.
-        let paths = candidates.reduce(0, { $0 + $1.utf8.count + 1 }) < 32_768 ? candidates.sorted() : []
-        let result = try CommandRunner.run("git", ["--literal-pathspecs", "grep", "--no-textconv", "--text", "-F", "-l", "-z",
-                                                   "-e", marker, revision, "--"] + paths, at: root, allowFailure: true)
-        guard result.status == 0 || result.status == 1 else { return candidates }
-        let prefix = Data((revision + ":").utf8)
-        var matches = Set<String>()
-        for record in result.stdout.split(separator: 0) {
-            guard record.starts(with: prefix), let path = String(data: record.dropFirst(prefix.count), encoding: .utf8) else {
-                return candidates
-            }
-            if candidates.contains(path) { matches.insert(path) }
+    /// Match literal attribute values in the pinned index. An empty work tree lets
+    /// Git read nested .gitattributes from that index even on versions without --attr-source.
+    private func pathsWithLiteralFilters(_ names: [String], revision: String) throws -> Set<String> {
+        guard !names.isEmpty else { return [] }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let workTree = directory.appendingPathComponent("work")
+        try FileManager.default.createDirectory(at: workTree, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let index = "GIT_INDEX_FILE=" + directory.appendingPathComponent("index").path
+        let git = [index, "GIT_LITERAL_PATHSPECS=0", "git", "-c", "core.splitIndex=false",
+                   "-c", "core.sparseCheckout=false", "-c", "core.hooksPath=/dev/null"]
+        _ = try CommandRunner.run("env", git + ["read-tree", revision], at: root)
+        let query = ["ls-files", "--cached", "-z", "--"] + names.map { ":(attr:filter=" + $0 + ")" }
+        var result = try CommandRunner.run("env", git + ["--attr-source=" + revision] + query, at: root, allowFailure: true)
+        if result.status != 0 {
+            let gitDir = try CommandRunner.run("git", ["rev-parse", "--absolute-git-dir"], at: root).text
+            var options = ["--git-dir=" + String(gitDir.dropLast()), "--work-tree=" + workTree.path]
+            // Git resolves a relative core.attributesFile in the original working directory.
+            let file = try CommandRunner.run("git", ["config", "-z", "--path", "--get", "core.attributesFile"], at: root,
+                                             allowFailure: true)
+            if file.status == 0 {
+                guard file.stdout.last == 0, let path = String(data: file.stdout.dropLast(), encoding: .utf8)
+                else { throw ImpactError("Cannot resolve the Git attributes file") }
+                if !path.isEmpty && !path.hasPrefix("/") {
+                    options += ["-c", "core.attributesFile=" + root.appendingPathComponent(path).path]
+                }
+            } else if file.status != 1 { throw ImpactError("Cannot read Git attributes file configuration") }
+            result = try CommandRunner.run("env", git + options + query, at: workTree)
         }
-        return matches
+        return Set(result.stdout.split(separator: 0).map { String(decoding: $0, as: UTF8.self) })
+    }
+
+    /// Ask Git to search the pinned blobs by object ID. Path arguments can change
+    /// Unicode normalization on macOS, making a missing path look like a missing marker.
+    private func archiveMarkerPaths(_ marker: String, candidates: Set<String>, tree: GitSourceTree) throws -> Set<String> {
+        let blobs = Set(candidates.compactMap { tree.regularBlobs[$0] }).sorted()
+        var matches = Set<String>()
+        for start in stride(from: 0, to: blobs.count, by: 512) {
+            let batch = blobs[start..<min(start + 512, blobs.count)]
+            let result = try CommandRunner.run("git", ["grep", "--no-color", "--no-textconv", "--text", "-F", "-l", "-z",
+                                                       "-e", marker] + batch + ["--"], at: root, allowFailure: true)
+            guard result.status == 0 || result.status == 1 else { return candidates }
+            let found = result.stdout.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
+            guard Set(found).isSubset(of: batch) else { return candidates }
+            matches.formUnion(found)
+        }
+        return candidates.filter { path in tree.regularBlobs[path].map(matches.contains) == true }
     }
 
     func regularSnapshot(path: String, module: String) throws -> SwiftSourceSnapshot? {
@@ -313,7 +354,12 @@ final class XcodeBaseSourceCache {
         if let blob = blobs[path] { counts.blobHits += 1; return blob.value }
         guard let revision else { blobs[path] = .unavailable; return nil }
         counts.blobReads += 1
-        let output = try CommandRunner.run("git", ["show", revision + ":" + path], at: root, allowFailure: true)
+        let object: String
+        if path.utf8.contains(where: { $0 >= 128 }) {
+            guard let blob = try sourceTree()?.regularBlobs[path] else { blobs[path] = .unavailable; return nil }
+            object = blob
+        } else { object = revision + ":" + path }
+        let output = try CommandRunner.run("git", ["show", object], at: root, allowFailure: true)
         let blob: Evidence<Data> = output.status == 0 ? .available(output.stdout) : .unavailable
         blobs[path] = blob
         return blob.value

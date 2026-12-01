@@ -104,7 +104,17 @@ public enum GitChanges {
 
     static func export(base: String, from root: URL, into destination: URL, paths: [String] = []) throws {
         // An archive leaves the user's checkout and Git worktree registry untouched.
-        let archive = try CommandRunner.run("git", ["--literal-pathspecs", "archive", "--format=tar", base, "--"] + paths, at: root).stdout
+        let args = ["--literal-pathspecs", "archive", "--format=tar", base, "--"]
+        let archive: Data
+        if paths.isEmpty {
+            archive = try CommandRunner.run("git", args, at: root).stdout
+        } else {
+            // The paths come from the Git tree. Preserve their bytes through both
+            // Foundation process launch and Git for macOS argument precomposition.
+            let input = Data((paths.joined(separator: "\0") + "\0").utf8)
+            archive = try CommandRunner.run("xargs", ["-0", "-s", "65536", "-n", String(paths.count),
+                "git", "-c", "core.precomposeunicode=false"] + args, at: root, input: input).stdout
+        }
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         _ = try CommandRunner.run("tar", ["-xf", "-", "-C", destination.path], at: root, input: archive)
     }

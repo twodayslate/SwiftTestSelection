@@ -15,6 +15,9 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
 
     /// Evidence observed in the original checkout, including attributes that affected only the base.
     struct Comparison: Codable, Equatable, Sendable {
+        // Unversioned comparisons searched for markers using normalized path arguments.
+        static let currentVersion = 2
+        var version: Int? = currentVersion
         let baseRevision: String
         let unverifiedSources: [String]
         /// Nil when the original export could not be verified.

@@ -115,6 +115,68 @@ private struct SourceRepository {
     #expect(!configured.transformed.contains("Added.swift"))
 }
 
+@Test func archiveEvidencePreservesGitPathBytes() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    _ = try repo.git(["config", "core.precomposeunicode", "false"])
+    let setting = "Caf\u{00e9}.xcconfig", source = "Re\u{0301}sume.swift", converted = "literal [*]\nCaf\u{00e9}.bat"
+    try repo.write(".gitattributes", "*.xcconfig export-subst\n*.swift ident\n*.bat text eol=crlf\n")
+    try repo.write(setting, "#include? \"$Format:%s$.xcconfig\"\n")
+    try repo.write(source, "// $Id$\n")
+    try repo.write(converted, "@echo off\n")
+    let base = try repo.commit(message: "Historical")
+    try repo.write("extra", "head")
+    let head = try repo.commit(message: "$Format:%s$")
+
+    let exported = repo.root.appendingPathComponent("export")
+    try GitChanges.export(base: head, from: repo.root, into: exported)
+    // A macOS checkout can apply either argument precomposition setting to this same tree.
+    for precompose in ["true", "false"] {
+        _ = try repo.git(["config", "core.precomposeunicode", precompose])
+        let cache = try XcodeBaseSourceCache(root: repo.root, base: base)
+        #expect(try cache.content(path: source) == Data("// $Id$\n".utf8))
+        let receipt = try CapturedGitExport.capture(root: repo.root, revision: head, baseRevision: base, source: exported)
+        #expect(receipt.comparison?.buildInputs == [setting])
+        #expect(receipt.comparison?.unverifiedSources == [source])
+        // A pre-fix capture could have called these same inputs unchanged.
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt)) as? [String: Any])
+        var pair = try #require(json["comparison"] as? [String: Any])
+        pair.removeValue(forKey: "version")
+        pair["buildInputs"] = []
+        json["comparison"] = pair
+        let legacy = try JSONDecoder().decode(CapturedGitExport.self, from: JSONSerialization.data(withJSONObject: json))
+        let replay = try cache.ownershipEvidence(headRevision: head, capturedExport: legacy)
+        #expect(replay.archiveFailure != nil && replay.archiveBuildInputs == nil)
+    }
+}
+
+@Test func filterDriverNamesRemainDistinctFromGitAttributeStates() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    let directory = repo.root.appendingPathComponent("Inputs")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    for name in ["A", "B", "C", "D", "E", "F", "G"] { try repo.write("Inputs/" + name, name) }
+    let baseRules = "A -filter\nB filter=unset\nC filter\nD filter=set\nE !filter\nF filter=unspecified\n"
+    try repo.write("Inputs/.gitattributes", baseRules)
+    let base = try repo.commit()
+    try repo.write("Inputs/.gitattributes", "A filter=unset\nB -filter\nC filter=set\nD filter\n")
+    let head = try repo.commit()
+    try repo.write("Inputs/.gitattributes", "* -filter\n")
+    _ = try repo.git(["add", "Inputs/.gitattributes"])
+    try repo.write("Inputs/.gitattributes", "* filter=unset\n")
+    // The original checkout's local override participates at both revisions.
+    try repo.write(".git/info/attributes", "Inputs/E filter=unspecified\n")
+    for name in ["unset", "set", "unspecified"] { _ = try repo.git(["config", "filter." + name + ".smudge", "cat"]) }
+    try repo.write("extra-attributes", "Inputs/G filter=unset\n")
+    _ = try repo.git(["config", "core.attributesFile", "extra-attributes"])
+    let index = try repo.git(["write-tree"])
+    let prior = try XcodeBaseSourceCache(root: repo.root, base: base).exportedInputs()
+    let current = try XcodeBaseSourceCache(root: repo.root, base: head).exportedInputs()
+    #expect(prior.revisionDependent == ["Inputs/B", "Inputs/D", "Inputs/E", "Inputs/F", "Inputs/G"])
+    #expect(current.revisionDependent == ["Inputs/A", "Inputs/C", "Inputs/E", "Inputs/G"])
+    #expect(try repo.git(["write-tree"]) == index)
+}
+
 @Test func retainedComparisonSyntaxRequiresTheCapturedHeadBytes() throws {
     let repo = try SourceRepository()
     defer { try? FileManager.default.removeItem(at: repo.root) }
