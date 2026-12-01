@@ -106,7 +106,9 @@ against a different base requires a new capture to apply these exclusions.
 A configured smudge or process command can change historical build inputs.
 An optional filter with neither command passes the bytes through, including
 when a checkout configures only a clean command. A path with `-filter` also passes
-through, even when a driver is literally named `unset`.
+through, even when a driver is literally named `unset`. Git applies the boolean
+attributes `export-subst` and `ident` when enabled. Assigning the literal
+value `set` to either leaves the marker bytes intact.
 
 Head-only graphs with missing or unversioned export comparisons require a fresh
 comparison because earlier captures could miss markers in Unicode paths. Recapture

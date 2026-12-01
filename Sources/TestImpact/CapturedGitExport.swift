@@ -33,11 +33,21 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
         let cache = try XcodeBaseSourceCache(root: root, base: revision)
         guard let tree = try cache.sourceTree() else { throw ImpactError("Missing Git source inventory for capture") }
         var result = try read(tree: tree, source: source)
-        let head = try cache.exportedInputs()
         let historical = try XcodeBaseSourceCache(root: root, base: baseRevision)
-        let base = try historical.exportedInputs()
         guard let baseTree = try historical.sourceTree() else { throw ImpactError("Missing base export inventory") }
         let omitted = Set(result.omitted)
+        let present = Set(tree.regularBlobs.keys).subtracting(omitted)
+        let head = try cache.exportedInputs(knownPresent: present)
+        // For paths present under the same spelling in both trees, identical attribute
+        // files select the same directory and file exclusions in this checkout.
+        let basePresent: Set<String>
+        if tree.attributeFiles == baseTree.attributeFiles {
+            basePresent = Set(baseTree.regularBlobs.keys.filter { path in
+                guard let index = present.firstIndex(of: path) else { return false }
+                return present[index].utf8.elementsEqual(path.utf8)
+            })
+        } else { basePresent = [] }
+        let base = try historical.exportedInputs(knownPresent: basePresent)
         let unverified = base.omitted.union(base.transformed).union(omitted).union(result.modified).union(head.transformed)
         var inputs = base.omitted.intersection(baseTree.regularBlobs.keys).symmetricDifference(omitted)
         inputs.formUnion(base.omitted.intersection(baseTree.nonRegularPaths).symmetricDifference(head.omitted.intersection(tree.nonRegularPaths)))
@@ -88,16 +98,14 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
     static func read(tree: GitSourceTree, source: URL, sealedFiles: [String: String]? = nil) throws -> Self {
         #if canImport(CryptoKit)
         let source = source.standardizedFileURL.resolvingSymlinksInPath()
+        // A lookup by name on a case-insensitive volume can open a different
+        // archived file. Establish presence from the directory entries themselves.
+        let present = try sealedFiles.map { Set($0.keys) } ?? Set(FileManager.default.subpathsOfDirectory(atPath: source.path))
         var result = Self(revisionDependent: [])
         for (path, blob) in tree.regularBlobs.sorted(by: { $0.key < $1.key }) {
-            if let sealedFiles, sealedFiles[path] == nil { result.omitted.append(path); continue }
+            if !present.contains(path) { result.omitted.append(path); continue }
             let url = source.appendingPathComponent(path)
-            let values: URLResourceValues
-            do { values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) }
-            catch let error as CocoaError where error.code == .fileReadNoSuchFile && sealedFiles == nil {
-                result.omitted.append(path)
-                continue
-            }
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             guard values.isRegularFile == true, values.isSymbolicLink != true,
                   url.resolvingSymlinksInPath().path == url.path else {
                 throw ImpactError("Unexpected file type in Git export: " + path)

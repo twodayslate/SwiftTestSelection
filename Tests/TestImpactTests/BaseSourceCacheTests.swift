@@ -177,6 +177,45 @@ private struct SourceRepository {
     #expect(try repo.git(["write-tree"]) == index)
 }
 
+@Test func literalSetDoesNotEnableArchiveAttributes() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    for directory in ["Kept", "Hidden"] {
+        try FileManager.default.createDirectory(at: repo.root.appendingPathComponent(directory), withIntermediateDirectories: true)
+        try repo.write(directory + "/Reset.swift", "// $Id$\n")
+    }
+    try repo.write(".gitattributes", "Kept/ export-ignore=set\nHidden/ export-ignore\n*.swift ident=set\nSettings.xcconfig export-subst=set\n")
+    try repo.write("Settings.xcconfig", "VALUE = $Format:%s$\n")
+    try repo.write("Visible.swift", "let value = 1\n")
+    let base = try repo.commit()
+    try repo.write("readme", "head")
+    let head = try repo.commit()
+    let exported = repo.root.appendingPathComponent("head-export")
+    try GitChanges.export(base: head, from: repo.root, into: exported)
+    let pair = try CapturedGitExport.capture(root: repo.root, revision: head, baseRevision: base, source: exported)
+    #expect(pair.omitted == ["Hidden/Reset.swift"] && pair.modified.isEmpty)
+    #expect(pair.comparison?.buildInputs == [])
+    #expect(pair.comparison?.unverifiedSources == ["Hidden/Reset.swift"])
+    // An unchanged blob can have a different omission at base when the attributes changed.
+    try repo.write(".gitattributes", "Kept/ export-ignore\nHidden/ export-ignore\n")
+    let hidden = try repo.commit()
+    let other = try CapturedGitExport.capture(root: repo.root, revision: head, baseRevision: hidden, source: exported)
+    #expect(other.comparison?.buildInputs?.contains("Kept/Reset.swift") == true)
+    // The excluded spelling may still resolve to a different file on disk.
+    _ = try repo.git(["config", "core.ignorecase", "false"])
+    let blob = try repo.git(["rev-parse", "HEAD:Visible.swift"])
+    _ = try repo.git(["update-index", "--add", "--cacheinfo", "100644," + blob + ",visible.swift"])
+    _ = try repo.git(["commit", "-qm", "two spellings"])
+    try repo.write(".git/info/attributes", "visible.swift export-ignore\n")
+    let revision = try repo.git(["rev-parse", "HEAD"])
+    let output = repo.root.appendingPathComponent("case-export")
+    try GitChanges.export(base: revision, from: repo.root, into: output)
+    let actual = try CapturedGitExport.capture(root: repo.root, revision: revision, baseRevision: revision, source: output)
+    #expect(actual.omitted.contains("visible.swift"))
+    #expect(!actual.omitted.contains("Visible.swift"))
+
+}
+
 @Test func retainedComparisonSyntaxRequiresTheCapturedHeadBytes() throws {
     let repo = try SourceRepository()
     defer { try? FileManager.default.removeItem(at: repo.root) }

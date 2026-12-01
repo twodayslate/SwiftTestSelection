@@ -10,6 +10,9 @@ struct GitSourceTree {
     private(set) var regularBlobs: [String: String] = [:]
     private(set) var regularSwiftBlobs: [String: String] = [:]
 
+    /// Keep the original path bytes and entry mode as well as the blob ID.
+    private(set) var attributeFiles: [Data: Data] = [:]
+
     static func read(revision: String, root: URL) throws -> Self? {
         let listing = try CommandRunner.run("git", ["ls-tree", "-r", "-z", revision, "--"], at: root, allowFailure: true)
         return listing.status == 0 ? Self(listing.stdout) : nil
@@ -23,6 +26,9 @@ struct GitSourceTree {
             }
             let entry = record.prefix(upTo: tab)
             guard paths.insert(path).inserted else { return nil }
+            if path == ".gitattributes" || path.hasSuffix("/.gitattributes") {
+                attributeFiles[Data(record.suffix(from: tab + 1))] = Data(entry)
+            }
             if entry.starts(with: "100644 blob ".utf8) || entry.starts(with: "100755 blob ".utf8) {
                 if let separator = entry.lastIndex(of: 32) {
                     let blob = String(decoding: entry.suffix(from: separator + 1), as: UTF8.self)
@@ -79,7 +85,6 @@ final class XcodeBaseSourceCache {
     private var blobs: [String: Evidence<Data>] = [:]
     private var tree: Evidence<GitSourceTree>?
     private var syntax: [SyntaxKey: SwiftSourceSnapshot] = [:]
-    private var archiveInputs: GitArchiveInputs?
     private var ownershipComparisons: [String: (CapturedGitExport?, HeadOnlyRuntimeSourceEvidence)] = [:]
     private var macroDeclarations: Evidence<Set<String>>?
     private var runtimeComparisons: [String: HeadOnlyRuntimeSourceEvidence] = [:]
@@ -172,8 +177,7 @@ final class XcodeBaseSourceCache {
     /// A raw historical blob cannot establish declarations in a source that Git
     /// rewrites or omits on export. Query attributes against the pinned tree,
     /// even when the working checkout has different attributes.
-    func exportedInputs() throws -> GitArchiveInputs {
-        if let archiveInputs { return archiveInputs }
+    func exportedInputs(knownPresent: Set<String> = []) throws -> GitArchiveInputs {
         guard let revision, let tree = try sourceTree() else { throw ImpactError("Missing historical Git source inventory") }
         // Git evaluates export-ignore on each directory while descending the tree.
         // check-attr on a leaf alone does not report an ignored ancestor.
@@ -208,7 +212,7 @@ final class XcodeBaseSourceCache {
             result = try CommandRunner.run("env", git + ["check-attr", "--cached"] + flags, at: root, input: input)
         }
         var inputs = GitArchiveInputs()
-        guard !result.stdout.isEmpty else { archiveInputs = inputs; return inputs }
+        guard !result.stdout.isEmpty else { return inputs }
         let fields = result.stdout.dropLast().split(separator: 0, omittingEmptySubsequences: false)
         guard result.stdout.last == 0, fields.count.isMultiple(of: 3) else {
             throw ImpactError("Incomplete historical Git attributes")
@@ -242,7 +246,7 @@ final class XcodeBaseSourceCache {
             let active = try configuredExportFilters().intersection(filterPaths.keys)
             let reservedNames = ["set", "unset", "unspecified"].filter { active.contains(Data($0.utf8)) }
             // check-attr prints the same bytes for boolean states and these literal values.
-            let literalPaths = try pathsWithLiteralFilters(reservedNames, revision: revision)
+            let literalPaths = try pathsMatchingAttributes(reservedNames.map { "filter=" + $0 }, revision: revision)
             for driver in active {
                 var paths = filterPaths[driver] ?? []
                 if reservedNames.contains(String(decoding: driver, as: UTF8.self)) {
@@ -257,15 +261,21 @@ final class XcodeBaseSourceCache {
                 inputs.omitted.insert(path)
             }
         }
+        // A directory rule written as export-ignore=set is a literal value. An
+        // observed regular file proves it and its parents survived the archive.
         inputs.omitted.formIntersection(tree.paths)
+        inputs.omitted.subtract(knownPresent)
         for (marker, candidates) in markerCandidates {
             let matches = try archiveMarkerPaths(marker, candidates: candidates.subtracting(inputs.omitted), tree: tree)
-            inputs.transformed.formUnion(matches)
-            if marker == "$Format:" { inputs.revisionDependent.formUnion(matches) }
+            guard !matches.isEmpty else { continue }
+            let attribute = marker == "$Format:" ? "export-subst" : "ident"
+            let literals = try pathsMatchingAttributes([attribute + "=set"], revision: revision)
+            let enabled = matches.subtracting(literals)
+            inputs.transformed.formUnion(enabled)
+            if marker == "$Format:" { inputs.revisionDependent.formUnion(enabled) }
         }
         inputs.transformed.subtract(inputs.omitted)
         inputs.revisionDependent.subtract(inputs.omitted)
-        archiveInputs = inputs
         return inputs
     }
 
@@ -296,10 +306,10 @@ final class XcodeBaseSourceCache {
         return drivers
     }
 
-    /// Match literal attribute values in the pinned index. An empty work tree lets
+    /// Match typed attribute requirements in the pinned index. An empty work tree lets
     /// Git read nested .gitattributes from that index even on versions without --attr-source.
-    private func pathsWithLiteralFilters(_ names: [String], revision: String) throws -> Set<String> {
-        guard !names.isEmpty else { return [] }
+    private func pathsMatchingAttributes(_ requirements: [String], revision: String) throws -> Set<String> {
+        guard !requirements.isEmpty else { return [] }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let workTree = directory.appendingPathComponent("work")
         try FileManager.default.createDirectory(at: workTree, withIntermediateDirectories: true)
@@ -308,7 +318,7 @@ final class XcodeBaseSourceCache {
         let git = [index, "GIT_LITERAL_PATHSPECS=0", "git", "-c", "core.splitIndex=false",
                    "-c", "core.sparseCheckout=false", "-c", "core.hooksPath=/dev/null"]
         _ = try CommandRunner.run("env", git + ["read-tree", revision], at: root)
-        let query = ["ls-files", "--cached", "-z", "--"] + names.map { ":(attr:filter=" + $0 + ")" }
+        let query = ["ls-files", "--cached", "-z", "--"] + requirements.map { ":(attr:" + $0 + ")" }
         var result = try CommandRunner.run("env", git + ["--attr-source=" + revision] + query, at: root, allowFailure: true)
         if result.status != 0 {
             let gitDir = try CommandRunner.run("git", ["rev-parse", "--absolute-git-dir"], at: root).text
