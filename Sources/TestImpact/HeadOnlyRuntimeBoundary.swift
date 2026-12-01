@@ -16,15 +16,17 @@ struct HeadOnlyRuntimeSourceEvidence {
     /// Populated only when every structural change is a regular Swift file addition.
     var addedOnlySourcePaths: Set<String> = []
     var unverifiedArchiveSources = Set<String>()
-    /// Present after checking the export attributes of both revisions.
+    static let missingExportComparison = "Missing Git export evidence for the original base/head comparison. Recapture the head with the requested base."
     var archiveFailure: String?
+    /// Present only for a verified comparison from the original capture.
     var archiveBuildInputs: Set<String>?
     var failure: String? { validationFailure(ignoringDocumentation: []) }
 
     func ownershipValidationFailure(ignoringDocumentation documentation: Set<String>, confirmedSources: Set<String> = [],
                            allowingAdditions: Set<String> = [], mappingPath: String? = nil) -> String? {
         if let archiveFailure { return archiveFailure }
-        if let path = archiveBuildInputs?.subtracting(documentation).min() {
+        guard let archiveBuildInputs else { return Self.missingExportComparison }
+        if let path = archiveBuildInputs.subtracting(documentation).min() {
             return "Git export may change the historical source or build input " + path
         }
         return validationFailure(ignoringDocumentation: documentation, confirmedSources: confirmedSources,

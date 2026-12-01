@@ -103,7 +103,7 @@ extension MappingMaintenance {
         let before = baseline.report
         let canReplay = (try? proposed.validate()) != nil
         let replay = canReplay ? try analysis.replayHeadOnly(root: root, base: before.baseRevision, head: artifact.revision, headGraph: graph,
-            selectionScopes: scopes, reviewPolicy: proposed, capturedExport: baseline.graph.buildArtifact?.headOnlyBuildEvidence?.gitExport) : baseline
+            selectionScopes: scopes, reviewPolicy: proposed) : baseline
         let confirmed = replay.graph.confirmedManifestSources(comparedWith: replay.sources.base)
         let needsPins = [graph.mappings, proposed].contains { $0?.fixtureStates?.values.contains { $0.resetSources?.isEmpty == false } == true }
         let historical = try XcodeBaseSourceCache(root: root, base: before.baseRevision)
@@ -113,12 +113,11 @@ extension MappingMaintenance {
         let gitBlobs: [String: String]?
         if needsPins {
             guard let tree = try head.sourceTree() else { throw ImpactError("Missing Git source inventory for fixture reset sources") }
-            let archive = receipt?.comparison == nil ? try head.exportedInputs() : GitArchiveInputs()
             let unavailable = receipt.flatMap { receipt -> Set<String>? in
                 if let pair = receipt.comparison, pair.buildInputs == nil { return nil }
                 return Set(receipt.omitted + receipt.modified)
             }
-            gitBlobs = tree.regularSwiftBlobs.filter { archive.verifies($0.key) && unavailable?.contains($0.key) == false }
+            gitBlobs = tree.regularSwiftBlobs.filter { unavailable?.contains($0.key) == false }
         } else { gitBlobs = nil }
         var result = review(current: graph, proposed: proposed, gitBlobs: gitBlobs) { rule in
             let current = try graph.ownershipSource(for: rule) { path, module in

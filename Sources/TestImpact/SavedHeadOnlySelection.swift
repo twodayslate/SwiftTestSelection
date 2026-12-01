@@ -49,7 +49,7 @@ extension XcodeAnalysis {
     func replayHeadOnly(root: URL, base: String, head: String, mergeBase: Bool = false, fullSuite: Bool = false,
                         headGraph: XcodeTestGraph, bindingReviews: [HelperBindingContract]? = nil,
                         selectionScopes: SelectionScopes? = nil, retainedGraphPath: String? = nil,
-                        reviewPolicy: UIFeatureMappings? = nil, capturedExport: CapturedGitExport? = nil) throws -> HeadOnlyReplay {
+                        reviewPolicy: UIFeatureMappings? = nil) throws -> HeadOnlyReplay {
         let comparison = try RevisionComparison(base: base, head: head, mergeBase: mergeBase, root: root)
         let artifact = try validateArtifactGraph(headGraph, root: root)
         guard artifact.revision == comparison.head else { throw ImpactError("Saved head graph revision does not match the resolved comparison head") }
@@ -61,9 +61,6 @@ extension XcodeAnalysis {
         if let bindingReviews {
             guard current.mappings != nil else { throw ImpactError("Binding reviews require the captured mapping policy") }
             current.mappings!.helperBindingContracts = bindingReviews
-        }
-        if current.buildArtifact?.headOnlyBuildEvidence?.gitExport == nil, current.mappings?.helperOwnershipRules?.isEmpty == false {
-            current.buildArtifact?.headOnlyBuildEvidence?.gitExport = capturedExport ?? (try? CapturedGitExport.recover(artifact: artifact, root: root))
         }
         try validateMappings(in: current, revision: artifact.revision)
         let changes = try GitChanges.readComparison(base: comparison.base, head: comparison.head, at: root)

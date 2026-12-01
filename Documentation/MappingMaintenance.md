@@ -103,11 +103,14 @@ a test selected. An ordinary conversion such as CRLF preserves ownership
 exclusions when the exported bytes are identical at both revisions. Replaying
 against a different base requires a new capture to apply these exclusions.
 
-For older graphs, keep the original retained source directory, SIL capture seal
-and export manifest at the recorded build location. A historical substitution
-marker or an unverified conversion can keep tests selected until recapture.
-When export evidence is unavailable, affected helper ownership rules keep their
-tests selected. Existing runtime boundary rules use their own build and source
+A configured smudge or process command can change historical build inputs.
+An optional filter with neither command passes the bytes through, including
+when a checkout configures only a clean command.
+
+Older head-only graphs lack the original comparison's export evidence. Recapture
+with the requested base to enable helper ownership exclusions. Until then the
+affected tests stay selected. The retained head source, manifest and SIL seal
+can still verify reset-source pins at head. Existing runtime boundary rules use their own build and source
 evidence. Repository-backed review protects the retained source directory,
 manifest and seal when writing a report with `--output`.
 

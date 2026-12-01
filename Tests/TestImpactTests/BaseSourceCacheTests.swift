@@ -77,7 +77,7 @@ private struct SourceRepository {
     #expect(replay.archiveBuildInputs?.contains("windows.bat") == false)
     var legacy = receipt
     legacy.comparison = nil
-    #expect(try other.ownershipEvidence(headRevision: head, capturedExport: legacy).archiveBuildInputs?.contains("BaseOnly.swift") == true)
+    #expect(try other.ownershipEvidence(headRevision: head, capturedExport: legacy).archiveFailure != nil)
     #expect(replay.archiveBuildInputs?.contains(config) == true)
     #expect(replay.archiveBuildInputs?.contains("Subject.xcconfig") == true)
     #expect(replay.unverifiedArchiveSources.contains("Ignored/More/Reset.swift"))
@@ -86,10 +86,29 @@ private struct SourceRepository {
     #expect(try other.ownershipEvidence(headRevision: head, capturedExport: failed).archiveFailure != nil)
     let differentBase = try XcodeBaseSourceCache(root: repo.root, base: head)
     #expect(try differentBase.ownershipEvidence(headRevision: head, capturedExport: receipt).archiveFailure != nil)
-    try repo.write(".git/info/attributes", "windows.bat filter=unset\n")
+    try repo.write(".git/info/attributes", "windows.bat filter=unset\nPlain.xcconfig filter=Asset.Local\nAdded.swift filter=cleanOnly\nIncluded/Reset.swift filter=processOnly\n")
     _ = try repo.git(["config", "filter.unset.smudge", "cat"])
-    let filtered = try XcodeBaseSourceCache(root: repo.root, base: base)
-    #expect(try filtered.exportedInputs().revisionDependent.contains("windows.bat"))
+    _ = try repo.git(["config", "filter.cleanOnly.clean", "cat"])
+    _ = try repo.git(["config", "filter.processOnly.process", "example"])
+    let filtered = try XcodeBaseSourceCache(root: repo.root, base: head)
+    let drivers = try filtered.exportedInputs()
+    #expect(drivers.revisionDependent.contains("windows.bat"))
+    #expect(drivers.revisionDependent.contains("Included/Reset.swift"))
+    #expect(!drivers.transformed.contains("Plain.xcconfig"))
+    #expect(!drivers.transformed.contains("Added.swift"))
+    _ = try repo.git(["config", "filter.Asset.Local.smudge", "cat"])
+    _ = try repo.git(["config", "--add", "filter.Asset.Local.smudge", ""])
+    let disabled = try XcodeBaseSourceCache(root: repo.root, base: head)
+    #expect(try !disabled.exportedInputs().transformed.contains("Plain.xcconfig"))
+    _ = try repo.git(["config", "filter.Asset.Local.required", "true"])
+    let composed = "Caf\u{00e9}", decomposed = "Cafe\u{0301}"
+    try repo.write(".git/info/attributes", "Plain.xcconfig filter=Asset.Local\nAdded.swift filter=" + composed + "\nwindows.bat filter=" + decomposed + "\n")
+    _ = try repo.git(["config", "filter." + decomposed + ".smudge", "cat"])
+    let required = try XcodeBaseSourceCache(root: repo.root, base: head)
+    let configured = try required.exportedInputs()
+    #expect(configured.revisionDependent.contains("Plain.xcconfig"))
+    #expect(configured.revisionDependent.contains("windows.bat"))
+    #expect(!configured.transformed.contains("Added.swift"))
 }
 
 @Test func retainedComparisonSyntaxRequiresTheCapturedHeadBytes() throws {

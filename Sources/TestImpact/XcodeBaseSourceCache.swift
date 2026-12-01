@@ -131,41 +131,11 @@ final class XcodeBaseSourceCache {
             } else {
                 result.archiveFailure = "The original export comparison used a different base. Recapture with the requested base."
             }
-        } else if let capturedExport {
-            do { try applyLegacyArchiveEvidence(capturedExport, headRevision: headRevision, to: &result) }
-            catch { result.archiveFailure = "Cannot verify the historical Git export: " + String(describing: error) }
         } else {
-            result.archiveFailure = "Missing the original source export for the captured head. Retain the original build bundle or recapture the head."
+            result.archiveFailure = HeadOnlyRuntimeSourceEvidence.missingExportComparison
         }
         ownershipComparisons[headRevision] = (capturedExport, result)
         return result
-    }
-
-    private func applyLegacyArchiveEvidence(_ capturedExport: CapturedGitExport, headRevision: String,
-                                            to result: inout HeadOnlyRuntimeSourceEvidence) throws {
-        let base = try exportedInputs()
-        let headCache = try XcodeBaseSourceCache(root: root, base: headRevision)
-        let head = try headCache.exportedInputs()
-        let transformed = base.transformed.union(head.transformed)
-        result.unverifiedArchiveSources = base.omitted.union(head.omitted).union(transformed).filter { $0.hasSuffix(".swift") }
-        result.archiveBuildInputs = result.baseRevision == result.headRevision ? [] :
-            base.revisionDependent.union(head.revisionDependent).union(base.omitted.symmetricDifference(head.omitted))
-        let omitted = Set(capturedExport.omitted)
-        result.unverifiedArchiveSources.formUnion(omitted.filter { $0.hasSuffix(".swift") })
-        result.unverifiedArchiveSources.formUnion(capturedExport.modified.filter { $0.hasSuffix(".swift") })
-        if result.baseRevision != result.headRevision {
-            result.archiveBuildInputs?.formUnion(capturedExport.revisionDependent ?? [])
-        }
-        result.archiveBuildInputs?.formUnion(capturedExport.modified)
-        if let headTree = try headCache.sourceTree() {
-            result.archiveBuildInputs?.formUnion(omitted.symmetricDifference(head.omitted.intersection(headTree.regularBlobs.keys)))
-        }
-        // Old receipts did not record attributes of the requested base. A clone can hide an
-        // export-subst rule whose only marker disappeared before the head was captured.
-        if result.baseRevision != result.headRevision, let tree = try sourceTree() {
-            let markers = try archiveMarkerPaths("$Format:", candidates: Set(tree.regularBlobs.keys), revision: result.baseRevision)
-            result.archiveBuildInputs?.formUnion(markers)
-        }
     }
 
     init(root: URL, base: String) throws {
@@ -236,15 +206,17 @@ final class XcodeBaseSourceCache {
             throw ImpactError("Incomplete historical Git attributes")
         }
         var markerCandidates: [String: Set<String>] = [:]
-        var ambiguousFilters = Set<String>()
+        // Git compares driver names byte-for-byte, including Unicode normalization.
+        var filterPaths: [Data: Set<String>] = [:]
         for offset in stride(from: 0, to: fields.count, by: 3) {
             let value = String(decoding: fields[offset + 2], as: UTF8.self)
             let query = String(decoding: fields[offset], as: UTF8.self)
             let path = query.hasSuffix("/") ? String(query.dropLast()) : query
             let attribute = String(decoding: fields[offset + 1], as: UTF8.self)
-            if value == "unset" || value == "unspecified" {
-                // check-attr also prints these strings for identically named filter drivers.
-                if attribute == "filter", tree.regularBlobs[path] != nil { ambiguousFilters.insert(path) }
+            if attribute == "filter", tree.regularBlobs[path] != nil {
+                // check-attr prints the same spelling for a literal driver named "unset"
+                // and the boolean attribute. Check the effective driver in either case.
+                filterPaths[Data(fields[offset + 2]), default: []].insert(path)
                 continue
             }
             if attribute == "export-ignore" {
@@ -256,18 +228,13 @@ final class XcodeBaseSourceCache {
                 if value == "set" {
                     markerCandidates[attribute == "export-subst" ? "$Format:" : "$Id", default: []].insert(path)
                 }
-            } else if attribute == "filter" || attribute == "working-tree-encoding" {
+            } else if attribute == "working-tree-encoding", value != "unset", value != "unspecified" {
                 inputs.transformed.insert(path)
-                if attribute == "filter" { inputs.revisionDependent.insert(path) }
             }
         }
-        if !ambiguousFilters.isEmpty {
-            let drivers = try CommandRunner.run("git", ["config", "--get-regexp", #"^filter\.(unset|unspecified)\.(smudge|process)$"#],
-                                                at: root, allowFailure: true)
-            if drivers.status != 1 {
-                inputs.transformed.formUnion(ambiguousFilters)
-                inputs.revisionDependent.formUnion(ambiguousFilters)
-            }
+        for (driver, paths) in filterPaths where try hasExportFilter(driver) {
+            inputs.transformed.formUnion(paths)
+            inputs.revisionDependent.formUnion(paths)
         }
         for path in paths {
             if let slash = path.lastIndex(of: "/"), inputs.omitted.contains(String(path[..<slash])) {
@@ -284,6 +251,22 @@ final class XcodeBaseSourceCache {
         inputs.revisionDependent.subtract(inputs.omitted)
         archiveInputs = inputs
         return inputs
+    }
+
+    /// An optional filter without an export command passes its input through. A required
+    /// filter may instead prevent export, even if it only has a clean command.
+    private func hasExportFilter(_ name: Data) throws -> Bool {
+        guard let driver = String(data: name, encoding: .utf8) else { return true }
+        for setting in ["smudge", "process", "required"] {
+            let flags = setting == "required" ? ["--bool"] : []
+            let result = try CommandRunner.run("git", ["config", "--null"] + flags + ["--get", "filter." + driver + "." + setting],
+                                               at: root, allowFailure: true)
+            if result.status == 1 { continue }
+            guard result.status == 0, result.stdout.last == 0 else { throw ImpactError("Cannot read Git export filter configuration") }
+            let value = result.stdout.dropLast()
+            if setting == "required" ? value.elementsEqual("true".utf8) : !value.isEmpty { return true }
+        }
+        return false
     }
 
     /// Git searches blobs directly, so a repository-wide attribute does not

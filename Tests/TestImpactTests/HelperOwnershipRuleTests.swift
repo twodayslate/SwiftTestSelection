@@ -4,6 +4,13 @@ import Foundation
 import Testing
 @testable import TestImpact
 
+private func captureExport(root: URL, base: String, head: String) throws -> CapturedGitExport {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try GitChanges.export(base: head, from: root, into: directory)
+    return try CapturedGitExport.capture(root: root, revision: head, baseRevision: base, source: directory)
+}
+
 @Test func reviewedHelperOwnershipIsLocalToOneFallback() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -62,7 +69,8 @@ import Testing
     let head = try git(["rev-parse", "HEAD"])
     current.buildArtifact = .init(revision: head, context: [:], toolchain: "fixture", buildLogDigest: "log",
         buildSettingsDigest: "settings", productsDirectory: "", xctestrun: "", products: [:])
-    current.buildArtifact?.headOnlyBuildEvidence = .init(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [], gitExport: .init())
+    current.buildArtifact?.headOnlyBuildEvidence = .init(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [],
+        gitExport: try captureExport(root: root, base: base, head: head))
     let changes = [FileChange(path: "Package.swift")]
     let evidence = try XcodeHeadOnlySources.read(current: current, changes: changes, base: base, root: root, mappingPath: ".swift-test-selection.json")
     func select(_ graph: XcodeTestGraph, _ source: XcodeHeadOnlySources, changes: [FileChange]) -> ImpactReport {
@@ -123,7 +131,9 @@ import Testing
     #expect(exported.text.contains(overload))
     try write(after)
     _ = try git(["commit", "-qam", "remove helper and substitution"])
-    current.buildArtifact?.revision = try git(["rev-parse", "HEAD"])
+    let substitutedHead = try git(["rev-parse", "HEAD"])
+    current.buildArtifact?.revision = substitutedHead
+    current.buildArtifact?.headOnlyBuildEvidence?.gitExport = try captureExport(root: root, base: substitutedBase, head: substitutedHead)
     current.buildArtifact?.context = ["container": "project", "path": "Fixture.xcodeproj", "scheme": "Fixture",
         "destination": "fixture", "configuration": "", "testPlan": "", "mappings": ".swift-test-selection.json", "sdkAndArchitecture": "fixture"]
     current.buildArtifact?.xctestrun = "Fixture.xctestrun"
@@ -259,11 +269,28 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
     let redirected = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root, base: base, scopes: scopes)
     #expect(redirected.runComparison?.scopes["ui"]?.delta.removed == [calendar])
 
+    let originalReceipt = capture.buildArtifact?.headOnlyBuildEvidence?.gitExport
+    let head = try #require(capture.buildArtifact?.revision)
+    func receipt(for ref: String) throws -> CapturedGitExport {
+        let revision = try GitChanges.revision(ref, at: root)
+        return try captureExport(root: root, base: revision, head: head)
+    }
+    capture.buildArtifact?.headOnlyBuildEvidence?.gitExport?.comparison = nil
+    let legacy = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root, base: base, scopes: scopes)
+    let legacyPreview = try #require(legacy.preview)
+    for report in [legacyPreview.after, try #require(legacyPreview.after.selectionScopes?.first?.report)] {
+        #expect(report.selectedTests.contains(calendar))
+        #expect(report.helperOwnershipDecisions?.first?.status == "unproven")
+    }
+
+    capture.buildArtifact?.headOnlyBuildEvidence?.gitExport = try receipt(for: base + "^")
     let deleted = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root, base: base + "^")
     #expect(deleted.proposed?.valid == false)
     #expect(deleted.proposed?.errors.contains { $0.contains(rule.declaration) && $0.contains("historical target membership") } == true)
+    capture.buildArtifact?.headOnlyBuildEvidence?.gitExport = try receipt(for: base + "^^")
     let manifest = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root, base: base + "^^")
     #expect(manifest.proposed?.errors.contains { $0.contains("Changed build, resource or policy input") && $0.contains("Package.swift") } == true)
+    capture.buildArtifact?.headOnlyBuildEvidence?.gitExport = originalReceipt
     var typo = grouped
     typo.helperOwnershipRules?[0].declaration = "Notes.missingHelper"
     let typoReview = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: typo, repository: root, base: base)
@@ -357,7 +384,7 @@ func removedHelperRetainsIndirectTestCallers(chain: String) throws {
     inputs.base["UI:UI.swift"] = SwiftSourceSnapshot.parse(base, path: "UI.swift", module: "UI")
     let blob = try #require(graph.sources["UI:UI.swift"]?.sourceBlobIDs?.first)
     inputs.runtimeBoundaryEvidence = .init(baseRevision: "base", headRevision: "head", changedPaths: ["UI.swift"],
-        sourcePaths: ["UI.swift"], regularSourcePaths: ["UI.swift"], sourceBlobIDs: ["UI.swift": blob], structuralFailure: nil, buildInputPaths: [])
+        sourcePaths: ["UI.swift"], regularSourcePaths: ["UI.swift"], sourceBlobIDs: ["UI.swift": blob], structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
     func select(callers: [String], excluding: String) -> ImpactReport {
         graph.mappings?.helperOwnershipRules = [.init(target: "UI", source: "UI.swift", declaration: "Notes." + helperName,
             callers: callers, sharedState: [], excluding: [excluding], rationale: "Separate fixture.")]
@@ -517,7 +544,7 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     let blob = try #require(head.sources["UI:UI.swift"]?.sourceBlobIDs?.first)
     inputs.runtimeBoundaryEvidence = .init(baseRevision: "base", headRevision: "head", changedPaths: ["UI.swift"],
         sourcePaths: ["UI.swift"], regularSourcePaths: ["UI.swift"], sourceBlobIDs: ["UI.swift": blob],
-        structuralFailure: nil, buildInputPaths: [])
+        structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
     let report = XcodeHeadOnlySelector.select(current: head, source: inputs, changes: [.init(path: "UI.swift")], baseRevision: "base")
     let decision = try #require(report.helperOwnershipDecisions?.first)
     #expect(decision.status == "unproven")
@@ -582,7 +609,7 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         (String(key.split(separator: ":")[1]), file.sourceBlobIDs!.first!)
     })
     let evidence = HeadOnlyRuntimeSourceEvidence(baseRevision: "base", headRevision: "head", changedPaths: [],
-        sourcePaths: Set(blobs.keys), regularSourcePaths: Set(blobs.keys), sourceBlobIDs: blobs, structuralFailure: nil, buildInputPaths: [])
+        sourcePaths: Set(blobs.keys), regularSourcePaths: Set(blobs.keys), sourceBlobIDs: blobs, structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
     func blocker(_ old: [String: SwiftSourceSnapshot], names: Set<String> = ["helper"]) -> String? {
         XCTestSelectorDispatch.blocker(module: "UI", current: graph, base: old, evidence: evidence, names: names)
     }
@@ -994,7 +1021,7 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
         sharedState: [], excluding: [day], rationale: "Separate fixture.")
     var inputs = XcodeHeadOnlySources(base: ["UI:UI.swift": SwiftSourceSnapshot.parse(text.replacingOccurrences(of: "inspect()", with: "prior()"), path: "UI.swift", module: "UI")])
     inputs.runtimeBoundaryEvidence = .init(baseRevision: "base", headRevision: "head", changedPaths: ["UI.swift"],
-        sourcePaths: ["UI.swift"], regularSourcePaths: ["UI.swift"], sourceBlobIDs: ["UI.swift": blob], structuralFailure: nil, buildInputPaths: [])
+        sourcePaths: ["UI.swift"], regularSourcePaths: ["UI.swift"], sourceBlobIDs: ["UI.swift": blob], structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
     func evaluate(_ rule: HelperOwnershipRule) throws -> HelperOwnershipDecision {
         rule.decision(code: "head_only_declaration_change", current: current, sourceEvidence: inputs, baseRevision: "base",
             buildFailure: nil, index: DependencyIndex(try #require(current.dependencies)), callerIndex: .init(current))

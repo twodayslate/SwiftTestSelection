@@ -27,7 +27,8 @@ and 74 possible observer suites once. The #383 overlay uses two authored rules
 for five declarations. Four declarations in the note conversion suite share one
 policy. Each declaration still receives a separate ownership decision. To
 prepare a complete policy for a retained comparison, merge the matching overlay
-into the consumer's captured mapping.
+into the consumer's captured mapping. Use a retained head graph that records
+export evidence for this base. Recapture older graphs before comparing the IDs.
 
 ```sh
 jq -s '.[0] * .[1]' consumer-mapping.json 383-grouped.json > proposed.json

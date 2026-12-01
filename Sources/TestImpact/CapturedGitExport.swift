@@ -10,6 +10,7 @@ import CryptoKit
 struct CapturedGitExport: Codable, Equatable, Sendable {
     var omitted: [String] = []
     var modified: [String] = []
+    /// Keep writing the head exceptions for readers of the earlier receipt format.
     var revisionDependent: [String]?
 
     /// Evidence observed in the original checkout, including attributes that affected only the base.
@@ -101,11 +102,6 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
             let data = try Data(contentsOf: url, options: .mappedIfSafe)
             if let sealedFiles, XcodeGraphCache.digest(data) != sealedFiles[path] {
                 throw ImpactError("Retained source differs from the original export: " + path)
-            }
-            // A legacy seal records bytes, not the original checkout's attribute settings.
-            // A substitution may reproduce its own marker at head and expand differently at base.
-            if sealedFiles != nil, data.range(of: Data("$Format:".utf8)) != nil {
-                result.revisionDependent?.append(path)
             }
             func matches<H: HashFunction>(_ algorithm: H.Type) -> Bool {
                 var hash = H()
