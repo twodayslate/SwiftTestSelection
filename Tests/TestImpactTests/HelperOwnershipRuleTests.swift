@@ -88,9 +88,18 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     #expect(independent.selectedTests.contains(calendar))
     #expect(independent.diagnostics.contains { $0.code == "head_only_build_input" && $0.tests.contains(calendar) })
 
-    try verifyFixtureStateReview(current: current, evidence: evidence, root: root, base: base, rule: rule,
-                                 observer: observer, calendar: calendar, future: future, expected: report.selectedTests)
+    let policies = try verifyFixtureStateReview(current: current, evidence: evidence, base: base, rule: rule,
+        observer: observer, calendar: calendar, future: future, expected: report.selectedTests)
+    try verifyOwnershipReplay(current: current, evidence: evidence, root: root, base: base, rule: rule,
+        grouped: policies.grouped, resetPolicies: policies.resets, calendar: calendar, future: future, expected: report.selectedTests)
+    verifyOwnershipFallbacks(current: current, evidence: evidence, base: base, rule: rule,
+                             observer: observer, calendar: calendar)
+    try verifyArchiveSubstitution(current: current, root: root, before: before, after: after,
+                                  calendar: calendar, write: write, git: git)
+}
 
+private func verifyOwnershipFallbacks(current: XcodeTestGraph, evidence: XcodeHeadOnlySources, base: String,
+                                      rule: HelperOwnershipRule, observer: String, calendar: String) {
     for scenario in ["missing policy", "stale head", "unbound exclusion", "dangling root", "partially bound exclusion", "shared observer", "historical caller", "no audit", "added to UI", "mismatched added blob"] {
         var graph = current, inputs = evidence, policy = rule
         switch scenario {
@@ -109,14 +118,18 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
             graph.mappings?.helperOwnershipRules = [policy]
             inputs.mappings?.helperOwnershipRules = [policy]
         }
-        let denied = select(graph, inputs, changes: changes)
+        let denied = XcodeHeadOnlySelector.select(current: graph, source: inputs, changes: [.init(path: "Package.swift")], baseRevision: base)
         #expect(denied.helperOwnershipDecisions?.first?.status == "unproven", "\(scenario)")
-        #expect(denied.selectedTests == tests.sorted(), "\(scenario)")
+        #expect(denied.selectedTests == current.tests.sorted(), "\(scenario)")
         if ["unbound exclusion", "dangling root", "partially bound exclusion"].contains(scenario) {
             #expect(MappingMaintenance.inspect(graph).errors.contains(rule.declaration + ": missing compiled exclusion " + calendar))
         }
     }
+}
 
+private func verifyArchiveSubstitution(current: XcodeTestGraph, root: URL, before: String, after: String, calendar: String,
+                                       write: (String) throws -> Void, git: ([String]) throws -> String) throws {
+    var current = current
     // git archive expands the commit body into a second declaration at base.
     // The identical attribute on the marker-free head does not change its bytes.
     let attributes = root.appendingPathComponent(".gitattributes")
@@ -146,8 +159,8 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
 }
 
 private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHeadOnlySources,
-                                      root: URL, base: String, rule: HelperOwnershipRule,
-                                      observer: String, calendar: String, future: String, expected: [String]) throws {
+                                      base: String, rule: HelperOwnershipRule,
+                                      observer: String, calendar: String, future: String, expected: [String]) throws -> (grouped: UIFeatureMappings, resets: [UIFeatureMappings]) {
     let tests = current.tests
     var grouped = try #require(current.mappings)
     grouped.version = 3
@@ -227,6 +240,12 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
     archived.schemaVersion = 4
     #expect(throws: ImpactError.self) { try GraphArchive.decode(GraphArchive.encode(archived)) }
 
+    return (grouped, [reset, staleReset])
+}
+
+private func verifyOwnershipReplay(current: XcodeTestGraph, evidence: XcodeHeadOnlySources, root: URL, base: String,
+                                   rule: HelperOwnershipRule, grouped: UIFeatureMappings, resetPolicies: [UIFeatureMappings],
+                                   calendar: String, future: String, expected: [String]) throws {
     // Replay both primary and scoped queries through the read-only review entry point.
     var capture = current
     capture.mappings?.helperOwnershipRules = nil
@@ -236,6 +255,40 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
     capture.buildArtifact?.xctestrun = "Fixture.xctestrun"
     capture.buildArtifact?.products = ["Fixture.xctestrun": "fixture"]
     let scopes = SelectionScopes(scopes: [.init(name: "ui", paths: ["Package.swift"])])
+    let selected = try verifyScopedOwnership(capture: capture, grouped: grouped, root: root, base: base,
+        scopes: scopes, calendar: calendar, future: future, expected: expected)
+    try verifyOwnershipSourceReviews(capture: capture, grouped: grouped, root: root, base: base, rule: rule)
+    try verifyHistoricalOwnership(capture: capture, grouped: grouped, root: root, base: base,
+                                  scopes: scopes, rule: rule, calendar: calendar)
+    for policy in resetPolicies {
+        // Reset.swift is committed but outside the capture's compiler inputs.
+        let audit = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: policy, repository: root, base: base)
+        let pin = policy.fixtureStates?["note"]?.resetSources?["Reset.swift"]
+        let matches = pin == evidence.runtimeBoundaryEvidence?.sourceBlobIDs["Reset.swift"]
+        #expect(audit.proposed?.valid == matches)
+        #expect(audit.proposed?.errors.contains { $0.contains("Reset.swift") } == !matches)
+    }
+
+    capture.mappings = nil
+    capture.mappingLoadError = "Malformed JSON"
+    let loadError = "Invalid UI mappings: Malformed JSON"
+    capture.diagnostics.append(loadError)
+    let repair = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root,
+                                                      base: base, scopes: scopes)
+    let repaired = try #require(repair.preview)
+    #expect(repair.proposed?.valid == true)
+    #expect(repaired.before.diagnostics.contains { $0.message.contains(loadError) })
+    #expect(!repaired.after.diagnostics.contains { $0.message.contains(loadError) })
+    #expect(repaired.after.selectedTests == selected)
+    #expect(repaired.after.selectionScopes?.first?.report.selectedTests == expected)
+    #expect(capture.mappingLoadError == "Malformed JSON")
+    capture.diagnostics.append("Unresolved compiler input")
+    capture.applyReviewMappings(grouped)
+    #expect(capture.diagnostics.contains("Unresolved compiler input"))
+}
+
+private func verifyScopedOwnership(capture: XcodeTestGraph, grouped: UIFeatureMappings, root: URL, base: String,
+                                   scopes: SelectionScopes, calendar: String, future: String, expected: [String]) throws -> [String] {
     let review = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root,
                                                       base: base, scopes: scopes)
     var invalid = grouped
@@ -254,6 +307,17 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
     #expect(review.runComparison?.scopes["ui"]?.retainedCandidates[future]?.isEmpty == false)
     #expect(capture.mappings?.helperOwnershipRules == nil)
     #expect(review.proposed?.valid == true) // The declaration exists only at base.
+    let localProject = root.appendingPathComponent("Other/Mobile/Fixture.xcodeproj")
+    try FileManager.default.createDirectory(at: localProject, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("Sparse"), withDestinationURL: root.appendingPathComponent("Other"))
+    let redirected = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root, base: base, scopes: scopes)
+    #expect(redirected.runComparison?.scopes["ui"]?.delta.removed == [calendar])
+
+    return preview.after.selectedTests
+}
+
+private func verifyOwnershipSourceReviews(capture: XcodeTestGraph, grouped: UIFeatureMappings, root: URL, base: String,
+                                          rule: HelperOwnershipRule) throws {
     // A capture may have compiled archive-substituted bytes. The Git copy
     // alone cannot verify which declarations belonged to the compiled target.
     var substituted = capture
@@ -263,13 +327,24 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
     #expect(substitutedReview.proposed?.valid == false)
     #expect(substitutedReview.proposed?.errors.contains { $0.contains("Package.swift") } == true)
 
-    let localProject = root.appendingPathComponent("Other/Mobile/Fixture.xcodeproj")
-    try FileManager.default.createDirectory(at: localProject, withIntermediateDirectories: true)
-    try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("Sparse"), withDestinationURL: root.appendingPathComponent("Other"))
-    let redirected = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root, base: base, scopes: scopes)
-    #expect(redirected.runComparison?.scopes["ui"]?.delta.removed == [calendar])
+    var typo = grouped
+    typo.helperOwnershipRules?[0].declaration = "Notes.missingHelper"
+    let typoReview = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: typo, repository: root, base: base)
+    #expect(typoReview.proposed?.valid == false)
+    #expect(typoReview.proposed?.errors.contains { $0.contains("Notes.missingHelper") && $0.contains("Package.swift") } == true)
 
-    let originalReceipt = capture.buildArtifact?.headOnlyBuildEvidence?.gitExport
+    // A member found in a sibling target source cannot satisfy the named file.
+    var misplaced = grouped, extraSource = capture
+    extraSource.targets[0].sourceFiles.insert("Reset.swift")
+    extraSource.sources["UI:Reset.swift"] = .parse("func resetReceiptStore() {}\n", path: "Reset.swift", module: "UI")
+    misplaced.helperOwnershipRules?[0].source = "Reset.swift"
+    let misplacedReview = try MappingMaintenance.reviewHeadOnly(graph: extraSource, proposed: misplaced, repository: root, base: base)
+    #expect(misplacedReview.proposed?.errors.contains { $0.contains("Package.swift") && $0.contains("Reset.swift") && $0.contains(rule.declaration) } == true)
+}
+
+private func verifyHistoricalOwnership(capture: XcodeTestGraph, grouped: UIFeatureMappings, root: URL, base: String,
+                                       scopes: SelectionScopes, rule: HelperOwnershipRule, calendar: String) throws {
+    var capture = capture
     let head = try #require(capture.buildArtifact?.revision)
     func receipt(for ref: String) throws -> CapturedGitExport {
         let revision = try GitChanges.revision(ref, at: root)
@@ -290,46 +365,6 @@ private func verifyFixtureStateReview(current: XcodeTestGraph, evidence: XcodeHe
     capture.buildArtifact?.headOnlyBuildEvidence?.gitExport = try receipt(for: base + "^^")
     let manifest = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root, base: base + "^^")
     #expect(manifest.proposed?.errors.contains { $0.contains("Changed build, resource or policy input") && $0.contains("Package.swift") } == true)
-    capture.buildArtifact?.headOnlyBuildEvidence?.gitExport = originalReceipt
-    var typo = grouped
-    typo.helperOwnershipRules?[0].declaration = "Notes.missingHelper"
-    let typoReview = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: typo, repository: root, base: base)
-    #expect(typoReview.proposed?.valid == false)
-    #expect(typoReview.proposed?.errors.contains { $0.contains("Notes.missingHelper") && $0.contains("Package.swift") } == true)
-
-    // A member found in a sibling target source cannot satisfy the named file.
-    var misplaced = grouped, extraSource = capture
-    extraSource.targets[0].sourceFiles.insert("Reset.swift")
-    extraSource.sources["UI:Reset.swift"] = .parse("func resetReceiptStore() {}\n", path: "Reset.swift", module: "UI")
-    misplaced.helperOwnershipRules?[0].source = "Reset.swift"
-    let misplacedReview = try MappingMaintenance.reviewHeadOnly(graph: extraSource, proposed: misplaced, repository: root, base: base)
-    #expect(misplacedReview.proposed?.errors.contains { $0.contains("Package.swift") && $0.contains("Reset.swift") && $0.contains(rule.declaration) } == true)
-
-    for policy in [reset, staleReset] {
-        // Reset.swift is committed but outside the capture's compiler inputs.
-        let audit = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: policy, repository: root, base: base)
-        let pin = policy.fixtureStates?["note"]?.resetSources?["Reset.swift"]
-        let matches = pin == evidence.runtimeBoundaryEvidence?.sourceBlobIDs["Reset.swift"]
-        #expect(audit.proposed?.valid == matches)
-        #expect(audit.proposed?.errors.contains { $0.contains("Reset.swift") } == !matches)
-    }
-
-    capture.mappings = nil
-    capture.mappingLoadError = "Malformed JSON"
-    let loadError = "Invalid UI mappings: Malformed JSON"
-    capture.diagnostics.append(loadError)
-    let repair = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root,
-                                                      base: base, scopes: scopes)
-    let repaired = try #require(repair.preview)
-    #expect(repair.proposed?.valid == true)
-    #expect(repaired.before.diagnostics.contains { $0.message.contains(loadError) })
-    #expect(!repaired.after.diagnostics.contains { $0.message.contains(loadError) })
-    #expect(repaired.after.selectedTests == preview.after.selectedTests)
-    #expect(repaired.after.selectionScopes?.first?.report.selectedTests == expected)
-    #expect(capture.mappingLoadError == "Malformed JSON")
-    capture.diagnostics.append("Unresolved compiler input")
-    capture.applyReviewMappings(grouped)
-    #expect(capture.diagnostics.contains("Unresolved compiler input"))
 }
 
 @Test(arguments: ["surviving", "historical only", "compiler only", "private wrappers", "compiled wrapper caller",
