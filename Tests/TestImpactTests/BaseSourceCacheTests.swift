@@ -103,7 +103,11 @@ private struct SourceRepository {
     _ = try repo.git(["config", "filter.Asset.Local.required", "true"])
     let composed = "Caf\u{00e9}", decomposed = "Cafe\u{0301}"
     try repo.write(".git/info/attributes", "Plain.xcconfig filter=Asset.Local\nAdded.swift filter=" + composed + "\nwindows.bat filter=" + decomposed + "\n")
-    _ = try repo.git(["config", "filter." + decomposed + ".smudge", "cat"])
+    // Set the raw subsection spelling directly because some Git clients normalize argv.
+    let configFile = repo.root.appendingPathComponent(".git/config")
+    var contents = try Data(contentsOf: configFile)
+    contents.append(Data(("\n[filter \"" + decomposed + "\"]\n  smudge = cat\n").utf8))
+    try contents.write(to: configFile)
     let required = try XcodeBaseSourceCache(root: repo.root, base: head)
     let configured = try required.exportedInputs()
     #expect(configured.revisionDependent.contains("Plain.xcconfig"))

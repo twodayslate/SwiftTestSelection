@@ -232,9 +232,13 @@ final class XcodeBaseSourceCache {
                 inputs.transformed.insert(path)
             }
         }
-        for (driver, paths) in filterPaths where try hasExportFilter(driver) {
-            inputs.transformed.formUnion(paths)
-            inputs.revisionDependent.formUnion(paths)
+        if !filterPaths.isEmpty {
+            for driver in try configuredExportFilters() {
+                if let paths = filterPaths[driver] {
+                    inputs.transformed.formUnion(paths)
+                    inputs.revisionDependent.formUnion(paths)
+                }
+            }
         }
         for path in paths {
             if let slash = path.lastIndex(of: "/"), inputs.omitted.contains(String(path[..<slash])) {
@@ -255,18 +259,29 @@ final class XcodeBaseSourceCache {
 
     /// An optional filter without an export command passes its input through. A required
     /// filter may instead prevent export, even if it only has a clean command.
-    private func hasExportFilter(_ name: Data) throws -> Bool {
-        guard let driver = String(data: name, encoding: .utf8) else { return true }
+    private func configuredExportFilters() throws -> Set<Data> {
+        var drivers = Set<Data>()
         for setting in ["smudge", "process", "required"] {
             let flags = setting == "required" ? ["--bool"] : []
-            let result = try CommandRunner.run("git", ["config", "--null"] + flags + ["--get", "filter." + driver + "." + setting],
+            let query = #"^filter\..*\."# + setting + "$"
+            let result = try CommandRunner.run("git", ["config", "--null"] + flags + ["--get-regexp", query],
                                                at: root, allowFailure: true)
             if result.status == 1 { continue }
             guard result.status == 0, result.stdout.last == 0 else { throw ImpactError("Cannot read Git export filter configuration") }
-            let value = result.stdout.dropLast()
-            if setting == "required" ? value.elementsEqual("true".utf8) : !value.isEmpty { return true }
+            // Read raw subsection names from Git. Looking them up as command-line arguments
+            // on macOS can normalize their spelling. For each key the last assignment wins.
+            var enabled = Set<Data>()
+            for record in result.stdout.split(separator: 0) {
+                let key = record.prefix { $0 != 10 }
+                let driver = Data(key.dropFirst("filter.".utf8.count).dropLast(1 + setting.utf8.count))
+                let value = record.dropFirst(key.count + 1)
+                if setting == "required" ? value.elementsEqual("true".utf8) : !value.isEmpty || key.count == record.count {
+                    enabled.insert(driver)
+                } else { enabled.remove(driver) }
+            }
+            drivers.formUnion(enabled)
         }
-        return false
+        return drivers
     }
 
     /// Git searches blobs directly, so a repository-wide attribute does not
