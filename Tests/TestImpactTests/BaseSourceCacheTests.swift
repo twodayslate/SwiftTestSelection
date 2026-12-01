@@ -150,6 +150,49 @@ private struct SourceRepository {
     }
 }
 
+@Test func onlyCompleteGitMarkersAffectArchiveEvidence() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    let contents = [
+        "Prefix.xcconfig": "// A dollar $ before the prefix doesn't close it: $Format:\n",
+        "Multiline.xcconfig": "$Format:first\n%H$",
+        "Binary.xcconfig": "\0$Format:%H\0$",
+        "Empty.xcconfig": "$Format:$",
+        "Encoded.xcconfig": "// $Format:%H日",
+        "Prefix.swift": "// $Identity\n// $Id:\n// $",
+        "Foreign.swift": "// $Id: other system 123 $",
+        "Later.swift": "// $Identifier followed by $Id$",
+        "Expanded.swift": "// $Id: original $",
+    ]
+    for (path, text) in contents { try repo.write(path, text) }
+    // Stage raw blobs before enabling conversions. ISO-2022-JP introduces a dollar
+    // when switching character sets, which closes the historical format marker.
+    _ = try repo.git(["add", "."])
+    try repo.write(".gitattributes", "Encoded.xcconfig working-tree-encoding=ISO-2022-JP\n")
+    _ = try repo.git(["add", ".gitattributes"])
+    _ = try repo.git(["commit", "-qm", "encoded"])
+    let base = try repo.git(["rev-parse", "HEAD"])
+    _ = try repo.git(["rm", ".gitattributes"])
+    _ = try repo.git(["commit", "-qm", "raw"])
+    let head = try repo.git(["rev-parse", "HEAD"])
+    try repo.write(".git/info/attributes", "*.xcconfig export-subst\n*.swift ident\n")
+    let output = repo.root.appendingPathComponent("archive")
+    try GitChanges.export(base: head, from: repo.root, into: output)
+    let changed = Set(try contents.filter { path, text in
+        try Data(contentsOf: output.appendingPathComponent(path)) != Data(text.utf8)
+    }.keys)
+    #expect(changed == ["Multiline.xcconfig", "Binary.xcconfig", "Empty.xcconfig", "Later.swift", "Expanded.swift"])
+    let evidence = try XcodeBaseSourceCache(root: repo.root, base: head).exportedInputs()
+    #expect(evidence.transformed == changed)
+    #expect(evidence.revisionDependent == changed.filter { $0.hasSuffix(".xcconfig") })
+    let historical = repo.root.appendingPathComponent("base-export")
+    try GitChanges.export(base: base, from: repo.root, into: historical)
+    let encoded = try Data(contentsOf: historical.appendingPathComponent("Encoded.xcconfig"))
+    #expect(encoded.range(of: Data(base.utf8)) != nil)
+    let receipt = try CapturedGitExport.capture(root: repo.root, revision: head, baseRevision: base, source: output)
+    #expect(receipt.comparison?.buildInputs?.contains("Encoded.xcconfig") == true)
+}
+
 @Test func filterDriverNamesRemainDistinctFromGitAttributeStates() throws {
     let repo = try SourceRepository()
     defer { try? FileManager.default.removeItem(at: repo.root) }
@@ -170,10 +213,15 @@ private struct SourceRepository {
     try repo.write("extra-attributes", "Inputs/G filter=unset\n")
     _ = try repo.git(["config", "core.attributesFile", "extra-attributes"])
     let index = try repo.git(["write-tree"])
+    try repo.write(".git/hooks/post-index-change", "#!/bin/sh\ntouch index-hook-ran\n")
+    try FileManager.default.setAttributes([.posixPermissions: 0o755],
+        ofItemAtPath: repo.root.appendingPathComponent(".git/hooks/post-index-change").path)
+    _ = try repo.git(["config", "core.hooksPath", ".git/hooks"])
     let prior = try XcodeBaseSourceCache(root: repo.root, base: base).exportedInputs()
     let current = try XcodeBaseSourceCache(root: repo.root, base: head).exportedInputs()
     #expect(prior.revisionDependent == ["Inputs/B", "Inputs/D", "Inputs/E", "Inputs/F", "Inputs/G"])
     #expect(current.revisionDependent == ["Inputs/A", "Inputs/C", "Inputs/E", "Inputs/G"])
+    #expect(!FileManager.default.fileExists(atPath: repo.root.appendingPathComponent("index-hook-ran").path))
     #expect(try repo.git(["write-tree"]) == index)
 }
 

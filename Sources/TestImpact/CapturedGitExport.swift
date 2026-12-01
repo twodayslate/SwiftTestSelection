@@ -56,12 +56,15 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
             inputs.formUnion(head.revisionDependent)
         }
         // Compare actual exported bytes for ordinary conversions such as CRLF, encoding and ident.
+        // A conversion at base can introduce a format delimiter even when head exports raw bytes.
         // Never run a historical external filter to obtain that evidence.
-        let comparable = result.modified.filter { !inputs.contains($0) && !base.omitted.contains($0) &&
+        let conversions = Set(result.modified).union(base.transformed.subtracting(base.revisionDependent))
+            .union(head.transformed.subtracting(head.revisionDependent))
+        let comparable = conversions.filter { present.contains($0) && !inputs.contains($0) && !base.omitted.contains($0) &&
             !base.revisionDependent.contains($0) && !head.revisionDependent.contains($0) &&
             baseTree.regularBlobs[$0] != nil }
-        let stable = (try? matchingExports(paths: comparable, base: baseRevision, root: root, headSource: source)) ?? []
-        inputs.formUnion(Set(result.modified).subtracting(stable))
+        let stable = (try? matchingExports(paths: comparable.sorted(), base: baseRevision, root: root, headSource: source)) ?? []
+        inputs.formUnion(conversions.subtracting(stable))
         result.revisionDependent = head.revisionDependent.sorted()
         result.comparison = Comparison(baseRevision: baseRevision, unverifiedSources: unverified.filter { $0.hasSuffix(".swift") }.sorted(),
                                        buildInputs: inputs.sorted())
