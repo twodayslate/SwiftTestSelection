@@ -43,6 +43,9 @@ public struct FileChange: Codable, Sendable {
 }
 
 public enum GitChanges {
+    // Selection must see gitlinks even when local config or .gitmodules hides them from ordinary diffs.
+    static let comparisonDiff = ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--submodule=short"]
+
     public static func repositoryRoot(at package: URL) throws -> URL {
         let path = try CommandRunner.run("git", ["rev-parse", "--show-toplevel"], at: package).text
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -56,7 +59,7 @@ public enum GitChanges {
 
     /// Diff base against the current worktree, including staged and untracked files.
     public static func read(base: String, at root: URL) throws -> [FileChange] {
-        let tracked = try CommandRunner.run("git", ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", base, "--"], at: root).stdout
+        let tracked = try CommandRunner.run("git", comparisonDiff + ["--no-renames", "--name-only", "-z", base, "--"], at: root).stdout
         let untracked = try CommandRunner.run("git", ["ls-files", "--others", "--exclude-standard", "-z"], at: root).stdout
         let newPaths = Set(untracked.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
             .filter { !$0.split(separator: "/").contains(".build") })
@@ -76,7 +79,7 @@ public enum GitChanges {
                 }
                 return change
             }
-            let diff = try CommandRunner.run("git", ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=0", base, "--", path], at: root).text
+            let diff = try CommandRunner.run("git", comparisonDiff + ["--no-renames", "--unified=0", base, "--", path], at: root).text
             return parseHunks(diff, path: path)
         }
     }

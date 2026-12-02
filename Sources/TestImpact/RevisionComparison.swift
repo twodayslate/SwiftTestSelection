@@ -25,7 +25,7 @@ struct RevisionComparison {
 
 extension GitChanges {
     static func changedPaths(base: String, head: String, at root: URL) throws -> [String] {
-        let names = try CommandRunner.run("git", ["diff", "--no-ext-diff", "--no-textconv", "--no-renames",
+        let names = try CommandRunner.run("git", comparisonDiff + ["--no-renames",
             "--name-only", "-z", base, head, "--"], at: root).stdout
         return names.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
     }
@@ -35,11 +35,11 @@ extension GitChanges {
         var changes: [FileChange]
         if let head {
             changes = try changedPaths(base: base, head: head, at: root).map { path in
-                let diff = try CommandRunner.run("git", ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=0"] + revisions + ["--", path], at: root).text
+                let diff = try CommandRunner.run("git", comparisonDiff + ["--no-renames", "--unified=0"] + revisions + ["--", path], at: root).text
                 return parseHunks(diff, path: path)
             }
         } else { changes = try read(base: base, at: root) }
-        let status = try CommandRunner.run("git", ["diff", "--no-ext-diff", "--no-textconv", "--find-renames=100%", "--name-status", "-z"] + revisions + ["--"], at: root).stdout
+        let status = try CommandRunner.run("git", comparisonDiff + ["--find-renames=100%", "--name-status", "-z"] + revisions + ["--"], at: root).stdout
             .split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
         var moves: [String: String] = [:]
         var index = 0

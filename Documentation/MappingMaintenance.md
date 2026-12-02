@@ -105,7 +105,10 @@ exclusions when each revision exports its original Git blob bytes. For build
 inputs, an ordinary conversion such as CRLF can also be verified by comparing
 the exported bytes across revisions. A Git path absent from both exports can
 be added, deleted, edited, or change type without affecting historical target
-membership. The ownership audit uses the recorded omissions for these paths.
+membership when its enclosing directories also keep the same visibility. The
+ownership audit checks for empty directories that Git exports after ignoring
+their contents. A directory added to or removed from the export appears in
+the build inputs with a trailing slash when no exported file accounts for it.
 A visible deletion, symlink change, or move can still require historical
 evidence. Test selection continues to evaluate the full Git change.
 
@@ -128,9 +131,13 @@ value `set` to either leaves the marker bytes intact. The same distinction
 applies to `export-ignore`: a file or directory with `export-ignore=set`
 remains in the archive.
 
-Version 4 export comparisons check directory-only Git attributes on submodules.
-Version 3 comparisons remain usable. If an ancestor's attributes changed, an
-older capture may lack evidence of a submodule's original archive visibility.
+Version 5 export comparisons record changes to empty directories. Versions 3
+and 4 can require a matching base graph or a new capture when the Git trees
+and recorded file evidence leave a directory's visibility uncertain.
+Selection includes submodule changes even when the checkout configures Git
+to hide them. Version 4 also checks directory-only attributes on submodules.
+A version 3 capture may lack evidence of a submodule's original visibility
+when an ancestor's attributes changed.
 Supply a matching base graph for the audit or recapture to enable exclusions.
 Comparisons older than version 3 could miss substitutions in encoded files or Unicode paths. Recapture
 with the requested base to enable helper ownership exclusions. Until then the

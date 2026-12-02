@@ -15,8 +15,8 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
 
     /// Evidence observed in the original checkout, including attributes that affected only the base.
     struct Comparison: Codable, Equatable, Sendable {
-        // Version 4 checks directory-only attributes on historical Git submodules.
-        static let currentVersion = 4
+        // Version 5 also records directory entries exported without any files.
+        static let currentVersion = 5
         var version: Int? = currentVersion
         let baseRevision: String
         let unverifiedSources: [String]
@@ -60,7 +60,26 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
         let baseVisible = baseTree.paths.subtracting(base.omitted), headVisible = tree.paths.subtracting(headOmitted)
         var inputs = base.omitted.intersection(headVisible)
         inputs.formUnion(headOmitted.intersection(baseVisible))
-        if baseRevision != revision { inputs.formUnion(dependent) }
+        if baseRevision != revision {
+            inputs.formUnion(dependent)
+            // A visible leaf already accounts for its ancestors. Git can also emit
+            // directories whose children were all ignored. Compare those entries
+            // against the actual head export before dismissing the hidden files.
+            let parents = GitSourceTree.ancestorDirectories(of: baseVisible.union(headVisible))
+            let baseDirectories = baseTree.directories.subtracting(parents)
+            let headDirectories = tree.directories.intersection(entries).subtracting(parents)
+            let roots = baseDirectories.filter { path in
+                GitSourceTree.parent(of: path).map(baseDirectories.contains) != true
+            }
+            var exportedAtBase = Set<String>()
+            try GitChanges.withExportedPaths(roots, revision: baseRevision, root: root) { _, directory in
+                let exported = try FileManager.default.subpathsOfDirectory(atPath: directory.path)
+                exportedAtBase.formUnion(baseDirectories.intersection(exported))
+            }
+            var changed = exportedAtBase.symmetricDifference(headDirectories)
+            changed.formUnion(baseTree.respelledDirectories(comparedWith: tree).intersection(exportedAtBase).intersection(headDirectories))
+            inputs.formUnion(changed.map { $0 + "/" })
+        }
 
         // Ordinary conversions depend on the blob and its attributes. Reuse a raw head
         // export only for the same spelling, blob and attribute files. An encoding can
@@ -87,6 +106,34 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
         result.comparison = Comparison(baseRevision: baseRevision, unverifiedSources: unverified.filter { $0.hasSuffix(".swift") }.sorted(),
                                        buildInputs: inputs.sorted(), omittedTreeChanges: omittedChanges)
         return result
+    }
+
+    /// Versions 3 and 4 recorded leaf exceptions only. Replay cannot recover the
+    /// capture checkout's directory attributes. A verified leaf establishes its
+    /// directory's presence, and an unchanged tree shape and attribute scope
+    /// preserve directory visibility even where all the leaves were hidden.
+    func legacyDirectoryInputs(base: GitSourceTree, head: GitSourceTree, comparison: Comparison,
+                               changedPaths: Set<String>) -> Set<String> {
+        let headFiles = Set(head.regularBlobs.keys).subtracting(omitted)
+        let baseFiles = Set(base.regularSwiftBlobs.keys).subtracting(comparison.unverifiedSources)
+        let known = GitSourceTree.ancestorDirectories(of: headFiles.union(baseFiles))
+        let directories = base.directories.union(head.directories).subtracting(known)
+        guard !directories.isEmpty else { return [] }
+
+        // Git emits pending directory entries when it visits a leaf, even an
+        // export-ignored one. An ignored subtree can prevent that visit.
+        let baseParents = Set(base.paths.compactMap(GitSourceTree.parent))
+        let headParents = Set(head.paths.compactMap(GitSourceTree.parent))
+        let respelled = base.respelledDirectories(comparedWith: head)
+        let shape = baseParents.symmetricDifference(headParents).union(base.directories.symmetricDifference(head.directories)).union(respelled)
+        let attributes = changedPaths.filter { $0 == ".gitattributes" || $0.hasSuffix("/.gitattributes") }
+        let scopes = attributes.map { String($0.dropLast(".gitattributes".count)) }
+        let affected = shape.union(GitSourceTree.ancestorDirectories(of: shape.union(attributes)))
+        return Set(directories.compactMap { path in
+            if respelled.contains(path) || scopes.contains(where: { path.hasPrefix($0) }) { return path + "/" }
+            if baseParents.contains(path), headParents.contains(path) { return nil }
+            return affected.contains(path) ? path + "/" : nil
+        })
     }
 
     private static func compareBaseExport(blobs: [String: String], base: String, root: URL, headSource: URL,

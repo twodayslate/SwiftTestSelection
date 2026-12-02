@@ -16,6 +16,30 @@ struct GitSourceTree {
     /// Keep the original path bytes and entry mode as well as the blob ID.
     private(set) var attributeFiles: [Data: Data] = [:]
 
+    static func parent(of path: String) -> String? {
+        path.lastIndex(of: "/").map { String(path[..<$0]) }
+    }
+
+    static func ancestorDirectories(of paths: Set<String>) -> Set<String> {
+        var directories = Set<String>()
+        for path in paths {
+            var parent = parent(of: path)
+            while let directory = parent, directories.insert(directory).inserted {
+                parent = Self.parent(of: directory)
+            }
+        }
+        return directories
+    }
+
+    /// Swift considers canonically equivalent strings equal. Git's attribute
+    /// patterns and tree entries distinguish their original UTF-8 spellings.
+    func respelledDirectories(comparedWith other: Self) -> Set<String> {
+        directories.filter { path in
+            guard let index = other.directories.firstIndex(of: path) else { return false }
+            return !path.utf8.elementsEqual(other.directories[index].utf8)
+        }
+    }
+
     static func read(revision: String, root: URL) throws -> Self? {
         let listing = try CommandRunner.run("git", ["ls-tree", "-r", "-t", "-z", revision, "--"], at: root, allowFailure: true)
         return listing.status == 0 ? Self(listing.stdout) : nil
@@ -135,14 +159,14 @@ final class XcodeBaseSourceCache {
     func ownershipEvidence(headRevision: String, capturedExport: CapturedGitExport?) throws -> HeadOnlyRuntimeSourceEvidence {
         if let (receipt, result) = ownershipComparisons[headRevision], receipt == capturedExport { return result }
         var result = try runtimeEvidence(headRevision: headRevision)
-        if let pair = capturedExport?.comparison {
-            if pair.version != 3 && pair.version != CapturedGitExport.Comparison.currentVersion {
+        if let capturedExport, let pair = capturedExport.comparison {
+            if !(3...CapturedGitExport.Comparison.currentVersion).contains(pair.version ?? 0) {
                 result.archiveFailure = "Recapture with the requested base to verify the original Git export paths."
             } else if let inputs = pair.buildInputs, pair.baseRevision == result.baseRevision {
                 result.unverifiedArchiveSources = Set(pair.unverifiedSources)
                 if let changes = result.membershipChanges {
                     let captured = Set(pair.omittedTreeChanges ?? []).subtracting(inputs).intersection(result.changedPaths)
-                    let omittedAdditions = changes.added.intersection(capturedExport?.omitted ?? [])
+                    let omittedAdditions = changes.added.intersection(capturedExport.omitted)
                     result.omittedTreeChanges = captured.union(omittedAdditions)
                     // A base-only transformed source always contributed a build input.
                     // The other reason a v3 comparison marked it unverified was omission.
@@ -155,6 +179,13 @@ final class XcodeBaseSourceCache {
                 if pair.version == 3, let changes = result.membershipChanges {
                     result.archiveBuildInputs?.subtract(changes.gitlinksWithStableVisibility)
                     result.archiveBuildInputs?.formUnion(changes.legacyGitlinkInputs.subtracting(result.omittedTreeChanges))
+                }
+                if pair.version == 3 || pair.version == 4 {
+                    guard let base = try sourceTree(), let head = try GitSourceTree.read(revision: headRevision, root: root) else {
+                        throw ImpactError("Missing Git directory inventory for the historical export")
+                    }
+                    result.archiveBuildInputs?.formUnion(capturedExport.legacyDirectoryInputs(base: base, head: head,
+                        comparison: pair, changedPaths: result.changedPaths))
                 }
             } else if pair.buildInputs == nil {
                 result.archiveFailure = "The original Git export could not be verified. Recapture the head to check ownership."
