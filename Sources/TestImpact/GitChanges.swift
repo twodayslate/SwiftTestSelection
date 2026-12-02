@@ -102,9 +102,10 @@ public enum GitChanges {
         return change
     }
 
-    static func export(base: String, from root: URL, into destination: URL, paths: [String] = []) throws {
+    static func export(base: String, from root: URL, into destination: URL, paths: [String] = [], config: URL? = nil) throws {
         // An archive leaves the user's checkout and Git worktree registry untouched.
-        let args = ["--literal-pathspecs", "archive", "--format=tar", base, "--"]
+        let args = (config.map { ["-c", "include.path=" + $0.path] } ?? []) +
+            ["--literal-pathspecs", "archive", "--format=tar", base, "--"]
         let archive: Data
         if paths.isEmpty {
             archive = try CommandRunner.run("git", args, at: root).stdout
@@ -117,5 +118,28 @@ public enum GitChanges {
         }
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         _ = try CommandRunner.run("tar", ["-xf", "-", "-C", destination.path], at: root, input: archive)
+    }
+
+    /// Keep each archive within Git's argument limit and give it its own directory
+    /// so a previously extracted path cannot establish presence in a later batch.
+    static func withExportedPaths(_ paths: Set<String>, revision: String, root: URL, config: URL? = nil,
+                                  _ inspect: ([String], URL) throws -> Void) throws {
+        var batch: [String] = [], bytes = 0
+        func inspectBatch() throws {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            try export(base: revision, from: root, into: directory, paths: batch, config: config)
+            try inspect(batch, directory)
+        }
+        for path in paths.sorted() {
+            if bytes + path.utf8.count > 32_768 && !batch.isEmpty {
+                try inspectBatch()
+                batch.removeAll()
+                bytes = 0
+            }
+            batch.append(path)
+            bytes += path.utf8.count + 1
+        }
+        if !batch.isEmpty { try inspectBatch() }
     }
 }

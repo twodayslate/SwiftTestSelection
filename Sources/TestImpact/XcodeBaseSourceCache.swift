@@ -132,7 +132,15 @@ final class XcodeBaseSourceCache {
                 result.archiveFailure = "Recapture with the requested base to verify the original Git export paths."
             } else if let inputs = pair.buildInputs, pair.baseRevision == result.baseRevision {
                 result.unverifiedArchiveSources = Set(pair.unverifiedSources)
-                result.archiveBuildInputs = Set(inputs)
+                var buildInputs = Set(inputs)
+                // Early v3 receipts listed an ignored addition as a build input.
+                // The captured head omission and pinned base tree prove it was
+                // absent from both exports, even in a differently configured clone.
+                let omittedInputs = buildInputs.intersection(capturedExport?.omitted ?? [])
+                if !omittedInputs.isEmpty, let baseTree = try sourceTree() {
+                    buildInputs.subtract(omittedInputs.subtracting(baseTree.paths))
+                }
+                result.archiveBuildInputs = buildInputs
             } else if pair.buildInputs == nil {
                 result.archiveFailure = "The original Git export could not be verified. Recapture the head to check ownership."
             } else {
@@ -177,7 +185,7 @@ final class XcodeBaseSourceCache {
     /// A raw historical blob cannot establish declarations in a source that Git
     /// rewrites or omits on export. Query attributes against the pinned tree,
     /// even when the working checkout has different attributes.
-    func exportedInputs(knownPresent: Set<String> = []) throws -> GitArchiveInputs {
+    func exportedInputs(knownPresent: Set<String> = [], capturedOmissions: Set<String>? = nil) throws -> GitArchiveInputs {
         guard let revision, let tree = try sourceTree() else { throw ImpactError("Missing historical Git source inventory") }
         // Git evaluates export-ignore on each directory while descending the tree.
         // check-attr on a leaf alone does not report an ignored ancestor.
@@ -210,7 +218,7 @@ final class XcodeBaseSourceCache {
             let git = try loadTemporaryIndex(index, revision: revision)
             result = try CommandRunner.run("env", git + ["check-attr", "--cached"] + flags, at: root, input: input)
         }
-        var inputs = GitArchiveInputs()
+        var inputs = GitArchiveInputs(omitted: capturedOmissions ?? [])
         guard !result.stdout.isEmpty else { return inputs }
         let fields = result.stdout.dropLast().split(separator: 0, omittingEmptySubsequences: false)
         guard result.stdout.last == 0, fields.count.isMultiple(of: 3) else {
@@ -229,7 +237,7 @@ final class XcodeBaseSourceCache {
                 continue
             }
             if attribute == "export-ignore" {
-                if value == "set" { inputs.omitted.insert(path) }
+                if capturedOmissions == nil, value == "set" { inputs.omitted.insert(path) }
                 continue
             }
             guard tree.paths.contains(path), !tree.nonRegularPaths.contains(path) else { continue }
@@ -241,8 +249,8 @@ final class XcodeBaseSourceCache {
                 inputs.transformed.insert(path)
             }
         }
-        if !filterPaths.isEmpty {
-            let active = try configuredExportFilters().intersection(filterPaths.keys)
+        let active = filterPaths.isEmpty ? [] : try configuredExportFilters().intersection(filterPaths.keys)
+        if !active.isEmpty {
             let reservedNames = ["set", "unset", "unspecified"].filter { active.contains(Data($0.utf8)) }
             // check-attr prints the same bytes for boolean states and these literal values.
             let literalPaths = try pathsMatchingAttributes(reservedNames.map { "filter=" + $0 }, revision: revision)
@@ -255,15 +263,19 @@ final class XcodeBaseSourceCache {
                 inputs.revisionDependent.formUnion(paths)
             }
         }
-        for path in paths {
-            if let slash = path.lastIndex(of: "/"), inputs.omitted.contains(String(path[..<slash])) {
-                inputs.omitted.insert(path)
+        if capturedOmissions == nil {
+            for path in paths {
+                if let slash = path.lastIndex(of: "/"), inputs.omitted.contains(String(path[..<slash])) {
+                    inputs.omitted.insert(path)
+                }
             }
+            // check-attr prints "set" for both a boolean and the literal string.
+            // Ask the archiver about the remaining candidates, including children
+            // of directories matched by directory-only rules.
+            let candidates = inputs.omitted.intersection(tree.paths).subtracting(knownPresent)
+            let drivers = active.filter { !(filterPaths[$0] ?? []).isDisjoint(with: candidates) }
+            inputs.omitted = try archiveOmissions(candidates, revision: revision, disabling: drivers)
         }
-        // A directory rule written as export-ignore=set is a literal value. An
-        // observed regular file proves it and its parents survived the archive.
-        inputs.omitted.formIntersection(tree.paths)
-        inputs.omitted.subtract(knownPresent)
         for (marker, candidates) in markerCandidates {
             let matches = try archiveMarkerPaths(marker, candidates: candidates.subtracting(inputs.omitted), tree: tree)
             guard !matches.isEmpty else { continue }
@@ -276,6 +288,35 @@ final class XcodeBaseSourceCache {
         inputs.transformed.subtract(inputs.omitted)
         inputs.revisionDependent.subtract(inputs.omitted)
         return inputs
+    }
+
+    /// File presence depends on export-ignore before any content conversion.
+    /// Disable external drivers for this inventory. An active driver on a
+    /// surviving file is still recorded as opaque by exportedInputs.
+    private func archiveOmissions(_ candidates: Set<String>, revision: String, disabling drivers: Set<Data>) throws -> Set<String> {
+        let config = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { if !drivers.isEmpty { try? FileManager.default.removeItem(at: config) } }
+        if !drivers.isEmpty {
+            var settings = Data()
+            for driver in drivers {
+                guard !driver.contains(10), !driver.contains(13) else {
+                    throw ImpactError("Cannot isolate a multiline Git export filter name")
+                }
+                settings.append(contentsOf: "[filter \"".utf8)
+                for byte in driver {
+                    if byte == 34 || byte == 92 { settings.append(92) }
+                    settings.append(byte)
+                }
+                settings.append(contentsOf: "\"]\n\tsmudge =\n\tprocess =\n\trequired = false\n".utf8)
+            }
+            try settings.write(to: config)
+        }
+        var omitted = candidates
+        try GitChanges.withExportedPaths(candidates, revision: revision, root: root, config: drivers.isEmpty ? nil : config) { batch, directory in
+            let entries = Set(try FileManager.default.subpathsOfDirectory(atPath: directory.path))
+            omitted.subtract(entries.intersection(batch))
+        }
+        return omitted
     }
 
     /// An optional filter without an export command passes its input through. A required

@@ -32,12 +32,14 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
     static func capture(root: URL, revision: String, baseRevision: String, source: URL) throws -> Self {
         let cache = try XcodeBaseSourceCache(root: root, base: revision)
         guard let tree = try cache.sourceTree() else { throw ImpactError("Missing Git source inventory for capture") }
-        var result = try read(blobs: tree.regularBlobs, source: source)
+        let entries = Set(try FileManager.default.subpathsOfDirectory(atPath: source.path))
+        var result = try read(blobs: tree.regularBlobs, source: source, present: entries)
         let historical = try XcodeBaseSourceCache(root: root, base: baseRevision)
         guard let baseTree = try historical.sourceTree() else { throw ImpactError("Missing base export inventory") }
         let omitted = Set(result.omitted)
         let present = Set(tree.regularBlobs.keys).subtracting(omitted)
-        let head = try cache.exportedInputs(knownPresent: present)
+        let headOmitted = tree.paths.subtracting(entries)
+        let head = try cache.exportedInputs(capturedOmissions: headOmitted)
         // For paths present under the same spelling in both trees, identical attribute
         // files select the same directory and file exclusions in this checkout.
         let basePresent: Set<String>
@@ -50,9 +52,11 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
         let base = try historical.exportedInputs(knownPresent: basePresent)
         let headModified = Set(result.modified)
         let dependent = base.revisionDependent.union(head.revisionDependent)
-        var unverified = base.omitted.union(omitted).union(headModified).union(dependent)
-        var inputs = base.omitted.intersection(baseTree.regularBlobs.keys).symmetricDifference(omitted)
-        inputs.formUnion(base.omitted.intersection(baseTree.nonRegularPaths).symmetricDifference(head.omitted.intersection(tree.nonRegularPaths)))
+        var unverified = base.omitted.union(headOmitted).union(headModified).union(dependent)
+        // Raw additions and deletions are checked by the Git comparison. An
+        // omission changes visibility only if the other revision exported the path.
+        var inputs = base.omitted.intersection(tree.paths.subtracting(headOmitted))
+        inputs.formUnion(headOmitted.intersection(baseTree.paths.subtracting(base.omitted)))
         if baseRevision != revision { inputs.formUnion(dependent) }
 
         // Ordinary conversions depend on the blob and its attributes. Reuse a raw head
@@ -77,41 +81,28 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
                                           present: Set<String>, headModified: Set<String>) throws
         -> (modified: Set<String>, identical: Set<String>) {
         var modified = Set<String>(), identical = Set<String>()
-        var batch: [String: String] = [:], bytes = 0
-        func compareBatch() throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            try GitChanges.export(base: base, from: root, into: directory, paths: batch.keys.sorted())
-            let exported = try read(blobs: batch, source: directory)
+        try GitChanges.withExportedPaths(Set(blobs.keys), revision: base, root: root) { batch, directory in
+            let subset = Dictionary(uniqueKeysWithValues: batch.map { ($0, blobs[$0]!) })
+            let presentAtBase = Set(try FileManager.default.subpathsOfDirectory(atPath: directory.path))
+            let exported = try read(blobs: subset, source: directory, present: presentAtBase)
             // Missing entries cannot authenticate historical syntax or establish equality.
             modified.formUnion(exported.omitted)
             modified.formUnion(exported.modified)
-            let compare = Set(exported.modified).union(headModified.intersection(batch.keys))
+            let compare = Set(exported.modified).union(headModified.intersection(batch))
                 .intersection(present).subtracting(exported.omitted)
             for path in compare {
                 let old = directory.appendingPathComponent(path), new = headSource.appendingPathComponent(path)
                 if try ArtifactFiles.digest(old) == ArtifactFiles.digest(new) { identical.insert(path) }
             }
         }
-        for (path, blob) in blobs.sorted(by: { $0.key < $1.key }) {
-            if bytes + path.utf8.count > 32_768 && !batch.isEmpty {
-                try compareBatch()
-                batch.removeAll()
-                bytes = 0
-            }
-            batch[path] = blob
-            bytes += path.utf8.count + 1
-        }
-        if !batch.isEmpty { try compareBatch() }
         return (modified, identical)
     }
 
-    private static func read(blobs: [String: String], source: URL, sealedFiles: [String: String]? = nil) throws -> Self {
+    private static func read(blobs: [String: String], source: URL, present: Set<String>, sealedFiles: [String: String]? = nil) throws -> Self {
         #if canImport(CryptoKit)
         let source = source.standardizedFileURL.resolvingSymlinksInPath()
         // A lookup by name on a case-insensitive volume can open a different
         // archived file. Establish presence from the directory entries themselves.
-        let present = try sealedFiles.map { Set($0.keys) } ?? Set(FileManager.default.subpathsOfDirectory(atPath: source.path))
         var result = Self(revisionDependent: [])
         for (path, blob) in blobs.sorted(by: { $0.key < $1.key }) {
             if !present.contains(path) { result.omitted.append(path); continue }
@@ -153,7 +144,8 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
         guard manifest.revision == artifact.revision, let tree = try GitSourceTree.read(revision: artifact.revision, root: root) else {
             throw ImpactError("Missing Git inventory for retained source export")
         }
-        var result = try read(blobs: tree.regularBlobs, source: workspace.appendingPathComponent("source"), sealedFiles: manifest.files)
+        var result = try read(blobs: tree.regularBlobs, source: workspace.appendingPathComponent("source"),
+                              present: Set(manifest.files.keys), sealedFiles: manifest.files)
         result.modified += Set(manifest.files.keys).subtracting(tree.paths).sorted()
         return result
     }

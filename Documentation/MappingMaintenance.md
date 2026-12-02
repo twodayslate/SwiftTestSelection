@@ -102,15 +102,21 @@ local Git attributes differ. A substitution that applies only at base can keep
 a test selected. A Swift source with an encoding attribute can support ownership
 exclusions when each revision exports its original Git blob bytes. For build
 inputs, an ordinary conversion such as CRLF can also be verified by comparing
-the exported bytes across revisions. Replaying
-against a different base requires a new capture to apply these exclusions.
+the exported bytes across revisions. An added or deleted path that is absent
+from both exports introduces no archive build input. For an older version 3
+capture, replay can verify an ignored regular-file addition from the captured
+head and the base tree. Recapture if an older comparison flags an ignored
+deletion or symlink addition.
+Replaying against a different base requires a new capture to apply these exclusions.
 
 A configured smudge or process command can change historical build inputs.
 An optional filter with neither command passes the bytes through, including
 when a checkout configures only a clean command. A path with `-filter` also passes
 through, even when a driver is literally named `unset`. Git applies the boolean
 attributes `export-subst` and `ident` when enabled. Assigning the literal
-value `set` to either leaves the marker bytes intact.
+value `set` to either leaves the marker bytes intact. The same distinction
+applies to `export-ignore`: a file or directory with `export-ignore=set`
+remains in the archive.
 
 Head-only graphs require version 3 export comparisons for ownership exclusions.
 Earlier captures could miss substitutions in encoded files or Unicode paths. Recapture

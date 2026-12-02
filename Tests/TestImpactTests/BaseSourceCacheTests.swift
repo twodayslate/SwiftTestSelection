@@ -293,6 +293,67 @@ private struct SourceRepository {
 
 }
 
+@Test func archiveOmissionsOnlyChangeInputsWhenTheOtherRevisionExportsThePath() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    let ignored = repo.root.appendingPathComponent("Ignored")
+    try FileManager.default.createDirectory(at: ignored, withIntermediateDirectories: false)
+    try repo.write("Visible.swift", "struct Visible {}")
+    try repo.write("Hidden.swift", "struct Hidden {}")
+    try repo.write("Ignored/Old.swift", "struct Old {}")
+    try FileManager.default.createSymbolicLink(atPath: ignored.appendingPathComponent("old-link").path,
+                                              withDestinationPath: "../Visible.swift")
+    try repo.write(".gitattributes", "Ignored/ export-ignore\nHidden.swift export-ignore\n")
+    let base = try repo.commit()
+    _ = try repo.git(["rm", "Ignored/Old.swift", "Ignored/old-link"])
+    try FileManager.default.createDirectory(at: ignored, withIntermediateDirectories: true)
+    try repo.write("Ignored/New.swift", "struct New {}")
+    try FileManager.default.createSymbolicLink(atPath: ignored.appendingPathComponent("new-link").path,
+                                              withDestinationPath: "../Visible.swift")
+    try repo.write(".gitattributes", "Ignored/ export-ignore\nVisible.swift export-ignore\n")
+    let head = try repo.commit()
+
+    for (old, new) in [(base, head), (head, base)] {
+        let output = repo.root.appendingPathComponent(new)
+        try GitChanges.export(base: new, from: repo.root, into: output)
+        let receipt = try CapturedGitExport.capture(root: repo.root, revision: new, baseRevision: old, source: output)
+        #expect(receipt.comparison?.buildInputs == ["Hidden.swift", "Visible.swift"])
+        #expect(receipt.comparison?.unverifiedSources == ["Hidden.swift", "Ignored/New.swift", "Ignored/Old.swift", "Visible.swift"])
+    }
+    // Replay a receipt written before ignored additions were distinguished
+    // from paths present at base. A historical conversion still needs evidence.
+    let legacy = CapturedGitExport(omitted: ["Ignored/New.swift", "Visible.swift"],
+        comparison: .init(baseRevision: base, unverifiedSources: ["Ignored/New.swift", "Visible.swift"],
+                          buildInputs: ["Ignored/New.swift", "Visible.swift", "converted.xcconfig"]))
+    let evidence = try XcodeBaseSourceCache(root: repo.root, base: base).ownershipEvidence(headRevision: head, capturedExport: legacy)
+    #expect(evidence.archiveBuildInputs == ["Visible.swift", "converted.xcconfig"])
+}
+
+@Test func historicalArchiveVisibilityUsesGitWithoutRunningContentFilters() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    let directory = repo.root.appendingPathComponent("Inputs")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    try repo.write("Inputs/file", "payload")
+    try FileManager.default.createSymbolicLink(atPath: directory.appendingPathComponent("link").path,
+                                              withDestinationPath: "missing")
+    try repo.write(".gitattributes", "Inputs/ export-ignore=set\nInputs/file filter=driver\n")
+    let visible = try repo.commit()
+    try repo.write(".gitattributes", "Inputs/ export-ignore\nInputs/file filter=driver\n")
+    let hidden = try repo.commit()
+    _ = try repo.git(["config", "filter.driver.smudge", "touch filter-ran && cat"])
+    let marker = repo.root.appendingPathComponent("filter-ran")
+    for (old, new) in [(visible, hidden), (hidden, visible)] {
+        let output = repo.root.appendingPathComponent(new)
+        try GitChanges.export(base: new, from: repo.root, into: output)
+        #expect(FileManager.default.fileExists(atPath: marker.path) == (new == visible))
+        if new == visible { try FileManager.default.removeItem(at: marker) }
+        let capture = try CapturedGitExport.capture(root: repo.root, revision: new, baseRevision: old, source: output)
+        #expect(capture.comparison?.buildInputs == ["Inputs/file", "Inputs/link"])
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+    }
+}
+
 @Test func retainedComparisonSyntaxRequiresTheCapturedHeadBytes() throws {
     let repo = try SourceRepository()
     defer { try? FileManager.default.removeItem(at: repo.root) }
