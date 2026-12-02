@@ -7,6 +7,7 @@ import Foundation
 struct GitSourceTree {
     private(set) var paths = Set<String>()
     private(set) var nonRegularPaths = Set<String>()
+    private(set) var symlinks = Set<String>()
     private(set) var regularBlobs: [String: String] = [:]
     private(set) var regularSwiftBlobs: [String: String] = [:]
 
@@ -37,6 +38,7 @@ struct GitSourceTree {
                 }
             } else {
                 nonRegularPaths.insert(path)
+                if entry.starts(with: "120000 blob ".utf8) { symlinks.insert(path) }
             }
         }
     }
@@ -132,15 +134,17 @@ final class XcodeBaseSourceCache {
                 result.archiveFailure = "Recapture with the requested base to verify the original Git export paths."
             } else if let inputs = pair.buildInputs, pair.baseRevision == result.baseRevision {
                 result.unverifiedArchiveSources = Set(pair.unverifiedSources)
-                var buildInputs = Set(inputs)
-                // Early v3 receipts listed an ignored addition as a build input.
-                // The captured head omission and pinned base tree prove it was
-                // absent from both exports, even in a differently configured clone.
-                let omittedInputs = buildInputs.intersection(capturedExport?.omitted ?? [])
-                if !omittedInputs.isEmpty, let baseTree = try sourceTree() {
-                    buildInputs.subtract(omittedInputs.subtracting(baseTree.paths))
+                if let changes = result.membershipChanges {
+                    let captured = Set(pair.omittedTreeChanges ?? []).subtracting(inputs).intersection(changes.added.union(changes.deleted))
+                    let omittedAdditions = changes.added.intersection(capturedExport?.omitted ?? [])
+                    result.omittedTreeChanges = captured.union(omittedAdditions)
+                    // A base-only transformed source always contributed a build input.
+                    // The other reason a v3 comparison marked it unverified was omission.
+                    if pair.omittedTreeChanges == nil {
+                        result.omittedTreeChanges.formUnion(changes.deleted.intersection(pair.unverifiedSources).subtracting(inputs))
+                    }
                 }
-                result.archiveBuildInputs = buildInputs
+                result.archiveBuildInputs = Set(inputs).subtracting(result.omittedTreeChanges)
             } else if pair.buildInputs == nil {
                 result.archiveFailure = "The original Git export could not be verified. Recapture the head to check ownership."
             } else {

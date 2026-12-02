@@ -27,7 +27,7 @@ USAGE
   swift-test-impact mapping-review --graph FILE [--mappings PROPOSED.json]
                            [--base-graph FILE --changes FILE.json] [--output FILE]
   swift-test-impact mapping-review --graph HEAD.json --mappings PROPOSED.json
-                           --repository DIR --base REV [--selection-scopes FILE]
+                           --repository DIR --base REV [--base-graph FILE] [--selection-scopes FILE]
                            [--before-tiers FILE --after-tiers FILE] [--output FILE]
   swift-test-impact inline-audit --graph FILE [--output FILE]
   swift-test-impact inline-proposal --source FILE --module MODULE --suite CLASS
@@ -538,11 +538,16 @@ if arguments.isEmpty || arguments.contains("--help") || arguments.contains("-h")
                       values[key] == nil, cursor + 1 < arguments.count else { throw ImpactError("Invalid mapping-review option: " + key) }
                 values[key] = arguments[cursor + 1]; cursor += 2
             }
-            guard let path = values["--graph"], (values["--base-graph"] == nil) == (values["--changes"] == nil) else {
+            guard let path = values["--graph"] else { throw ImpactError("mapping-review requires --graph") }
+            if values["--repository"] == nil, (values["--base-graph"] == nil) != (values["--changes"] == nil) {
                 throw ImpactError("mapping-review requires --graph and both --base-graph/--changes for a comparison")
+            }
+            if values["--repository"] != nil, values["--changes"] != nil {
+                throw ImpactError("Repository-backed mapping review reads changes from Git. Omit --changes.")
             }
             func data(_ path: String) throws -> Data { try Data(contentsOf: URL(fileURLWithPath: path)) }
             let graph = try GraphArchive.decode(data(path))
+            let base = try values["--base-graph"].map { try GraphArchive.decode(data($0)) }
             if let output = values["--output"] {
                 let fileOptions = ["--graph", "--mappings", "--base-graph", "--changes", "--selection-scopes", "--before-tiers", "--after-tiers"]
                 var inputs = fileOptions.compactMap { values[$0] }.map { URL(fileURLWithPath: $0) }
@@ -552,7 +557,8 @@ if arguments.isEmpty || arguments.contains("--help") || arguments.contains("-h")
                 }
                 let destination = try ReviewFileLocation(URL(fileURLWithPath: output))
                 values["--output"] = destination.resolvedPath
-                if values["--repository"] != nil, let workspace = graph.buildArtifact?.retainedWorkspace {
+                let workspaces = [graph.buildArtifact, base?.buildArtifact].compactMap { $0?.retainedWorkspace }
+                for workspace in workspaces where values["--repository"] != nil {
                     inputs.append(workspace.appendingPathComponent("source-export.json"))
                     inputs.append(workspace.appendingPathComponent("SILCapture/build.json"))
                     let source = workspace.appendingPathComponent("source", isDirectory: true)
@@ -567,20 +573,19 @@ if arguments.isEmpty || arguments.contains("--help") || arguments.contains("-h")
                 }
             }
             let proposed = try values["--mappings"].map { try JSONDecoder().decode(UIFeatureMappings.self, from: data($0)) }
-            let base = try values["--base-graph"].map { try GraphArchive.decode(data($0)) }
             let changes = try values["--changes"].map { try JSONDecoder().decode([FileChange].self, from: data($0)) }
             let review: MappingMaintenance
             if let repository = values["--repository"] {
-                guard let revision = values["--base"], let proposed, base == nil,
+                guard let revision = values["--base"], let proposed,
                       (values["--before-tiers"] == nil) == (values["--after-tiers"] == nil) else {
-                    throw ImpactError("Head-only mapping review requires --base and --mappings. Supply execution tiers in pairs and omit --base-graph/--changes.")
+                    throw ImpactError("Repository-backed mapping review requires --base and --mappings. Supply execution tiers in pairs.")
                 }
                 let scopes = try values["--selection-scopes"].map { try JSONDecoder().decode(SelectionScopes.self, from: data($0)) }
                 func tiers(_ flag: String) throws -> [String: [String]]? {
                     try values[flag].map { try JSONDecoder().decode([String: [String]].self, from: data($0)) }
                 }
                 review = try MappingMaintenance.reviewHeadOnly(graph: graph, proposed: proposed, repository: URL(fileURLWithPath: repository),
-                    base: revision, scopes: scopes, tiersBefore: tiers("--before-tiers"), tiersAfter: tiers("--after-tiers"))
+                    base: revision, scopes: scopes, tiersBefore: tiers("--before-tiers"), tiersAfter: tiers("--after-tiers"), baseGraph: base)
             } else {
                 guard ["--base", "--selection-scopes", "--before-tiers", "--after-tiers"].allSatisfy({ values[$0] == nil }) else {
                     throw ImpactError("Head-only mapping review options require --repository")

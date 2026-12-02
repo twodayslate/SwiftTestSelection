@@ -11,8 +11,8 @@ struct HeadOnlyRuntimeSourceEvidence {
     let sourcePaths: Set<String>
     let regularSourcePaths: Set<String>
     let sourceBlobIDs: [String: String]
-    let structuralFailure: String?
-    let buildInputPaths: Set<String>
+    var structuralFailure: String?
+    var buildInputPaths: Set<String>
     /// Populated only when every structural change is a regular Swift file addition.
     var addedOnlySourcePaths: Set<String> = []
     var unverifiedArchiveSources = Set<String>()
@@ -20,7 +20,41 @@ struct HeadOnlyRuntimeSourceEvidence {
     var archiveFailure: String?
     /// Present only for a verified comparison from the original capture.
     var archiveBuildInputs: Set<String>?
+    var membershipChanges: MembershipChanges?
+    var omittedTreeChanges = Set<String>()
     var failure: String? { validationFailure(ignoringDocumentation: []) }
+
+    struct MembershipChanges {
+        let added: Set<String>
+        let deleted: Set<String>
+        let changedLinks: Set<String>
+        let regularSwiftAdditions: Set<String>
+        let ambiguousChanges: [Set<String>]
+
+        func classify(omitting absent: Set<String>) -> (failure: String?, additions: Set<String>) {
+            if let path = changedLinks.subtracting(absent).min() {
+                return ("Changed non-regular Git input requires historical target membership: " + path, [])
+            }
+            let ambiguous = ambiguousChanges.contains { !$0.isSubset(of: absent) }
+            let newSources = added.subtracting(absent).filter { $0.hasSuffix(".swift") }
+            let removedSource = deleted.contains { !absent.contains($0) && $0.hasSuffix(".swift") }
+            if removedSource || !newSources.isEmpty {
+                let allowed = !ambiguous && !removedSource && newSources.isSubset(of: regularSwiftAdditions)
+                return ("Added/deleted/moved Swift sources lack historical module ownership", allowed ? newSources : [])
+            }
+            return (ambiguous ? "Moved or unclassified source lacks historical ownership" : nil, [])
+        }
+    }
+
+    /// The declaration audit checks membership in the trees Xcode actually built.
+    /// Selection and runtime-boundary proofs continue to use the complete Git diff.
+    var mappingReviewEvidence: Self {
+        guard !omittedTreeChanges.isEmpty, let membershipChanges else { return self }
+        var audit = self
+        (audit.structuralFailure, audit.addedOnlySourcePaths) = membershipChanges.classify(omitting: omittedTreeChanges)
+        audit.buildInputPaths.subtract(omittedTreeChanges)
+        return audit
+    }
 
     func ownershipValidationFailure(ignoringDocumentation documentation: Set<String>, confirmedSources: Set<String> = [],
                            allowingAdditions: Set<String> = [], mappingPath: String? = nil) -> String? {
@@ -53,27 +87,16 @@ struct HeadOnlyRuntimeSourceEvidence {
         guard let headTree = try GitSourceTree.read(revision: headRevision, root: root), let baseTree = try cache.sourceTree() else {
             throw ImpactError("Missing Git source inventory for the comparison")
         }
-        let basePaths = baseTree.paths.filter { $0.hasSuffix(".swift") }
         let headPaths = headTree.paths.filter { $0.hasSuffix(".swift") }
         let blobIDs = headTree.regularSwiftBlobs
         let regularPaths = Set(blobIDs.keys)
-        let changedLinks = paths.intersection(baseTree.nonRegularPaths.union(headTree.nonRegularPaths))
-        let ambiguous = changes.contains { $0.previousPath != nil || $0.requiresFallback }
-        var additions = Set<String>()
-        if !ambiguous, changedLinks.isEmpty, basePaths.isSubset(of: headPaths) {
-            let added = headPaths.subtracting(basePaths)
-            let newFiles = Set(changes.filter { $0.absentRevision == .base }.map(\.path))
-            if added.isSubset(of: regularPaths) && added.isSubset(of: newFiles) { additions = added }
-        }
-        let failure: String?
-        if let path = changedLinks.min() {
-            failure = "Changed non-regular Git input requires historical target membership: " + path
-        } else if basePaths != headPaths { failure = "Added/deleted/moved Swift sources lack historical module ownership" }
-        else if ambiguous {
-            failure = "Moved or unclassified source lacks historical ownership"
-        } else { failure = nil }
-        return .init(baseRevision: baseRevision, headRevision: headRevision, changedPaths: paths, sourcePaths: headPaths, regularSourcePaths: regularPaths, sourceBlobIDs: blobIDs, structuralFailure: failure,
-            buildInputPaths: paths.filter { !FileChange.isSwiftImplementation($0) }, addedOnlySourcePaths: additions)
+        let membership = MembershipChanges(added: headTree.paths.subtracting(baseTree.paths), deleted: baseTree.paths.subtracting(headTree.paths),
+            changedLinks: paths.intersection(baseTree.nonRegularPaths.union(headTree.nonRegularPaths)),
+            regularSwiftAdditions: Set(changes.filter { $0.absentRevision == .base }.map(\.path)).intersection(regularPaths),
+            ambiguousChanges: changes.filter { $0.previousPath != nil || $0.requiresFallback }.map { Set($0.paths) })
+        let raw = membership.classify(omitting: [])
+        return .init(baseRevision: baseRevision, headRevision: headRevision, changedPaths: paths, sourcePaths: headPaths, regularSourcePaths: regularPaths, sourceBlobIDs: blobIDs, structuralFailure: raw.failure,
+            buildInputPaths: paths.filter { !FileChange.isSwiftImplementation($0) }, addedOnlySourcePaths: raw.additions, membershipChanges: membership)
     }
 }
 

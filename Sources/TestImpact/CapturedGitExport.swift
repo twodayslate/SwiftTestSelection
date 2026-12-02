@@ -22,6 +22,8 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
         let unverifiedSources: [String]
         /// Nil when the original export could not be verified.
         let buildInputs: [String]?
+        /// Paths added or deleted in Git that were absent from both archives.
+        var omittedTreeChanges: [String]?
     }
     var comparison: Comparison?
 
@@ -72,8 +74,9 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
         unverified.formUnion(comparison.modified)
         inputs.formUnion(headModified.union(comparison.modified).subtracting(comparison.identical))
         result.revisionDependent = head.revisionDependent.sorted()
+        let omittedChanges = base.omitted.subtracting(tree.paths).union(headOmitted.subtracting(baseTree.paths))
         result.comparison = Comparison(baseRevision: baseRevision, unverifiedSources: unverified.filter { $0.hasSuffix(".swift") }.sorted(),
-                                       buildInputs: inputs.sorted())
+                                       buildInputs: inputs.sorted(), omittedTreeChanges: omittedChanges.sorted())
         return result
     }
 
@@ -130,23 +133,37 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
         #endif
     }
 
-    /// Older graphs stored the original export manifest alongside their sealed SIL capture.
-    static func recover(artifact: XcodeBuildArtifact, root: URL) throws -> Self {
-        struct Manifest: Decodable { var revision: String; var files: [String: String] }
-        guard let workspace = artifact.retainedWorkspace else { throw ImpactError("Missing retained products directory") }
+    private static func sealedFiles(artifact: XcodeBuildArtifact, workspace: URL) throws -> [String: String] {
+        struct Manifest: Decodable { let revision: String; let files: [String: String] }
         let sealFile = workspace.appendingPathComponent("SILCapture/build.json")
         let seal = try JSONDecoder().decode(CapturedSIL.Seal.self, from: Data(contentsOf: sealFile))
         let data = try Data(contentsOf: workspace.appendingPathComponent("source-export.json"))
-        guard seal.revision == artifact.revision, seal.buildLogDigest == artifact.buildLogDigest,
+        guard seal.schemaVersion == 1, seal.toolchain == artifact.toolchain,
+              seal.revision == artifact.revision, seal.buildLogDigest == artifact.buildLogDigest,
               seal.buildSettingsDigest == artifact.buildSettingsDigest, seal.products == artifact.products,
               seal.sourceExportDigest == XcodeGraphCache.digest(data) else { throw ImpactError("Unverified retained source export") }
         let manifest = try JSONDecoder().decode(Manifest.self, from: data)
-        guard manifest.revision == artifact.revision, let tree = try GitSourceTree.read(revision: artifact.revision, root: root) else {
+        guard manifest.revision == artifact.revision else { throw ImpactError("Retained export revision differs from capture") }
+        return manifest.files
+    }
+
+    /// The sealed manifest lists symlinks, including dangling links. It omits
+    /// directories, so a missing entry cannot establish a gitlink's absence.
+    func legacyOmittedSymlinks(among addedLinks: Set<String>, artifact: XcodeBuildArtifact, head: XcodeBaseSourceCache) throws -> Set<String> {
+        guard comparison?.omittedTreeChanges == nil, !addedLinks.isEmpty, head.resolvedRevision == artifact.revision, let workspace = artifact.retainedWorkspace,
+              let tree = try head.sourceTree(), let files = try? Self.sealedFiles(artifact: artifact, workspace: workspace) else { return [] }
+        return addedLinks.intersection(tree.symlinks).subtracting(files.keys)
+    }
+
+    /// Older graphs stored the original export manifest alongside their sealed SIL capture.
+    static func recover(artifact: XcodeBuildArtifact, root: URL) throws -> Self {
+        guard let workspace = artifact.retainedWorkspace, let tree = try GitSourceTree.read(revision: artifact.revision, root: root) else {
             throw ImpactError("Missing Git inventory for retained source export")
         }
+        let files = try sealedFiles(artifact: artifact, workspace: workspace)
         var result = try read(blobs: tree.regularBlobs, source: workspace.appendingPathComponent("source"),
-                              present: Set(manifest.files.keys), sealedFiles: manifest.files)
-        result.modified += Set(manifest.files.keys).subtracting(tree.paths).sorted()
+                              present: Set(files.keys), sealedFiles: files)
+        result.modified += Set(files.keys).subtracting(tree.paths).sorted()
         return result
     }
 }

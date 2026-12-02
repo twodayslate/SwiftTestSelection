@@ -76,7 +76,7 @@ extension MappingMaintenance {
     /// Replay the captured and proposed policies against the same Git changes and head build.
     public static func reviewHeadOnly(graph: XcodeTestGraph, proposed: UIFeatureMappings, repository: URL, base: String,
                                       scopes: SelectionScopes? = nil, tiersBefore: [String: [String]]? = nil,
-                                      tiersAfter: [String: [String]]? = nil) throws -> Self {
+                                      tiersAfter: [String: [String]]? = nil, baseGraph: XcodeTestGraph? = nil) throws -> Self {
         guard let artifact = graph.buildArtifact, let kind = artifact.context["container"].flatMap(XcodeConfiguration.Container.init),
               let path = artifact.context["path"], let scheme = artifact.context["scheme"],
               let destination = artifact.context["destination"], let mappings = artifact.context["mappings"] else {
@@ -99,7 +99,15 @@ extension MappingMaintenance {
                                         destination: destination, configuration: optional("configuration"), testPlan: optional("testPlan"))
         config.mappingsPath = mappings
         let analysis = XcodeAnalysis(options: config)
-        let baseline = try analysis.replayHeadOnly(root: root, base: base, head: artifact.revision, headGraph: graph, selectionScopes: scopes)
+        let requested = try GitChanges.revision(base, at: root)
+        if let baseGraph {
+            let prior = try analysis.validateArtifactGraph(baseGraph, root: root)
+            guard prior.revision == requested, prior.context == artifact.context, prior.toolchain == artifact.toolchain,
+                  prior.simulatorRuntimes == artifact.simulatorRuntimes else {
+                throw ImpactError("The base graph must match the requested base revision and captured Xcode build context.")
+            }
+        }
+        let baseline = try analysis.replayHeadOnly(root: root, base: requested, head: artifact.revision, headGraph: graph, selectionScopes: scopes)
         let before = baseline.report
         let canReplay = (try? proposed.validate()) != nil
         let replay = canReplay ? try analysis.replayHeadOnly(root: root, base: before.baseRevision, head: artifact.revision, headGraph: graph,
@@ -119,7 +127,30 @@ extension MappingMaintenance {
             }
             gitBlobs = tree.regularSwiftBlobs.filter { unavailable?.contains($0.key) == false }
         } else { gitBlobs = nil }
+        var auditEvidence: HeadOnlyRuntimeSourceEvidence?
+        func historicalMembership() throws -> HeadOnlyRuntimeSourceEvidence {
+            if let auditEvidence { return auditEvidence }
+            var evidence: HeadOnlyRuntimeSourceEvidence
+            if let captured = replay.sources.runtimeBoundaryEvidence, captured.archiveBuildInputs != nil {
+                evidence = captured
+            } else {
+                evidence = try historical.ownershipEvidence(headRevision: artifact.revision, capturedExport: receipt)
+            }
+            if evidence.archiveBuildInputs != nil, let receipt, let changes = evidence.membershipChanges {
+                let hidden = try receipt.legacyOmittedSymlinks(among: changes.added.intersection(changes.changedLinks), artifact: artifact, head: head)
+                evidence.omittedTreeChanges.formUnion(hidden)
+                evidence.archiveBuildInputs?.subtract(hidden)
+            }
+            let audit = evidence.mappingReviewEvidence
+            auditEvidence = audit
+            return audit
+        }
+        lazy var compiledBase = baseGraph?.comparisonGraph
+        lazy var compiledHead = graph.comparisonGraph
         var result = review(current: graph, proposed: proposed, gitBlobs: gitBlobs) { rule in
+            if let compiledBase {
+                return [try compiledBase.ownershipSource(for: rule), try compiledHead.ownershipSource(for: rule)]
+            }
             let current = try graph.ownershipSource(for: rule) { path, module in
                 guard let blob = try head.sourceTree()?.regularSwiftBlobs[path],
                       replay.graph.sources[module + ":" + path]?.sourceBlobIDs?.contains(blob) == true else { return nil }
@@ -127,17 +158,12 @@ extension MappingMaintenance {
             }
             // The capture identifies head target members. New Swift files were absent at
             // base, but removed sources and changed build inputs can hide a base overload.
-            let evidence: HeadOnlyRuntimeSourceEvidence
-            if let captured = replay.sources.runtimeBoundaryEvidence, captured.archiveBuildInputs != nil {
-                evidence = captured
-            } else {
-                evidence = try historical.ownershipEvidence(headRevision: artifact.revision, capturedExport: receipt)
-            }
+            let evidence = try historicalMembership()
             let documentation = Set(artifact.headOnlyBuildEvidence?.documentation ?? []).filter { $0.hasSuffix(".md") }
             if let failure = evidence.ownershipValidationFailure(ignoringDocumentation: documentation, confirmedSources: confirmed,
                                                        allowingAdditions: evidence.addedOnlySourcePaths, mappingPath: mappings) {
                 return [.init(failure: "Cannot verify historical target membership for " + rule.source + ". " + failure +
-                    ". Supply a base graph to audit both target inventories."), current]
+                    ". Supply --base-graph to audit both target inventories."), current]
             }
             let prior = try graph.ownershipSource(for: rule, absentPaths: evidence.addedOnlySourcePaths,
                 unverifiedArchiveSources: evidence.unverifiedArchiveSources, read: historical.regularSnapshot)
@@ -154,6 +180,7 @@ extension MappingMaintenance {
         result.runComparison = try .init(before: before, after: after, candidates: candidates, tiersBefore: tiersBefore,
                                          tiersAfter: tiersAfter, inventory: Set(graph.tests))
         result.previewLimitation = "Head-only replay overlays the proposed policy at both revisions for review. Execution tier counts use the consumer-supplied lists when present."
+        if baseGraph != nil { result.previewLimitation += " The declaration audit uses both compiled target inventories." }
         return result
     }
 }

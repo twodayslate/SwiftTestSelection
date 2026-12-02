@@ -103,10 +103,20 @@ a test selected. A Swift source with an encoding attribute can support ownership
 exclusions when each revision exports its original Git blob bytes. For build
 inputs, an ordinary conversion such as CRLF can also be verified by comparing
 the exported bytes across revisions. An added or deleted path that is absent
-from both exports introduces no archive build input. For an older version 3
-capture, replay can verify an ignored regular-file addition from the captured
-head and the base tree. Recapture if an older comparison flags an ignored
-deletion or symlink addition.
+from both exports introduces no archive build input. The ownership audit uses
+these recorded omissions when checking historical target membership. An
+exported deletion, symlink change, or move with a visible endpoint still
+requires historical evidence. Test selection continues to evaluate the full
+Git change.
+
+For older version 3 graphs, the audit can recover an omitted addition from the
+head receipt or, for a symlink, the retained head's sealed export manifest.
+Some older comparisons recorded the same warning for a file omitted at base
+and a file transformed at base. To resolve that ambiguity, add
+`--base-graph retained-base/head-graph.json` to the repository-backed command
+above. The audit then reads both compiled target inventories. The base graph
+must match the requested commit and the head's Xcode build context. The
+preview and scoped test counts still replay the saved head-only selection.
 Replaying against a different base requires a new capture to apply these exclusions.
 
 A configured smudge or process command can change historical build inputs.

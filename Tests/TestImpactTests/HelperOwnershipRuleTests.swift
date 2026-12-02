@@ -362,6 +362,37 @@ private func verifyHistoricalOwnership(capture: XcodeTestGraph, grouped: UIFeatu
     let deleted = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root, base: base + "^")
     #expect(deleted.proposed?.valid == false)
     #expect(deleted.proposed?.errors.contains { $0.contains(rule.declaration) && $0.contains("historical target membership") } == true)
+    let attributes = root.appendingPathComponent(".git/info/attributes")
+    try Data("Removed.swift export-ignore\n".utf8).write(to: attributes)
+    let hidden = try receipt(for: base + "^")
+    try FileManager.default.removeItem(at: attributes)
+    let pair = try #require(hidden.comparison)
+    #expect(pair.omittedTreeChanges == ["Removed.swift"])
+    capture.buildArtifact?.headOnlyBuildEvidence?.gitExport = hidden
+    let original = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root, base: pair.baseRevision)
+    #expect(original.proposed?.errors == [])
+
+    // Early v3 could record exactly this warning for a transformed, visible
+    // base source. A matching compiled base can resolve both cases on replay.
+    capture.buildArtifact?.headOnlyBuildEvidence?.gitExport?.comparison = .init(baseRevision: pair.baseRevision,
+        unverifiedSources: pair.unverifiedSources, buildInputs: ["Removed.swift"])
+    let uncertain = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root, base: pair.baseRevision)
+    #expect(uncertain.proposed?.errors.contains { $0.contains("Removed.swift") } == true)
+    let historical = try XcodeBaseSourceCache(root: root, base: pair.baseRevision)
+    var compiled = capture
+    compiled.buildArtifact?.revision = pair.baseRevision
+    compiled.targets.removeAll { $0.name == "App" }
+    compiled.sources["UI:Package.swift"] = try historical.regularSnapshot(path: "Package.swift", module: "UI")
+    let resolved = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root, base: pair.baseRevision, baseGraph: compiled)
+    #expect(resolved.proposed?.errors == [])
+    #expect(resolved.preview?.after.selectedTests == uncertain.preview?.after.selectedTests)
+    compiled.targets[0].sourceFiles.insert("Removed.swift")
+    compiled.sources["UI:Removed.swift"] = try historical.regularSnapshot(path: "Removed.swift", module: "UI")
+    let visible = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root, base: pair.baseRevision, baseGraph: compiled)
+    #expect(visible.proposed?.errors.contains { $0.contains("Removed.swift") } == true)
+    #expect(throws: ImpactError.self) {
+        try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root, base: base, baseGraph: compiled)
+    }
     capture.buildArtifact?.headOnlyBuildEvidence?.gitExport = try receipt(for: base + "^^")
     let manifest = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root, base: base + "^^")
     #expect(manifest.proposed?.errors.contains { $0.contains("Changed build, resource or policy input") && $0.contains("Package.swift") } == true)

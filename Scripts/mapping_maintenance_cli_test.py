@@ -95,6 +95,20 @@ with tempfile.TemporaryDirectory(prefix='mapping-review-') as directory:
                                   str(candidate), '--output', str(output)], text=True, capture_output=True)
         assert rejected.returncode != 0 and 'Review output must differ' in rejected.stderr, (output, rejected.stderr)
     assert all(file.read_bytes() == b'retained input' for file in [seal, source, manifest])
+    base_graph = root / 'base.json'
+    base_bundle = root / 'retained-base'
+    base_source = base_bundle / 'source/Historical.swift'
+    base_source.parent.mkdir(parents=True)
+    base_source.write_text('struct Historical {}')
+    base_capture = json.loads(graph.read_bytes())
+    base_capture['buildArtifact']['productsDirectory'] = str(base_bundle / 'DerivedData/Build/Products')
+    base_graph.write_text(json.dumps(base_capture))
+    paired = command + ['--repository', str(repository), '--base', 'HEAD', '--mappings', str(candidate), '--base-graph', str(base_graph)]
+    rejected = subprocess.run(paired + ['--output', str(base_source)], text=True, capture_output=True)
+    assert rejected.returncode != 0 and 'Review output must differ' in rejected.stderr
+    assert base_source.read_text() == 'struct Historical {}'
+    rejected = subprocess.run(paired + ['--changes', str(root / 'unused.json')], text=True, capture_output=True)
+    assert rejected.returncode != 0 and 'Omit --changes' in rejected.stderr
     outputs = [active, alias]
     case_alias = active.with_name('POLICY.json')
     case_insensitive = case_alias.exists() and case_alias.samefile(active)
