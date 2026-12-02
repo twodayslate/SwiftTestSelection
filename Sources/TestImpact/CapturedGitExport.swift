@@ -216,7 +216,7 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
         #endif
     }
 
-    private static func sealedFiles(artifact: XcodeBuildArtifact, workspace: URL) throws -> [String: String] {
+    static func sealedFiles(artifact: XcodeBuildArtifact, workspace: URL) throws -> [String: String] {
         struct Manifest: Decodable { let revision: String; let files: [String: String] }
         let sealFile = workspace.appendingPathComponent("SILCapture/build.json")
         let seal = try JSONDecoder().decode(CapturedSIL.Seal.self, from: Data(contentsOf: sealFile))

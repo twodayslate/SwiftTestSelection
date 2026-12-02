@@ -46,7 +46,7 @@ struct XcodeBuildEvidence {
 
     private func canonical(_ path: String) -> String { URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path }
 
-    private struct Command: Decodable {
+    struct Command: Decodable {
         var tool: String
         var args: [String]?
         var env: [String: String]?
@@ -145,39 +145,20 @@ struct XcodeBuildEvidence {
         }
     }
 
-    /// Read the source operands of the active build's copy tasks. A folder
-    /// reference is one operand even when it bundles many compiled Swift files.
-    func copiedRepositoryInputs() -> [String]? {
-        Self.copiedRepositoryInputs(commands: commands, root: root)
+    func resourceInputs(settings: Data) -> [String]? {
+        try? XcodeResourceInputs.collect(commands: commands, root: root, derived: derived, settings: settings,
+            fingerprints: inputs, exportedFiles: captured?.exportedSources?.files ?? ArtifactFiles.manifest(at: root))
     }
 
-    static func copiedRepositoryInputs(log: String, root: URL, sealedSourceInputs: String) throws -> [String]? {
+    static func resourceInputs(log: String, root: URL, derived: URL, settings: Data, sealedSourceInputs: String,
+                               exportedFiles: () throws -> [String: String]) throws -> [String]? {
         let inputs = try ArtifactFiles.sourceInputs(log: log, directory: root)
         guard try XcodeGraphCache.key(inputs) == sealedSourceInputs, let manifest = try files(log: log).first else { return nil }
         let data = try Data(contentsOf: manifest)
         guard XcodeGraphCache.digest(data) == inputs[manifest.path] else { return nil }
         let commands = try JSONDecoder().decode(Manifest.self, from: data).commands
-        return copiedRepositoryInputs(commands: commands, root: root.standardizedFileURL.resolvingSymlinksInPath())
-    }
-
-    private static func copiedRepositoryInputs(commands: [String: Command], root: URL) -> [String]? {
-        let rootComponents = root.pathComponents
-        var paths = Set<String>()
-        for command in commands.values where command.tool == "file-copy" || command.tool.hasPrefix("copy-") {
-            let inputs = (command.inputs ?? []).filter { !$0.hasPrefix("<") }
-            // Native tasks declare their operands in inputs. An argument-driven
-            // copy can reference another path outside that list.
-            guard !inputs.isEmpty, command.args?.isEmpty != false else { return nil }
-            let working = command.workingDirectory.map { URL(fileURLWithPath: $0, isDirectory: true, relativeTo: root) } ?? root
-            for input in inputs {
-                let url = URL(fileURLWithPath: input, relativeTo: working).standardizedFileURL.resolvingSymlinksInPath()
-                let components = url.pathComponents
-                let common = zip(components, rootComponents).allSatisfy { $0.caseInsensitiveCompare($1) == .orderedSame }
-                guard common else { continue }
-                paths.insert(components.count <= rootComponents.count ? "." : components.dropFirst(rootComponents.count).joined(separator: "/"))
-            }
-        }
-        return paths.sorted()
+        return try XcodeResourceInputs.collect(commands: commands, root: root, derived: derived, settings: settings,
+            fingerprints: inputs, exportedFiles: exportedFiles())
     }
 
     private func record(module: String, list: URL) throws -> [String: Any] {

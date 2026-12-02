@@ -176,38 +176,141 @@ func generatedBoundaryChangesWithItsInputs(change: String) throws {
     #expect(try f.boundary() == f.boundary(arguments: args))
 }
 
-@Test func copyTasksPreserveTheirRepositoryInputsForHelperOwnership() throws {
-    let f = try EvidenceFixture()
-    var commands = f.commands
-    commands["folder"] = ["tool": "file-copy", "inputs": ["Resources/", "<order>"], "working-directory": f.root.path]
-    commands["file"] = ["tool": "file-copy", "inputs": [f.root.appendingPathComponent("Core.swift").path, f.generated.path]]
-    try f.save(commands: commands)
-    var proof = HeadOnlyBuildEvidence(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [],
-                                      copiedRepositoryInputs: try f.evidence().copiedRepositoryInputs())
-    #expect(proof.copiedRepositoryInputs == ["Core.swift", "Resources"])
-    for file in ["Core.swift", "resources/\u{0301}Fixture.swift"] {
-        #expect(proof.copyValidationFailure(for: [file])?.contains(file) == true)
+private extension EvidenceFixture {
+    var resourceCommands: [String: [String: Any]] {
+        var tasks = commands
+        tasks["source-list"] = ["tool": "auxiliary-file", "outputs": [list.path]]
+        return tasks
     }
-    #expect(proof.copyValidationFailure(for: ["ResourcesTests/UI.swift"]) == nil)
-    // A replay can use an older manifest only while it matches the original
-    // compiler-input seal, even if a replacement manifest parses successfully.
+}
+
+private let resourceSettings = Data(#"[{"buildSettings":{"DEVELOPER_DIR":"/Applications/Xcode.app/Contents/Developer"}}]"#.utf8)
+
+private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildArtifact {
     let log = f.log + "builtin-SwiftDriver -- " + f.args.joined(separator: " ") + "\n"
     try f.write(log, to: f.folder.appendingPathComponent("build.log"))
+    try resourceSettings.write(to: f.folder.appendingPathComponent("build-settings.json"))
     var artifact = XcodeBuildArtifact(revision: "head", context: [:], toolchain: "swift",
-        buildLogDigest: XcodeGraphCache.digest(Data(log.utf8)), buildSettingsDigest: "settings",
+        buildLogDigest: XcodeGraphCache.digest(Data(log.utf8)), buildSettingsDigest: XcodeGraphCache.digest(resourceSettings),
         productsDirectory: f.derived.appendingPathComponent("Build/Products").path, xctestrun: "", products: [:])
     let binding = HelperBindingBuildEvidence(sourceInputs: try XcodeGraphCache.key(ArtifactFiles.sourceInputs(log: log, directory: f.root)),
         inputFiles: ["sdk": "digest"], importedModules: ["UI": ["XCTest"]], buildLogDigest: artifact.buildLogDigest,
         buildSettingsDigest: artifact.buildSettingsDigest, productsDigest: try XcodeGraphCache.key(artifact.products))
     artifact.helperBindingBuild = binding
     artifact.helperBindingInputs = binding.fingerprint
-    #expect(try HeadOnlyBuildEvidence.recoverCopiedInputs(artifact) == proof.copiedRepositoryInputs)
+    let export = try JSONSerialization.data(withJSONObject: ["revision": artifact.revision, "files": try ArtifactFiles.manifest(at: f.root)])
+    try export.write(to: f.folder.appendingPathComponent("source-export.json"))
+    let seal: [String: Any] = ["schemaVersion": 1, "revision": artifact.revision, "root": f.root.path, "toolchain": artifact.toolchain,
+        "buildLogDigest": artifact.buildLogDigest, "buildSettingsDigest": artifact.buildSettingsDigest, "products": artifact.products,
+        "manifests": [:], "inventory": [:], "sourceExportDigest": XcodeGraphCache.digest(export)]
+    try f.write(String(decoding: JSONSerialization.data(withJSONObject: seal), as: UTF8.self), to: f.folder.appendingPathComponent("SILCapture/build.json"))
+    return artifact
+}
+
+@Test func copyTasksPreserveTheirRepositoryInputsForHelperOwnership() throws {
+    let f = try EvidenceFixture()
+    var commands = f.resourceCommands
+    commands["folder"] = ["tool": "file-copy", "inputs": ["Resources/", "<order>"], "working-directory": f.root.path]
+    commands["file"] = ["tool": "file-copy", "inputs": [f.root.appendingPathComponent("Core.swift").path, f.generated.path]]
+    commands["catalog"] = ["tool": "shell", "inputs": ["Images.xcassets/"], "args": ["/Applications/Xcode.app/Contents/Developer/usr/bin/actool"]]
+    commands["processor"] = ["tool": "other-resource-processor", "inputs": ["Other.data/"]]
+    try f.save(commands: commands)
+    var proof = HeadOnlyBuildEvidence(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [],
+        resourceInputs: try f.evidence().resourceInputs(settings: resourceSettings))
+    #expect(proof.resourceInputs == ["Core.swift", "Images.xcassets", "Other.data", "Resources"])
+    for file in ["Core.swift", "resources/\u{0301}Fixture.swift", "Images.xcassets/Fixture.dataset/Helper.swift", "Other.data/Helper.swift"] {
+        #expect(proof.resourceValidationFailure(for: [file])?.contains(file) == true)
+    }
+    #expect(proof.resourceValidationFailure(for: ["ResourcesTests/UI.swift"]) == nil)
+    let artifact = try legacyResourceArtifact(f)
+    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(artifact) == proof.resourceInputs)
     try f.save()
-    #expect(try HeadOnlyBuildEvidence.recoverCopiedInputs(artifact) == nil)
+    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(artifact) == nil)
     commands["opaque"] = ["tool": "file-copy", "inputs": ["<order>"]]
     try f.save(commands: commands)
-    proof.copiedRepositoryInputs = try f.evidence().copiedRepositoryInputs()
-    #expect(proof.copyValidationFailure(for: ["UI.swift"]) != nil)
+    proof.resourceInputs = try f.evidence().resourceInputs(settings: resourceSettings)
+    #expect(proof.resourceValidationFailure(for: ["UI.swift"]) != nil)
+}
+
+@Test func externalResourceAliasKeepsFallbackAcrossReplay() throws {
+    let f = try EvidenceFixture(), fm = FileManager.default
+    let alias = f.folder.appendingPathComponent("shared")
+    try fm.createSymbolicLink(at: alias, withDestinationURL: f.root)
+    var commands = f.resourceCommands
+    commands["resource"] = ["tool": "file-copy", "inputs": [alias.appendingPathComponent("Core.swift").path]]
+    try f.save(commands: commands)
+    let artifact = try legacyResourceArtifact(f)
+    #expect(try f.evidence().resourceInputs(settings: resourceSettings) == nil)
+    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(artifact) == nil)
+    try fm.removeItem(at: alias)
+    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(artifact) == nil)
+    try f.write("unrelated", to: alias.appendingPathComponent("Core.swift"))
+    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(artifact) == nil)
+}
+
+@Test func directoryResourcesUseTheExportedSymlinkInventory() throws {
+    let f = try EvidenceFixture(), fm = FileManager.default
+    let link = f.root.appendingPathComponent("Resources/linked")
+    try fm.createSymbolicLink(at: link, withDestinationURL: f.root.appendingPathComponent("Core.swift"))
+    var commands = f.resourceCommands
+    commands["catalog"] = ["tool": "resource-processor", "inputs": ["Resources"]]
+    try f.save(commands: commands)
+    let artifact = try legacyResourceArtifact(f)
+    #expect(try f.evidence().resourceInputs(settings: resourceSettings) == nil)
+    try fm.removeItem(at: link)
+    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(artifact) == nil)
+    #expect(try f.evidence().resourceInputs(settings: resourceSettings) == ["Resources"])
+}
+
+@Test func swiftBuildPrerequisitesDoNotHideASecondContentConsumer() throws {
+    let f = try EvidenceFixture(), file = f.root.appendingPathComponent("Core.swift").path
+    var commands = f.resourceCommands
+    commands["compile"] = ["tool": "swift-driver-compilation", "inputs": [file]]
+    commands["requirements"] = ["tool": "swift-driver-compilation-requirement", "inputs": [file]]
+    commands["sign"] = ["tool": "code-sign-task", "inputs": [file + "/"]]
+    commands["metadata"] = ["tool": "shell", "inputs": [file],
+        "args": ["/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsmetadataprocessor"]]
+    try f.save(commands: commands)
+    #expect(try f.evidence().resourceInputs(settings: resourceSettings) == [])
+    commands["processor"] = ["tool": "shell", "inputs": [file], "args": ["/other/appintentsmetadataprocessor"]]
+    try f.save(commands: commands)
+    #expect(try f.evidence().resourceInputs(settings: resourceSettings) == ["Core.swift"])
+}
+
+@Test func packageResourcesRequireRegularEntriesAtTheSealedRevision() throws {
+    let f = try EvidenceFixture()
+    let package = f.derived.appendingPathComponent("SourcePackages/checkouts/MyPackage")
+    let regular = package.appendingPathComponent("Assets/data.txt"), alias = package.appendingPathComponent("Assets/link")
+    try f.write("package resource", to: regular)
+    try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: f.root)
+    func git(_ arguments: [String]) throws -> String {
+        try CommandRunner.run("git", arguments, at: package).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    _ = try git(["init", "-q"])
+    _ = try git(["add", "."])
+    _ = try git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Package inputs"])
+    let revision = try git(["rev-parse", "HEAD"])
+    let resolution = f.root.appendingPathComponent("Package.resolved")
+    try f.write(#"{"pins":[{"identity":"mypackage","state":{"revision":"\#(revision)"}}]}"#, to: resolution)
+    func inventory(_ input: URL) throws -> [String]? {
+        var commands = f.resourceCommands
+        commands["resource"] = ["tool": "file-copy", "inputs": [input.path]]
+        try f.save(commands: commands)
+        return try f.evidence().resourceInputs(settings: resourceSettings)
+    }
+    #expect(try inventory(regular) == [])
+    let artifact = try legacyResourceArtifact(f)
+    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(artifact) == [])
+    let pins = try Data(contentsOf: resolution)
+    try f.write(#"{"pins":[]}"#, to: resolution)
+    #expect(try inventory(regular) == nil)
+    #expect((try? HeadOnlyBuildEvidence.recoverResourceInputs(artifact)) == nil)
+    try pins.write(to: resolution)
+    try FileManager.default.removeItem(at: alias)
+    try f.write("replacement", to: alias)
+    #expect(try inventory(alias) == nil)
+    #expect(try inventory(alias.appendingPathComponent("Core.swift")) == nil)
+    #expect(try inventory(regular.deletingLastPathComponent()) == nil)
 }
 
 @Test(arguments: ["documentation", "resource", "relative", "directory", "argument", "relativeArgument", "script"])

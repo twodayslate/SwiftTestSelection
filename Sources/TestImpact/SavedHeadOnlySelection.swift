@@ -5,7 +5,7 @@ import Foundation
 /// Persist the original head-only build audit so saved selection cannot discard
 /// script/generated-input uncertainty or invent documentation exemptions.
 public struct HeadOnlyBuildEvidence: Codable, Sendable {
-    public var version = 1
+    public var version = 2
     public var buildLogDigest: String
     public var buildSettingsDigest: String
     public var documentation: [String]
@@ -16,22 +16,25 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
     /// Missing in captures made before helper ownership checked bundled sources.
     var copiedRepositoryInputs: [String]?
 
+    /// Version 2 covers file and directory inputs of resource processors as well as copies.
+    var resourceInputs: [String]?
+
     func matches(_ artifact: XcodeBuildArtifact) -> Bool {
-        version == 1 && !buildLogDigest.isEmpty && !buildSettingsDigest.isEmpty &&
+        (version == 1 || version == 2) && !buildLogDigest.isEmpty && !buildSettingsDigest.isEmpty &&
             buildLogDigest == artifact.buildLogDigest && buildSettingsDigest == artifact.buildSettingsDigest
     }
 
-    func copyValidationFailure(for changedPaths: Set<String>) -> String? {
-        guard let copiedRepositoryInputs else { return "Missing Xcode copy inputs. Recapture the head to verify helper ownership." }
-        guard !copiedRepositoryInputs.isEmpty else { return nil }
+    func resourceValidationFailure(for changedPaths: Set<String>) -> String? {
+        guard version == 2, let resourceInputs else { return "Xcode resource inputs could not be verified for this build." }
+
         // Xcode may address the same file with different case on macOS.
-        func folded(_ path: String) -> String { path.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX")) }
-        let copied = Set(copiedRepositoryInputs.map(folded))
+        let consumed = Set(resourceInputs.map(XcodeResourceInputs.folded))
+        guard !consumed.isEmpty else { return nil }
         for path in changedPaths.sorted() {
             var component: String? = path
             while let candidate = component {
-                if copied.contains(".") || copied.contains(folded(candidate)) {
-                    return "Xcode copies the changed input into a build product: " + path
+                if consumed.contains(".") || consumed.contains(XcodeResourceInputs.folded(candidate)) {
+                    return "An Xcode build task consumes the changed file as a resource: " + path
                 }
                 component = GitSourceTree.parent(of: candidate)
             }
@@ -40,14 +43,17 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
     }
 
     /// Older retained captures sealed the active Xcode manifest as part of
-    /// their compiler inputs. Recover copy membership only from that build.
-    static func recoverCopiedInputs(_ artifact: XcodeBuildArtifact) throws -> [String]? {
+    /// their compiler inputs. Recover resource membership only from that build.
+    static func recoverResourceInputs(_ artifact: XcodeBuildArtifact) throws -> [String]? {
         guard let workspace = artifact.retainedWorkspace, let binding = artifact.helperBindingBuild,
               binding.matches(artifact), binding.fingerprint == artifact.helperBindingInputs else { return nil }
         let data = try Data(contentsOf: workspace.appendingPathComponent("build.log"))
         guard XcodeGraphCache.digest(data) == artifact.buildLogDigest, let log = String(data: data, encoding: .utf8) else { return nil }
-        return try XcodeBuildEvidence.copiedRepositoryInputs(log: log, root: workspace.appendingPathComponent("source"),
-                                                            sealedSourceInputs: binding.sourceInputs)
+        let settings = try Data(contentsOf: workspace.appendingPathComponent("build-settings.json"))
+        guard XcodeGraphCache.digest(settings) == artifact.buildSettingsDigest else { return nil }
+        return try XcodeBuildEvidence.resourceInputs(log: log, root: workspace.appendingPathComponent("source"),
+            derived: workspace.appendingPathComponent("DerivedData"), settings: settings, sealedSourceInputs: binding.sourceInputs,
+            exportedFiles: { try CapturedGitExport.sealedFiles(artifact: artifact, workspace: workspace) })
     }
 }
 
@@ -90,8 +96,12 @@ extension XcodeAnalysis {
         }
         var current = headGraph.comparisonGraph
         if let reviewPolicy { current.applyReviewMappings(reviewPolicy) }
-        if current.mappings?.helperOwnershipRules?.isEmpty == false, proof.copiedRepositoryInputs == nil {
-            current.buildArtifact?.headOnlyBuildEvidence?.copiedRepositoryInputs = try? HeadOnlyBuildEvidence.recoverCopiedInputs(artifact)
+        if current.mappings?.helperOwnershipRules?.isEmpty == false, proof.version == 1 {
+            let recovered = try? HeadOnlyBuildEvidence.recoverResourceInputs(artifact)
+            current.buildArtifact?.headOnlyBuildEvidence?.version = 2
+            current.buildArtifact?.headOnlyBuildEvidence?.resourceInputs = recovered.map {
+                Array(Set($0).union(proof.copiedRepositoryInputs ?? [])).sorted()
+            }
         }
         if let bindingReviews {
             guard current.mappings != nil else { throw ImpactError("Binding reviews require the captured mapping policy") }

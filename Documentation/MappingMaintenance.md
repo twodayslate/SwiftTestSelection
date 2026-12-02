@@ -114,11 +114,13 @@ therefore pass the audit using the retained head capture alone.
 A visible deletion, symlink change, or move can still require historical
 evidence. Test selection continues to evaluate the full Git change.
 
-Retained head captures also record the repository paths consumed by Xcode
-copy tasks. Helper ownership keeps fallback coverage when any changed file
-is copied directly or inside a folder. For an older graph, replay can recover
-those paths from the original retained build if its compiler-input seal still
-matches. Otherwise, recapture the head to enable the exclusions.
+Retained head captures record files and directories consumed by Xcode resource
+tasks, including copies and processed resources such as asset catalogs. A change
+anywhere inside a consumed directory keeps helper-ownership fallback coverage.
+For older graphs, replay uses the original sealed build manifest, build settings,
+and source export. Package resources also need their pinned Git objects.
+Missing evidence or an unverifiable external operand keeps coverage even if
+a symlink has since been removed or retargeted.
 
 For older version 3 graphs, the audit can recover an omitted addition from the
 head receipt or, for a symlink, the retained head's sealed export manifest.

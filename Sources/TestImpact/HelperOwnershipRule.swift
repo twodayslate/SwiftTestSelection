@@ -368,7 +368,7 @@ extension HelperOwnershipRule {
               evidence.regularSourcePaths.contains(source), let blob = evidence.sourceBlobIDs[source],
               let module = current.modules[target], let index, let graph = current.dependencies
         else { return reject("Incomplete Git, build or caller inventory.") }
-        if let failure = build.copyValidationFailure(for: evidence.changedPaths) { return reject(failure) }
+        if let failure = build.resourceValidationFailure(for: evidence.changedPaths) { return reject(failure) }
         let declaration = policy.rule.declaration
         let confirmed = current.confirmedManifestSources(comparedWith: sourceEvidence.base)
         let documentation = Set(build.documentation).filter { path in

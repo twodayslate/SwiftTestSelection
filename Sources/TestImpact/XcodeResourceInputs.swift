@@ -1,0 +1,166 @@
+// SPDX-FileCopyrightText: 2026 Zachary Gorak
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+import Foundation
+
+/// Files and directories whose bytes may reach a build product independently of Swift calls.
+/// Use the same manifest interpretation at capture and replay. An arbitrary external operand
+/// can have pointed into the source export, even when its historical spelling no longer exists.
+enum XcodeResourceInputs {
+    static func folded(_ path: String) -> String {
+        path.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    private static func path(_ value: String, relativeTo directory: String) -> String? {
+        guard !value.isEmpty else { return nil }
+        let absolute = value.hasPrefix("/") ? value : directory + "/" + value
+        guard absolute.hasPrefix("/") else { return nil }
+        var components = (absolute as NSString).pathComponents.filter { $0 != "/" && $0 != "." }
+        // Collapsing .. across a symlink would need its build-time destination.
+        guard !components.contains("..") else { return nil }
+        if components.starts(with: ["private", "var"]) || components.starts(with: ["private", "tmp"]) {
+            components.removeFirst()
+        }
+        return "/" + components.joined(separator: "/")
+    }
+
+    // These native tasks can legitimately have just ordering tokens in a successful build.
+    private static let inputlessTools: Set<String> = ["auxiliary-file", "code-sign-task", "create-build-directory",
+        "link-assetcatalog", "linker", "mkdir", "stale-file-removal"]
+
+    static func collect(commands: [String: XcodeBuildEvidence.Command], root: URL, derived: URL, settings: Data,
+                        fingerprints: [String: String], exportedFiles: [String: String]) throws -> [String]? {
+        guard let source = path(root.path, relativeTo: "/"), let build = path(derived.path, relativeTo: "/") else { return nil }
+        // A directory operand may contain links that a processor follows. Only the
+        // build's exported inventory can establish this during historical replay.
+        let links = Set(exportedFiles.compactMap { $0.value.hasPrefix("symlink:") ? folded($0.key) : nil })
+        let linkedDirectories = GitSourceTree.ancestorDirectories(of: links)
+        let settings = try JSONDecoder().decode([XcodeBuildSettings].self, from: settings)
+        let developers = Set(settings.compactMap { $0.buildSettings["DEVELOPER_DIR"] }.filter { $0.hasPrefix("/") }
+            .compactMap { path($0, relativeTo: "/") })
+        let sdkRoots = Set(settings.flatMap { target -> [String] in
+            guard let developer = target.buildSettings["DEVELOPER_DIR"].flatMap({ path($0, relativeTo: "/") }) else { return [] }
+            return [("PLATFORM_DIR", "/Platforms/", ".platform"), ("TOOLCHAIN_DIR", "/Toolchains/", ".xctoolchain")]
+                .compactMap { key, container, suffix in
+                    guard let directory = target.buildSettings[key].flatMap({ path($0, relativeTo: "/") }),
+                          directory.hasPrefix(developer + container), directory.hasSuffix(suffix) else { return nil }
+                    return directory + "/"
+                }
+        })
+        let metadataTools = Set(developers.map { $0 + "/Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsmetadataprocessor" })
+
+        func inputs(_ command: XcodeBuildEvidence.Command) -> [String] {
+            (command.inputs ?? []).filter { !($0.hasPrefix("<") && $0.hasSuffix(">")) }
+        }
+        func workingDirectory(_ command: XcodeBuildEvidence.Command) -> String? {
+            path(command.workingDirectory ?? source, relativeTo: source)
+        }
+        var compiled = Set<String>(), outputs = Set<String>()
+        for command in commands.values where command.tool != "phony" {
+            guard let working = workingDirectory(command) else { return nil }
+            if command.tool == "swift-driver-compilation" {
+                compiled.formUnion(inputs(command).compactMap { path($0, relativeTo: working) }.filter { $0.hasSuffix(".swift") })
+            }
+            for output in command.outputs ?? [] where !output.hasPrefix("<") {
+                if let output = path(output, relativeTo: working) { outputs.insert(output) }
+            }
+        }
+
+        var result = Set<String>(), checkedPackages = Set<String>()
+        var packagePins: [String: Set<String>]?
+        let checkoutRoot = build + "/SourcePackages/checkouts/"
+        let sourceComponents = (source as NSString).pathComponents
+        for command in commands.values where command.tool != "phony" {
+            guard let working = workingDirectory(command) else { return nil }
+            let executable = command.args?.first.flatMap { path($0, relativeTo: working) }
+            let swiftPrerequisites = command.tool == "swift-driver-compilation" || command.tool == "swift-driver-compilation-requirement" ||
+                command.tool == "code-sign-task" || (command.tool == "shell" && executable.map(metadataTools.contains) == true)
+            var operands = inputs(command)
+            if command.tool == "shell" {
+                // documentationEvidence already checks the identity of shell tools. A
+                // resource invocation with only arguments has no audited data operands.
+                if operands.isEmpty, !developers.contains(where: { executable == $0 + "/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang-stat-cache" }) {
+                    return nil
+                }
+            } else {
+                guard command.args?.isEmpty != false, !operands.isEmpty || inputlessTools.contains(command.tool) else { return nil }
+            }
+            var metalHeaders: String?
+            if command.tool == "shell", command.isMetal, let deps = command.deps, !deps.isEmpty {
+                guard deps.count == 1, let depfile = deps.first, let digest = fingerprints[depfile],
+                      let bytes = try? Data(contentsOf: URL(fileURLWithPath: depfile)), XcodeGraphCache.digest(bytes) == digest,
+                      let text = String(data: bytes, encoding: .utf8), let includes = XcodeBuildEvidence.metalDependencies(text) else { return nil }
+                operands += includes
+                if let executable, executable.hasSuffix(".xctoolchain/usr/bin/metal") {
+                    metalHeaders = String(executable.dropLast("bin/metal".count)) + "metal/"
+                }
+            }
+            for operand in operands {
+                guard let input = path(operand, relativeTo: working) else { return nil }
+                // Signing and App Intents extraction also list the target's Swift sources
+                // as prerequisites. A separate task consuming those bytes still counts.
+                if swiftPrerequisites && compiled.contains(input) { continue }
+                let components = (input as NSString).pathComponents
+                if zip(components, sourceComponents).allSatisfy({ $0.caseInsensitiveCompare($1) == .orderedSame }) {
+                    let relative = components.dropFirst(sourceComponents.count)
+                    let file = relative.isEmpty ? "." : relative.joined(separator: "/")
+                    if !links.isEmpty {
+                        guard file != ".", !linkedDirectories.contains(folded(file)) else { return nil }
+                        var ancestor: String? = folded(file)
+                        while let current = ancestor {
+                            if links.contains(current) { return nil }
+                            ancestor = GitSourceTree.parent(of: current)
+                        }
+                    }
+                    result.insert(file)
+                    continue
+                }
+                if sdkRoots.contains(where: input.hasPrefix) || metalHeaders.map(input.hasPrefix) == true { continue }
+                if input.hasPrefix(build + "/"), outputs.contains(input) { continue }
+                guard input.hasPrefix(checkoutRoot) else { return nil }
+                if checkedPackages.insert(input).inserted {
+                    if packagePins == nil { packagePins = try pins(root: root, files: exportedFiles) }
+                    guard let packagePins, try trackedPackageInput(String(input.dropFirst(checkoutRoot.count)),
+                        checkouts: derived.appendingPathComponent("SourcePackages/checkouts"), pins: packagePins) else { return nil }
+                }
+            }
+        }
+        return result.sorted()
+    }
+
+    /// An input from a dependency may have no producer in XCBuild. Use the exported
+    /// Package.resolved and Git's immutable tree to distinguish ordinary package data
+    /// from a symlink or submodule, including inside a folder passed to a processor.
+    private static func pins(root: URL, files: [String: String]) throws -> [String: Set<String>] {
+        struct Resolution: Decodable {
+            struct Pin: Decodable {
+                struct State: Decodable { var revision: String? }
+                var identity: String
+                var state: State
+            }
+            var pins: [Pin]
+        }
+        var pins: [String: Set<String>] = [:]
+        for (file, digest) in files where (file as NSString).lastPathComponent == "Package.resolved" {
+            let bytes = try Data(contentsOf: root.appendingPathComponent(file))
+            guard XcodeGraphCache.digest(bytes) == digest else { throw ImpactError("Unverified package resolution") }
+            for pin in try JSONDecoder().decode(Resolution.self, from: bytes).pins {
+                if let hash = pin.state.revision, [40, 64].contains(hash.utf8.count), hash.allSatisfy(\.isHexDigit) {
+                    pins[pin.identity.lowercased(), default: []].insert(hash)
+                }
+            }
+        }
+        return pins
+    }
+
+    private static func trackedPackageInput(_ input: String, checkouts: URL, pins: [String: Set<String>]) throws -> Bool {
+        let parts = (input as NSString).pathComponents
+        guard let package = parts.first, let hashes = pins[package.lowercased()], hashes.count == 1, let revision = hashes.first else { return false }
+        guard parts.count > 1 else { return false }
+        let args = ["--no-replace-objects", "--literal-pathspecs", "ls-tree", "-rz", revision, "--", parts.dropFirst().joined(separator: "/")]
+        let tree = try CommandRunner.run("git", args, at: checkouts.appendingPathComponent(package), allowFailure: true)
+        let records = tree.stdout.split(separator: 0)
+        return tree.status == 0 && !records.isEmpty && records.allSatisfy {
+            $0.starts(with: "100644 blob ".utf8) || $0.starts(with: "100755 blob ".utf8)
+        }
+    }
+}
