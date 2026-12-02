@@ -95,10 +95,9 @@ struct HeadOnlyRuntimeSourceEvidence {
         let regularPaths = Set(blobIDs.keys)
         // A v3 capture could miss a visibility change on a submodule if an
         // ancestor's attributes changed. Other directories cannot affect it.
-        let attributes = paths.filter { $0 == ".gitattributes" || $0.hasSuffix("/.gitattributes") }
-        let directories = attributes.map { String($0.dropLast(".gitattributes".count)) }
+        let attributes = paths.filter(GitSourceTree.isAttributeFile)
         let baseLinks = baseTree.gitlinks
-        let legacyGitlinks = baseLinks.filter { path in directories.contains { path.hasPrefix($0) } }
+        let legacyGitlinks = baseLinks.filter { GitSourceTree.hasChangedAttributes(above: $0, in: attributes) }
         let membership = MembershipChanges(added: headTree.paths.subtracting(baseTree.paths), deleted: baseTree.paths.subtracting(headTree.paths),
             changedLinks: paths.intersection(baseTree.nonRegularPaths.union(headTree.nonRegularPaths)),
             directoryReplacements: baseTree.paths.intersection(headTree.directories).union(headTree.paths.intersection(baseTree.directories)),

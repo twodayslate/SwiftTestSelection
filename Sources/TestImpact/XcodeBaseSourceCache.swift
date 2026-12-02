@@ -17,7 +17,26 @@ struct GitSourceTree {
     private(set) var attributeFiles: [Data: Data] = [:]
 
     static func parent(of path: String) -> String? {
-        path.lastIndex(of: "/").map { String(path[..<$0]) }
+        // Git separates components by byte. A leading combining mark can make
+        // the slash part of a longer Swift Character.
+        let bytes = path.utf8
+        return bytes.lastIndex(of: 47).map { String(decoding: bytes[..<$0], as: UTF8.self) }
+    }
+
+    static func isAttributeFile(_ path: String) -> Bool {
+        let suffix = "/.gitattributes".utf8
+        return path == ".gitattributes" || path.utf8.suffix(suffix.count).elementsEqual(suffix)
+    }
+
+    static func hasChangedAttributes(above path: String, in attributes: Set<String>) -> Bool {
+        if attributes.isEmpty { return false }
+        if attributes.contains(".gitattributes") { return true }
+        var parent = parent(of: path)
+        while let directory = parent {
+            if attributes.contains(directory + "/.gitattributes") { return true }
+            parent = Self.parent(of: directory)
+        }
+        return false
     }
 
     static func ancestorDirectories(of paths: Set<String>) -> Set<String> {
@@ -57,7 +76,7 @@ struct GitSourceTree {
                 continue
             }
             guard !directories.contains(path), paths.insert(path).inserted else { return nil }
-            if path == ".gitattributes" || path.hasSuffix("/.gitattributes") {
+            if Self.isAttributeFile(path) {
                 attributeFiles[Data(record.suffix(from: tab + 1))] = Data(entry)
             }
             if entry.starts(with: "100644 blob ".utf8) || entry.starts(with: "100755 blob ".utf8) {
@@ -262,8 +281,8 @@ final class XcodeBaseSourceCache {
         var filterPaths: [Data: Set<String>] = [:]
         for offset in stride(from: 0, to: fields.count, by: 3) {
             let value = String(decoding: fields[offset + 2], as: UTF8.self)
-            let query = String(decoding: fields[offset], as: UTF8.self)
-            let path = query.hasSuffix("/") ? String(query.dropLast()) : query
+            let query = fields[offset]
+            let path = String(decoding: query.last == 47 ? query.dropLast() : query, as: UTF8.self)
             let attribute = String(decoding: fields[offset + 1], as: UTF8.self)
             if attribute == "filter", tree.regularBlobs[path] != nil {
                 filterPaths[Data(fields[offset + 2]), default: []].insert(path)
@@ -298,7 +317,7 @@ final class XcodeBaseSourceCache {
         }
         if capturedOmissions == nil {
             for path in paths {
-                if let slash = path.lastIndex(of: "/"), inputs.omitted.contains(String(path[..<slash])) {
+                if let parent = GitSourceTree.parent(of: path), inputs.omitted.contains(parent) {
                     inputs.omitted.insert(path)
                 }
             }

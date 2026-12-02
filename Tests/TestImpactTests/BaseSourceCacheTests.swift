@@ -493,6 +493,30 @@ private struct SourceRepository {
     #expect(replay.archiveBuildInputs == [original + "/"])
 }
 
+@Test func archiveAttributesFollowGitPathComponentsBesideCombiningCharacters() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    let parent = "Resources\u{0600}", child = "\u{0301}Flag"
+    let directory = parent + "/" + child, source = directory + "/\u{0301}Reset.swift"
+    try FileManager.default.createDirectory(at: repo.root.appendingPathComponent(directory), withIntermediateDirectories: true)
+    try repo.write(source, "struct Reset {}")
+    try repo.write(".git/info/attributes", "*.swift export-ignore\n.gitattributes export-ignore\n")
+    try repo.write(parent + "/.gitattributes", child + "/ export-ignore\n")
+    let hidden = try repo.commit()
+    try repo.write(parent + "/.gitattributes", "")
+    let visible = try repo.commit()
+    let output = repo.root.appendingPathComponent("export")
+    try GitChanges.export(base: visible, from: repo.root, into: output)
+    let receipt = try CapturedGitExport.capture(root: repo.root, revision: visible, baseRevision: hidden, source: output)
+    #expect(receipt.comparison?.buildInputs == [directory + "/"])
+    let cache = try XcodeBaseSourceCache(root: repo.root, base: hidden)
+    var legacy = receipt
+    legacy.comparison = .init(version: 4, baseRevision: hidden, unverifiedSources: [source], buildInputs: [])
+    #expect(try cache.ownershipEvidence(headRevision: visible, capturedExport: legacy).archiveBuildInputs?.contains(directory + "/") == true)
+    try repo.write(".git/info/attributes", "")
+    #expect(try cache.exportedInputs().omitted.contains(source))
+}
+
 @Test func legacySymlinkOmissionsRequireTheOriginalSealedManifest() throws {
     let repo = try SourceRepository()
     defer { try? FileManager.default.removeItem(at: repo.root) }

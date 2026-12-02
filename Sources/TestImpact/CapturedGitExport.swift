@@ -126,11 +126,10 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
         let headParents = Set(head.paths.compactMap(GitSourceTree.parent))
         let respelled = base.respelledDirectories(comparedWith: head)
         let shape = baseParents.symmetricDifference(headParents).union(base.directories.symmetricDifference(head.directories)).union(respelled)
-        let attributes = changedPaths.filter { $0 == ".gitattributes" || $0.hasSuffix("/.gitattributes") }
-        let scopes = attributes.map { String($0.dropLast(".gitattributes".count)) }
+        let attributes = changedPaths.filter(GitSourceTree.isAttributeFile)
         let affected = shape.union(GitSourceTree.ancestorDirectories(of: shape.union(attributes)))
         return Set(directories.compactMap { path in
-            if respelled.contains(path) || scopes.contains(where: { path.hasPrefix($0) }) { return path + "/" }
+            if respelled.contains(path) || GitSourceTree.hasChangedAttributes(above: path, in: attributes) { return path + "/" }
             if baseParents.contains(path), headParents.contains(path) { return nil }
             return affected.contains(path) ? path + "/" : nil
         })
