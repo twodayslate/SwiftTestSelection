@@ -6,6 +6,19 @@ import Foundation
 /// Use the same manifest interpretation at capture and replay. An arbitrary external operand
 /// can have pointed into the source export, even when its historical spelling no longer exists.
 enum XcodeResourceInputs {
+    struct Inventory {
+        var paths: [String]
+        var coverage: Coverage
+    }
+
+    enum Coverage: String, Codable, Sendable {
+        case complete, nativeCompilation
+
+        var uncertainty: String? {
+            self == .nativeCompilation ? "Native compilation can consume file contents outside the recorded preprocessor dependencies." : nil
+        }
+    }
+
     static func folded(_ path: String) -> String {
         path.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
     }
@@ -28,7 +41,7 @@ enum XcodeResourceInputs {
         "link-assetcatalog", "linker", "mkdir", "stale-file-removal"]
 
     static func collect(commands: [String: XcodeBuildEvidence.Command], root: URL, derived: URL, settings: Data,
-                        fingerprints: [String: String], exportedFiles: [String: String]) throws -> [String]? {
+                        fingerprints: [String: String], exportedFiles: [String: String]) throws -> Inventory? {
         guard let source = path(root.path, relativeTo: "/"), let build = path(derived.path, relativeTo: "/") else { return nil }
         // A directory operand may contain links that a processor follows. Only the
         // build's exported inventory can establish this during historical replay.
@@ -66,6 +79,7 @@ enum XcodeResourceInputs {
         }
 
         var result = Set<String>(), checkedPackages = Set<String>()
+        var nativeCompilation = false
         var packagePins: [String: Set<String>]?
         let checkoutRoot = build + "/SourcePackages/checkouts/"
         let sourceComponents = (source as NSString).pathComponents
@@ -74,6 +88,7 @@ enum XcodeResourceInputs {
             let executable = command.args?.first.flatMap { path($0, relativeTo: working) }
             let swiftPrerequisites = command.tool == "swift-driver-compilation" || command.tool == "swift-driver-compilation-requirement" ||
                 command.tool == "code-sign-task" || (command.tool == "shell" && executable.map(metadataTools.contains) == true)
+            nativeCompilation = nativeCompilation || command.compilesNativeSource
             var operands = inputs(command)
             if command.tool == "shell" {
                 // documentationEvidence already checks the identity of shell tools. A
@@ -85,10 +100,10 @@ enum XcodeResourceInputs {
                 guard command.args?.isEmpty != false, !operands.isEmpty || inputlessTools.contains(command.tool) else { return nil }
             }
             var metalHeaders: String?
-            if command.tool == "shell", command.isMetal, let deps = command.deps, !deps.isEmpty {
-                guard deps.count == 1, let depfile = deps.first, let digest = fingerprints[depfile],
+            if command.depsStyle == "makefile" || (command.isMetal && command.deps?.isEmpty == false) {
+                guard command.depsStyle == "makefile", let deps = command.deps, deps.count == 1, let depfile = deps.first, let digest = fingerprints[depfile],
                       let bytes = try? Data(contentsOf: URL(fileURLWithPath: depfile)), XcodeGraphCache.digest(bytes) == digest,
-                      let text = String(data: bytes, encoding: .utf8), let includes = XcodeBuildEvidence.metalDependencies(text) else { return nil }
+                      let text = String(data: bytes, encoding: .utf8), let includes = XcodeBuildEvidence.makefileDependencies(text) else { return nil }
                 operands += includes
                 if let executable, executable.hasSuffix(".xctoolchain/usr/bin/metal") {
                     metalHeaders = String(executable.dropLast("bin/metal".count)) + "metal/"
@@ -124,7 +139,10 @@ enum XcodeResourceInputs {
                 }
             }
         }
-        return result.sorted()
+        // Clang's preprocessor depfile proves positive inputs. It cannot
+        // certify a negative: integrated assembly (e.g. .incbin) can read a
+        // source even with -MD, and -MMD also omits system-classified headers.
+        return Inventory(paths: result.sorted(), coverage: nativeCompilation ? .nativeCompilation : .complete)
     }
 
     /// An input from a dependency may have no producer in XCBuild. Use the exported

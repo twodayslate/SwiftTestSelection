@@ -80,7 +80,11 @@ with tempfile.TemporaryDirectory(prefix='mapping-review-') as directory:
     seal = retained / 'SILCapture/build.json'
     source = retained / 'source/App.swift'
     manifest = retained / 'source-export.json'
-    for file in [seal, source, manifest]:
+    settings = retained / 'build-settings.json'
+    log = retained / 'build.log'
+    depfile = retained / 'DerivedData/Build/Intermediates.noindex/Module.d'
+    retained_inputs = [seal, source, manifest, settings, log, depfile]
+    for file in retained_inputs:
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(b'retained input')
     capture['buildArtifact']['productsDirectory'] = str(retained / 'DerivedData/Build/Products')
@@ -89,12 +93,21 @@ with tempfile.TemporaryDirectory(prefix='mapping-review-') as directory:
     source_alias.symlink_to(source.parent, target_is_directory=True)
     hardlink = root / 'same-source.swift'
     os.link(source, hardlink)
-    for output in [seal, manifest, source, source_alias / source.name, source_alias / 'missing.json',
+    for output in [*retained_inputs, source_alias / source.name, source_alias / 'missing.json',
                    source_alias / '..' / manifest.name, hardlink]:
         rejected = subprocess.run(command + ['--repository', str(repository), '--base', 'HEAD', '--mappings',
                                   str(candidate), '--output', str(output)], text=True, capture_output=True)
         assert rejected.returncode != 0 and 'Review output must differ' in rejected.stderr, (output, rejected.stderr)
-    assert all(file.read_bytes() == b'retained input' for file in [seal, source, manifest])
+    assert all(file.read_bytes() == b'retained input' for file in retained_inputs)
+    # A manual capture may use DerivedData inside the checkout. Its parent
+    # remains a normal location for an audit report.
+    manual = root / 'manual.json'
+    manual_capture = json.loads(graph.read_bytes())
+    manual_capture['buildArtifact']['productsDirectory'] = str(repository / 'DerivedData/Build/Products')
+    manual.write_text(json.dumps(manual_capture))
+    manual_report = repository / 'reports/manual-review.json'
+    subprocess.run([command[0], 'mapping-review', '--graph', str(manual), '--output', str(manual_report)], check=True)
+    assert 'valid' in json.loads(manual_report.read_bytes())['current']
     base_graph = root / 'base.json'
     base_bundle = root / 'retained-base'
     base_source = base_bundle / 'source/Historical.swift'

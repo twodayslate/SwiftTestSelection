@@ -5,7 +5,7 @@ import Foundation
 /// Persist the original head-only build audit so saved selection cannot discard
 /// script/generated-input uncertainty or invent documentation exemptions.
 public struct HeadOnlyBuildEvidence: Codable, Sendable {
-    public var version = 2
+    public var version = 3
     public var buildLogDigest: String
     public var buildSettingsDigest: String
     public var documentation: [String]
@@ -18,18 +18,20 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
 
     /// Version 2 covers file and directory inputs of resource processors as well as copies.
     var resourceInputs: [String]?
+    /// A missing field on replay cannot establish complete input coverage.
+    var resourceCoverage: XcodeResourceInputs.Coverage? = .complete
 
     func matches(_ artifact: XcodeBuildArtifact) -> Bool {
-        (version == 1 || version == 2) && !buildLogDigest.isEmpty && !buildSettingsDigest.isEmpty &&
+        (1...3).contains(version) && !buildLogDigest.isEmpty && !buildSettingsDigest.isEmpty &&
             buildLogDigest == artifact.buildLogDigest && buildSettingsDigest == artifact.buildSettingsDigest
     }
 
     func resourceValidationFailure(for changedPaths: Set<String>) -> String? {
-        guard version == 2, let resourceInputs else { return "Xcode resource inputs could not be verified for this build." }
+        guard version == 3, let resourceInputs, let resourceCoverage else { return "Xcode resource inputs could not be verified for this build." }
 
         // Xcode may address the same file with different case on macOS.
         let consumed = Set(resourceInputs.map(XcodeResourceInputs.folded))
-        guard !consumed.isEmpty else { return nil }
+        guard !consumed.isEmpty else { return resourceCoverage.uncertainty }
         for path in changedPaths.sorted() {
             var component: String? = path
             while let candidate = component {
@@ -39,12 +41,12 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
                 component = GitSourceTree.parent(of: candidate)
             }
         }
-        return nil
+        return resourceCoverage.uncertainty
     }
 
     /// Older retained captures sealed the active Xcode manifest as part of
     /// their compiler inputs. Recover resource membership only from that build.
-    static func recoverResourceInputs(_ artifact: XcodeBuildArtifact) throws -> [String]? {
+    static func recoverResourceInputs(_ artifact: XcodeBuildArtifact) throws -> XcodeResourceInputs.Inventory? {
         guard let workspace = artifact.retainedWorkspace, let binding = artifact.helperBindingBuild,
               binding.matches(artifact), binding.fingerprint == artifact.helperBindingInputs else { return nil }
         let data = try Data(contentsOf: workspace.appendingPathComponent("build.log"))
@@ -96,12 +98,16 @@ extension XcodeAnalysis {
         }
         var current = headGraph.comparisonGraph
         if let reviewPolicy { current.applyReviewMappings(reviewPolicy) }
-        if current.mappings?.helperOwnershipRules?.isEmpty == false, proof.version == 1 {
-            let recovered = try? HeadOnlyBuildEvidence.recoverResourceInputs(artifact)
-            current.buildArtifact?.headOnlyBuildEvidence?.version = 2
-            current.buildArtifact?.headOnlyBuildEvidence?.resourceInputs = recovered.map {
-                Array(Set($0).union(proof.copiedRepositoryInputs ?? [])).sorted()
+        if current.mappings?.helperOwnershipRules?.isEmpty == false, proof.version < 3 {
+            var upgraded = proof
+            upgraded.version = 3
+            upgraded.resourceInputs = nil
+            if (proof.version == 1 || proof.resourceInputs != nil),
+               let recovered = try? HeadOnlyBuildEvidence.recoverResourceInputs(artifact) {
+                upgraded.resourceInputs = Set(recovered.paths).union(proof.resourceInputs ?? []).union(proof.copiedRepositoryInputs ?? []).sorted()
+                upgraded.resourceCoverage = recovered.coverage
             }
+            current.buildArtifact?.headOnlyBuildEvidence = upgraded
         }
         if let bindingReviews {
             guard current.mappings != nil else { throw ImpactError("Binding reviews require the captured mapping policy") }
@@ -175,7 +181,7 @@ extension XcodeTestGraph {
             let refreshOwnership = version < 69 && reviewedFiles.contains(id.path)
             // A file that only takes an initializer reference can supply an opaque
             // predicate to another file. Refresh the complete reviewed runner.
-            let refreshDispatch = version < 67 && comparingSwift && !reviewedFiles.isEmpty && (runnerModules?.contains(id.module) ?? true)
+            let refreshDispatch = version < 70 && comparingSwift && !reviewedFiles.isEmpty && (runnerModules?.contains(id.module) ?? true)
             // An unchanged declaration can supply a default to a changed builder
             // body elsewhere. Authenticate the defining file before narrowing its scope.
             if !touched && !refreshOwnership && !refreshDispatch {
@@ -188,6 +194,7 @@ extension XcodeTestGraph {
             guard let parsed = try cache?.snapshot(path: id.path, module: id.module),
                   parsed.diagnostics.isEmpty, let parsedBlobs = parsed.sourceBlobIDs, !blobs.isDisjoint(with: parsedBlobs) else { continue }
             if refreshDispatch {
+                archived.ownershipFileReaders = parsed.ownershipFileReaders
                 archived.ownershipTypeBindings = parsed.ownershipTypeBindings
                 archived.ownershipPerformUse = parsed.ownershipPerformUse
                 archived.ownershipMayLookupMethod = parsed.ownershipMayLookupMethod

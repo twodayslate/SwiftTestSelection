@@ -38,7 +38,7 @@ private final class EvidenceFixture {
         try write(String(decoding: JSONSerialization.data(withJSONObject: record), as: UTF8.self), to: metadata)
         try write(String(decoding: JSONSerialization.data(withJSONObject: ["commands": commands ?? self.commands]), as: UTF8.self), to: description.appendingPathComponent("manifest.json"))
     }
-    func evidence() throws -> XcodeBuildEvidence { try .init(log: log, root: root, derived: derived) }
+    func evidence() throws -> XcodeBuildEvidence { try .init(log: log, root: root, derived: derived, captureResourceDependencies: true) }
     func boundary(arguments: [String]? = nil) throws -> GeneratedSourceBoundary {
         try evidence().boundary(file: generated, module: "Core", list: list, arguments: arguments ?? args,
             repositoryInputs: XcodeBuildEvidence.repositoryInputs(root: root, derived: derived))
@@ -216,19 +216,19 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
     commands["processor"] = ["tool": "other-resource-processor", "inputs": ["Other.data/"]]
     try f.save(commands: commands)
     var proof = HeadOnlyBuildEvidence(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [],
-        resourceInputs: try f.evidence().resourceInputs(settings: resourceSettings))
+        resourceInputs: try f.evidence().resourceInputs(settings: resourceSettings)?.paths)
     #expect(proof.resourceInputs == ["Core.swift", "Images.xcassets", "Other.data", "Resources"])
     for file in ["Core.swift", "resources/\u{0301}Fixture.swift", "Images.xcassets/Fixture.dataset/Helper.swift", "Other.data/Helper.swift"] {
         #expect(proof.resourceValidationFailure(for: [file])?.contains(file) == true)
     }
     #expect(proof.resourceValidationFailure(for: ["ResourcesTests/UI.swift"]) == nil)
     let artifact = try legacyResourceArtifact(f)
-    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(artifact) == proof.resourceInputs)
+    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(artifact)?.paths == proof.resourceInputs)
     try f.save()
-    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(artifact) == nil)
+    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(artifact)?.paths == nil)
     commands["opaque"] = ["tool": "file-copy", "inputs": ["<order>"]]
     try f.save(commands: commands)
-    proof.resourceInputs = try f.evidence().resourceInputs(settings: resourceSettings)
+    proof.resourceInputs = try f.evidence().resourceInputs(settings: resourceSettings)?.paths
     #expect(proof.resourceValidationFailure(for: ["UI.swift"]) != nil)
 }
 
@@ -240,12 +240,12 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
     commands["resource"] = ["tool": "file-copy", "inputs": [alias.appendingPathComponent("Core.swift").path]]
     try f.save(commands: commands)
     let artifact = try legacyResourceArtifact(f)
-    #expect(try f.evidence().resourceInputs(settings: resourceSettings) == nil)
-    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(artifact) == nil)
+    #expect(try f.evidence().resourceInputs(settings: resourceSettings)?.paths == nil)
+    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(artifact)?.paths == nil)
     try fm.removeItem(at: alias)
-    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(artifact) == nil)
+    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(artifact)?.paths == nil)
     try f.write("unrelated", to: alias.appendingPathComponent("Core.swift"))
-    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(artifact) == nil)
+    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(artifact)?.paths == nil)
 }
 
 @Test func directoryResourcesUseTheExportedSymlinkInventory() throws {
@@ -256,10 +256,10 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
     commands["catalog"] = ["tool": "resource-processor", "inputs": ["Resources"]]
     try f.save(commands: commands)
     let artifact = try legacyResourceArtifact(f)
-    #expect(try f.evidence().resourceInputs(settings: resourceSettings) == nil)
+    #expect(try f.evidence().resourceInputs(settings: resourceSettings)?.paths == nil)
     try fm.removeItem(at: link)
-    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(artifact) == nil)
-    #expect(try f.evidence().resourceInputs(settings: resourceSettings) == ["Resources"])
+    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(artifact)?.paths == nil)
+    #expect(try f.evidence().resourceInputs(settings: resourceSettings)?.paths == ["Resources"])
 }
 
 @Test func swiftBuildPrerequisitesDoNotHideASecondContentConsumer() throws {
@@ -271,10 +271,52 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
     commands["metadata"] = ["tool": "shell", "inputs": [file],
         "args": ["/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsmetadataprocessor"]]
     try f.save(commands: commands)
-    #expect(try f.evidence().resourceInputs(settings: resourceSettings) == [])
+    #expect(try f.evidence().resourceInputs(settings: resourceSettings)?.paths == [])
     commands["processor"] = ["tool": "shell", "inputs": [file], "args": ["/other/appintentsmetadataprocessor"]]
     try f.save(commands: commands)
-    #expect(try f.evidence().resourceInputs(settings: resourceSettings) == ["Core.swift"])
+    #expect(try f.evidence().resourceInputs(settings: resourceSettings)?.paths == ["Core.swift"])
+}
+
+@Test func nativeDependencyFilesProveInputsButCannotRuleOutAssemblyReads() throws {
+    let f = try EvidenceFixture()
+    let source = f.root.appendingPathComponent("Fixture.c")
+    let dependency = f.derived.appendingPathComponent("Fixture.d")
+    try f.write("#embed \"Core.swift\"", to: source)
+    try f.write("dependencies: " + source.path + " " + f.root.appendingPathComponent("Core.swift").path, to: dependency)
+    var commands = f.resourceCommands
+    commands["compile"] = ["tool": "shell", "args": ["/usr/bin/clang", "-c", source.path],
+        "inputs": [source.path], "deps-style": "makefile", "deps": [dependency.path]]
+    try f.save(commands: commands)
+    let capture = try f.evidence()
+    let inputs = try #require(capture.resourceInputs(settings: resourceSettings))
+    let proof = HeadOnlyBuildEvidence(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [],
+        resourceInputs: inputs.paths, resourceCoverage: inputs.coverage)
+    #expect(proof.resourceValidationFailure(for: ["Core.swift"])?.contains("Core.swift") == true)
+    // The assembler can read any other file with .incbin, outside the preprocessor depfile.
+    #expect(proof.resourceValidationFailure(for: ["Other.swift"])?.contains("Native compilation") == true)
+    var incomplete = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(proof)) as? [String: Any])
+    incomplete.removeValue(forKey: "resourceCoverage")
+    let missing = try JSONDecoder().decode(HeadOnlyBuildEvidence.self, from: JSONSerialization.data(withJSONObject: incomplete))
+    #expect(missing.resourceValidationFailure(for: ["Other.swift"]) != nil)
+    // The source-input seal in older artifacts did not include the Clang depfile.
+    let legacy = try legacyResourceArtifact(f)
+    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(legacy) == nil)
+    try f.write("dependencies: " + source.path, to: dependency)
+    #expect(capture.resourceInputs(settings: resourceSettings) == nil)
+    #expect(throws: (any Error).self) { try capture.validate(log: f.log) }
+    try FileManager.default.removeItem(at: dependency)
+    #expect(try f.evidence().resourceInputs(settings: resourceSettings) == nil)
+
+    commands["compile"] = ["tool": "shell", "args": ["/usr/bin/clang", "-o", "product"],
+        "inputs": [f.list.path], "deps-style": "dependency-info"]
+    try f.save(commands: commands)
+    let link = try #require(try f.evidence().resourceInputs(settings: resourceSettings))
+    #expect(link.coverage == .complete)
+    for operand in [source.path, "@driver.rsp", "-xc"] {
+        commands["compile"]?["args"] = ["/usr/bin/clang", operand, "-o", "product"]
+        try f.save(commands: commands)
+        #expect(try f.evidence().resourceInputs(settings: resourceSettings)?.coverage == .nativeCompilation)
+    }
 }
 
 @Test func packageResourcesRequireRegularEntriesAtTheSealedRevision() throws {
@@ -296,15 +338,15 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
         var commands = f.resourceCommands
         commands["resource"] = ["tool": "file-copy", "inputs": [input.path]]
         try f.save(commands: commands)
-        return try f.evidence().resourceInputs(settings: resourceSettings)
+        return try f.evidence().resourceInputs(settings: resourceSettings)?.paths
     }
     #expect(try inventory(regular) == [])
     let artifact = try legacyResourceArtifact(f)
-    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(artifact) == [])
+    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(artifact)?.paths == [])
     let pins = try Data(contentsOf: resolution)
     try f.write(#"{"pins":[]}"#, to: resolution)
     #expect(try inventory(regular) == nil)
-    #expect((try? HeadOnlyBuildEvidence.recoverResourceInputs(artifact)) == nil)
+    #expect((try? HeadOnlyBuildEvidence.recoverResourceInputs(artifact)?.paths) == nil)
     try pins.write(to: resolution)
     try FileManager.default.removeItem(at: alias)
     try f.write("replacement", to: alias)
@@ -418,9 +460,9 @@ func metalIncludesAreSealedBuildInputs(scenario: String) throws {
 }
 
 @Test func metalMakefileDependenciesHandleEscapesAndRejectUnknownSyntax() {
-    #expect(XcodeBuildEvidence.metalDependencies("dependencies: /path/with\\ space/a.metal \\\n/path/Guide.md\n") == ["/path/with space/a.metal", "/path/Guide.md"])
+    #expect(XcodeBuildEvidence.makefileDependencies("dependencies: /path/with\\ space/a.metal \\\n/path/Guide.md\n") == ["/path/with space/a.metal", "/path/Guide.md"])
     for text in ["dependencies:", "wrong: file", "dependencies: file\nsecond: other", "dependencies: $(FILE)", "dependencies: file # comment", "dependencies: file\\"] {
-        #expect(XcodeBuildEvidence.metalDependencies(text) == nil)
+        #expect(XcodeBuildEvidence.makefileDependencies(text) == nil)
     }
 }
 

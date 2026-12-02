@@ -40,6 +40,7 @@ struct XcodeBuildEvidence {
     private let root: URL
     private let derived: URL
     private let inputs: [String: String]
+    private let resourceDependencies: [String: String]?
     private let pathRoots: [(String, String)]
     private let captured: CapturedSIL?
     private let resolveMetalTool: (String, String) -> String?
@@ -73,6 +74,25 @@ struct XcodeBuildEvidence {
             workingDirectory = try values.decodeIfPresent(String.self, forKey: .workingDirectory)
         }
         var isMetal: Bool { args?.first.map { ["metal", "metallib"].contains(URL(fileURLWithPath: $0).lastPathComponent) } ?? false }
+        var compilesNativeSource: Bool {
+            let args = args ?? []
+            let executable = args.first.map { URL(fileURLWithPath: $0).lastPathComponent }
+            guard tool == "clang" || (tool == "shell" && ["clang", "clang++"].contains(executable)) else { return false }
+            // Xcode also drives the linker with clang. A translation unit passed
+            // to that driver can run a compiler and assembler in the same job.
+            guard depsStyle == "dependency-info" else { return true }
+            let sourceExtensions: Set<String> = ["c", "m", "mm", "cc", "cp", "cpp", "cxx", "c++", "s", "sx",
+                "i", "ii", "mi", "mii", "cu", "hip", "cl", "ll", "bc", "cppm", "cxxm", "ixx"]
+            if ((inputs ?? []) + args).contains(where: { sourceExtensions.contains(($0 as NSString).pathExtension.lowercased()) }) { return true }
+            let compilerFlags: Set<String> = ["-c", "-E", "-S", "-cc1", "-cc1as", "-Xclang", "-Xpreprocessor", "-Xassembler"]
+            return args.contains { arg in
+                if compilerFlags.contains(arg) || arg.hasPrefix("-x") || arg.hasPrefix("--config") { return true }
+                guard arg.hasPrefix("@") else { return false }
+                // Ordinary dyld install names and rpaths also begin with @.
+                let prefix = arg.split(separator: "/", maxSplits: 1).first
+                return !["@loader_path", "@executable_path", "@rpath"].contains(prefix)
+            }
+        }
     }
     private struct Manifest: Decodable { var commands: [String: Command] }
 
@@ -102,7 +122,19 @@ struct XcodeBuildEvidence {
         return result
     }
 
-    init(log: String, root: URL, derived: URL, captured: CapturedSIL? = nil,
+    private static func resourceDependencyDigests(_ commands: [String: Command]) -> [String: String] {
+        let paths = Set(commands.values.filter { $0.depsStyle == "makefile" && !$0.isMetal }.flatMap { $0.deps ?? [] })
+        var digests: [String: String] = [:]
+        for path in paths where path.hasPrefix("/") {
+            let file = URL(fileURLWithPath: path)
+            if (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                digests[path] = try? ArtifactFiles.digest(file)
+            }
+        }
+        return digests
+    }
+
+    init(log: String, root: URL, derived: URL, captured: CapturedSIL? = nil, captureResourceDependencies: Bool = false,
          resolveMetalTool: @escaping (String, String) -> String? = XcodeBuildEvidence.installedMetalTool) throws {
         self.captured = captured
         self.resolveMetalTool = resolveMetalTool
@@ -123,6 +155,7 @@ struct XcodeBuildEvidence {
         let data = try Data(contentsOf: manifest)
         guard XcodeGraphCache.digest(data) == inputs[manifest.path] else { throw ImpactError("Xcode build manifest changed during capture") }
         commands = try JSONDecoder().decode(Manifest.self, from: data).commands
+        resourceDependencies = captureResourceDependencies ? Self.resourceDependencyDigests(commands) : nil
         records = try files.dropFirst().map {
             guard let record = try JSONSerialization.jsonObject(with: Data(contentsOf: $0)) as? [String: Any] else {
                 throw ImpactError("Unsupported Xcode target metadata")
@@ -133,6 +166,9 @@ struct XcodeBuildEvidence {
 
     func validate(log: String, boundaries: [GeneratedSourceBoundary] = []) throws {
         guard try inputs == Self.fingerprints(log: log) else { throw ImpactError("Xcode build metadata changed during graph capture") }
+        if let resourceDependencies, resourceDependencies != Self.resourceDependencyDigests(commands) {
+            throw ImpactError("Resource compiler dependencies changed during capture")
+        }
         if !boundaries.isEmpty {
             let repository = try Self.repositoryInputs(root: root, derived: derived)
             for boundary in boundaries {
@@ -145,13 +181,14 @@ struct XcodeBuildEvidence {
         }
     }
 
-    func resourceInputs(settings: Data) -> [String]? {
+    func resourceInputs(settings: Data) -> XcodeResourceInputs.Inventory? {
         try? XcodeResourceInputs.collect(commands: commands, root: root, derived: derived, settings: settings,
-            fingerprints: inputs, exportedFiles: captured?.exportedSources?.files ?? ArtifactFiles.manifest(at: root))
+            fingerprints: inputs.merging(resourceDependencies ?? [:]) { prior, _ in prior },
+            exportedFiles: captured?.exportedSources?.files ?? ArtifactFiles.manifest(at: root))
     }
 
     static func resourceInputs(log: String, root: URL, derived: URL, settings: Data, sealedSourceInputs: String,
-                               exportedFiles: () throws -> [String: String]) throws -> [String]? {
+                               exportedFiles: () throws -> [String: String]) throws -> XcodeResourceInputs.Inventory? {
         let inputs = try ArtifactFiles.sourceInputs(log: log, directory: root)
         guard try XcodeGraphCache.key(inputs) == sealedSourceInputs, let manifest = try files(log: log).first else { return nil }
         let data = try Data(contentsOf: manifest)
@@ -316,7 +353,7 @@ struct XcodeBuildEvidence {
                       let mt, mt + 1 < args.count, args[mt + 1] == "dependencies",
                       let path = dependencies.first, path.hasPrefix("/"),
                       let text = try? String(contentsOfFile: path, encoding: .utf8),
-                      let paths = Self.metalDependencies(text) else {
+                      let paths = Self.makefileDependencies(text) else {
                     unknown.append("Unresolved Metal dependencies for task \(normalized(key)): \(dependencies.map(normalized).joined(separator: ", "))")
                     continue
                 }
@@ -393,9 +430,9 @@ struct XcodeBuildEvidence {
         return systemHeaders || (args.contains("-MD") && !args.contains("-MMD"))
     }
 
-    /// Xcode Metal emits one `-MT dependencies` makefile rule. Reject unknown
+    /// Xcode compiler tasks emit one `-MT dependencies` makefile rule. Reject unknown
     /// syntax rather than accidentally treating an unparsed include as unused.
-    static func metalDependencies(_ text: String) -> [String]? {
+    static func makefileDependencies(_ text: String) -> [String]? {
         let rule = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard rule.hasPrefix("dependencies:") else { return nil }
         return makefileInputs(rule.dropFirst("dependencies:".count))

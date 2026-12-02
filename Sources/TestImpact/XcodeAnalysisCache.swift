@@ -477,16 +477,17 @@ extension XcodeAnalysis {
             try captured?.validateFiles()
             if headOnly {
                 try timed("headBuildEvidence", revision: revision) {
-                    let evidence = try XcodeBuildEvidence(log: buildText, root: source, derived: derived, captured: captured)
+                    let evidence = try XcodeBuildEvidence(log: buildText, root: source, derived: derived, captured: captured, captureResourceDependencies: true)
                     try evidence.validate(log: buildText, boundaries: result.generatedSourceBoundaries?.values.flatMap { $0 } ?? [])
                     let compiler = try CommandRunner.run("xcrun", ["--find", "swiftc"], at: source).text.trimmingCharacters(in: .whitespacesAndNewlines)
                     let files = try XcodeBuildEvidence.repositoryInputFiles(root: source, derived: derived)
                     let proof = evidence.documentationEvidence(files: files, compiler: compiler)
                     headDocumentation = Set(proof.allowed)
                     if !proof.uncertainty.isEmpty { headBuildUncertainty = proof.uncertainty.joined(separator: "; ") }
+                    let resources = evidence.resourceInputs(settings: settings)
                     headOnlyEvidence = .init(buildLogDigest: XcodeGraphCache.digest(Data(buildText.utf8)),
                         buildSettingsDigest: XcodeGraphCache.digest(settings), documentation: proof.allowed, uncertainty: headBuildUncertainty,
-                        gitExport: gitExport, resourceInputs: evidence.resourceInputs(settings: settings))
+                        gitExport: gitExport, resourceInputs: resources?.paths, resourceCoverage: resources?.coverage)
                 }
             }
             if keepBuild, let captured {

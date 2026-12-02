@@ -1954,8 +1954,12 @@ compiled callers. If one XCTest method calls another, `callers` must cover
 the entire chain, including calls present only in the base revision.
 A test can read a changed Swift file's bytes when Xcode copies the file or
 processes a folder containing it, such as an asset catalog data set. The
-selector keeps fallback coverage in both cases. An external resource path
-whose original target cannot be verified also keeps fallback coverage.
+selector keeps fallback coverage in both cases. The same applies when a proposed
+exclusion can read source bytes at runtime, for example with `Data(contentsOf:)`
+and `#filePath`. Clang dependency files can identify files embedded at compile
+time. Native compilation also retains coverage when an assembler could have
+read other files. An external resource path whose original target cannot be
+verified keeps fallback coverage.
 Implicit Swift calls such as `callAsFunction` and unresolved Objective-C
 selector dispatch in the UI runner retain fallback coverage. The audit checks
 both source revisions and the compiled paths from the proposed exclusions.

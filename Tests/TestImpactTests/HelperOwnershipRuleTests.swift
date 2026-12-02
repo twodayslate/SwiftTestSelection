@@ -11,6 +11,50 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     return try CapturedGitExport.capture(root: root, revision: head, baseRevision: base, source: directory)
 }
 
+@Test func runtimeReadsFollowTheExcludedTestsAndHistoricalDeclarationIdentity() throws {
+    let path = "Runner.swift"
+    let source = """
+    func testDay() {}
+    func observe() { readSource(#filePath) }
+    func readSource(_ path: String = #filePath) { _ = try? Data(contentsOf: URL(fileURLWithPath: path)) }
+    """
+    func parse(_ text: String) -> SwiftSourceSnapshot { .parse(text, path: path, module: "UI") }
+    let base = parse(source)
+    let head = parse("\n\n" + source.replacingOccurrences(of: "readSource(#filePath)", with: "print(0)"))
+    var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["UI"])
+    #expect(inputs.record(base: base, head: head, path: path) == nil)
+    func node(_ name: String, _ line: Int) -> FunctionNode {
+        .init(id: name, module: "UI", name: name, regions: [.init(path: path, startLine: line, endLine: line)])
+    }
+    var graph = DependencyGraph(functions: ["test": node("test", 3), "observe": node("observe", 4),
+        "read": node("read", 5)], tests: ["day": ["test"]])
+    func blocker(_ graph: DependencyGraph) -> String? {
+        XCTestSelectorDispatch.compilerBlocker(excluded: ["day"], graph: graph, fileInputs: inputs)
+    }
+    #expect(blocker(graph) == nil)
+    for name in ["observe", "read"] {
+        graph.functions["test"]?.dependencies = [name]
+        #expect(blocker(graph)?.contains(name) == true)
+    }
+    // A package can receive a caller's source path via an implicit parameter default.
+    var external = FunctionNode(id: "package", module: "Library", name: "read")
+    graph.functions["test"]?.dependencies = ["package"]
+    for symbol in ["$s10Foundation4DataV10contentsOf7optionsACAA3URLV_AC14ReadingOptionsVtKcfC",
+                   "$sSo12NSFileHandleC14forReadingFromAB10Foundation3URLV_tKcfCTO",
+                   "$sSo5fopenySpySo7__sFILEVGSgSPys4Int8VGSg_AItFTo", "fopen"] {
+        external.compilerReferences = [symbol]
+        graph.functions["package"] = external
+        #expect(blocker(graph) != nil)
+    }
+    var separate = graph
+    separate.functions["test"]?.dependencies = []
+    separate.tests["other"] = ["package"]
+    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["day", "other"], graph: separate, fileInputs: inputs) == nil)
+    inputs.changedPaths = ["Unrelated.swift"]
+    #expect(blocker(graph) == nil)
+    #expect(inputs.record(base: base, head: parse("func testDay() {}"), path: path) != nil)
+}
+
 @Test func reviewedHelperOwnershipIsLocalToOneFallback() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -27,7 +71,7 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     }
     final class Calendar: XCTestCase {
         func testDay() {}
-        func testNewCase() {}
+        func testNewCase() { _ = try? Data(contentsOf: URL(fileURLWithPath: #filePath)) }
     }
     """
     let after = before.replacingOccurrences(of: "oldHelper()", with: "XCTAssertTrue(true)", options: [], range: before.range(of: "oldHelper()"))
@@ -84,6 +128,13 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     #expect(decision.status == "applied", "\(decision.reason)")
     #expect(decision.excludedFromFallback == [calendar])
     #expect(Set(report.selectedTests) == Set([caller, observer, future]))
+    var readerRule = rule, readerGraph = current, readerInputs = evidence
+    readerRule.excluding = [future]
+    readerGraph.mappings?.helperOwnershipRules = [readerRule]
+    readerInputs.mappings?.helperOwnershipRules = [readerRule]
+    let readsSource = select(readerGraph, readerInputs, changes: changes)
+    #expect(readsSource.helperOwnershipDecisions?.first?.reason.contains("source files") == true)
+    #expect(Set(readsSource.selectedTests) == Set(tests))
     let independent = select(current, evidence, changes: changes + [.init(path: "Fixture.png")])
     #expect(independent.selectedTests.contains(calendar))
     #expect(independent.diagnostics.contains { $0.code == "head_only_build_input" && $0.tests.contains(calendar) })

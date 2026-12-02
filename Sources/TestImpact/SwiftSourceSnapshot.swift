@@ -271,7 +271,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Bump when parsing or supplemental syntax evidence changes; nil archives
     /// must be reparsed from Git rather than substituted for historical syntax.
     var indexedActor: IndexedActorLocations?
-    static let currentParserVersion = 69
+    static let currentParserVersion = 70
     /// Older snapshots can recover this inventory from Git while retaining their original parser version.
     var macroInputVersion: Int? = nil
     /// Ordinary module imports can only look up publicly visible Swift macros.
@@ -427,6 +427,8 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     var hasArchivedAssociatedType: Bool {
         units.contains { $0.kind == "declaration" && $0.key.contains("associatedTypeDecl[") }
     }
+    /// Declarations that can open files or expose a source location as runtime data.
+    var ownershipFileReaders: [SourceRegion]? = nil
     var ownershipMayRunTests: Bool? = nil
     var ownershipSelectorLiterals: Set<String>? = nil
     public var identifierNames: Set<String>? = nil
@@ -487,6 +489,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
         let locations = SourceLocationConverter(fileName: path, tree: tree)
         var result = Self(units: [], inheritance: [:], diagnostics: [])
         result.parserVersion = Self.currentParserVersion
+        result.ownershipFileReaders = []
         result.macroInputVersion = AttachedMacroInputs.version
         result.attachedAttributeInputs = text.contains("@") || text.contains("#") ? AttachedMacroInputs.capture(tree, locations: locations, indexedMainActor: indexedMainActor) : [:]
         if result.attachedAttributeInputs?.isEmpty == false && !tree.hasError {
@@ -1148,6 +1151,9 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
                           return !declaration.is(VariableDeclSyntax.self)
                       }) else { return nil }
                 return body.statements.map { fingerprint(Syntax($0.item)) }
+            }
+            if XCTestSourceFileAccess.observesFiles(node, locations: unit.fileLocationValues ?? []) {
+                result.ownershipFileReaders?.append(unit.region)
             }
             result.units.append(unit)
         }

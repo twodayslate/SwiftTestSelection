@@ -557,13 +557,19 @@ if arguments.isEmpty || arguments.contains("--help") || arguments.contains("-h")
                 }
                 let destination = try ReviewFileLocation(URL(fileURLWithPath: output))
                 values["--output"] = destination.resolvedPath
-                let workspaces = [graph.buildArtifact, base?.buildArtifact].compactMap { $0?.retainedWorkspace }
-                for workspace in workspaces where values["--repository"] != nil {
-                    inputs.append(workspace.appendingPathComponent("source-export.json"))
-                    inputs.append(workspace.appendingPathComponent("SILCapture/build.json"))
-                    let source = workspace.appendingPathComponent("source", isDirectory: true)
-                    if try destination.conflictsWithContents(of: source) {
-                        throw ImpactError("Review output must differ from retained source inputs: " + source.path)
+                for artifact in [graph.buildArtifact, base?.buildArtifact].compactMap({ $0 }) {
+                    guard let workspace = artifact.retainedWorkspace else { continue }
+                    // Manual captures can use <checkout>/DerivedData too. Only an
+                    // owned bundle reserves the whole parent directory for capture.
+                    let bundle = artifact.headOnlyBuildEvidence != nil || ["complete.json", "head-graph.json"].allSatisfy {
+                        FileManager.default.fileExists(atPath: workspace.appendingPathComponent($0).path)
+                    }
+                    let directories = bundle ? [workspace] : ["source", "DerivedData", "SILCapture"].map { workspace.appendingPathComponent($0) }
+                    for directory in directories where try destination.conflictsWithContents(of: directory) {
+                        throw ImpactError("Review output must differ from retained build inputs: " + directory.path)
+                    }
+                    if !bundle {
+                        inputs += ["build.log", "build-settings.json", "source-export.json"].map { workspace.appendingPathComponent($0) }
                     }
                 }
                 for input in inputs {

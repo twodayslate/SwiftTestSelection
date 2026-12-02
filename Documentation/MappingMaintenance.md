@@ -117,6 +117,10 @@ evidence. Test selection continues to evaluate the full Git change.
 Retained head captures record files and directories consumed by Xcode resource
 tasks, including copies and processed resources such as asset catalogs. A change
 anywhere inside a consumed directory keeps helper-ownership fallback coverage.
+Clang dependency files also identify embedded inputs. Native compilation keeps
+fallback coverage even for unlisted paths because an assembler can embed their
+bytes without recording them in the dependency file. A reachable runtime file
+read in the test runner can also keep a proposed exclusion selected.
 For older graphs, replay uses the original sealed build manifest, build settings,
 and source export. Package resources also need their pinned Git objects.
 Missing evidence or an unverifiable external operand keeps coverage even if
@@ -153,8 +157,8 @@ Comparisons older than version 3 could miss substitutions in encoded files or Un
 with the requested base to enable helper ownership exclusions. Until then the
 affected tests stay selected. The retained head source, manifest and SIL seal
 can still verify reset-source pins at head. Existing runtime boundary rules use their own build and source
-evidence. Repository-backed review protects the retained source directory,
-manifest and seal when writing a report with `--output`.
+evidence. Write the review report outside both retained build directories.
+Review protects their contents, including build settings, logs and dependency files.
 
 The audit verifies each `resetSources` pin against the captured source hashes.
 Use `--repository` and `--base` to verify committed reset files outside the

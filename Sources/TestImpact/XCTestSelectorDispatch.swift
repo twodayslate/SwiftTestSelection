@@ -241,11 +241,25 @@ enum XCTestSelectorDispatch {
     /// corresponding project source call. Inspect the closure of each exclusion.
     static func compilerBlocker(excluded: Set<String>, graph: DependencyGraph,
                                 predicateSites: [String: Set<String>] = [:],
-                                expectationOwners: [String: Set<SourceRegion>] = [:]) -> String? {
+                                expectationOwners: [String: Set<SourceRegion>] = [:],
+                                fileInputs: XCTestSourceFileAccess.RunnerInputs? = nil) -> String? {
         var pending = Set(excluded.flatMap { graph.tests[$0] ?? [] }).sorted()
         var visited = Set<String>()
+        var changedCallers = Set<String>(), externalReaders = Set<String>()
         while let id = pending.popLast() {
             guard visited.insert(id).inserted, let node = graph.functions[id] else { continue }
+            if let fileInputs {
+                if fileInputs.observesSource(node) {
+                    return "Compiled exclusion can observe source files through " + node.name
+                }
+                if XCTestSourceFileAccess.RunnerInputs.canReadFiles(node) {
+                    if fileInputs.repositoryModules.contains(node.module) {
+                        return "Compiled exclusion can read files through " + node.name
+                    }
+                    externalReaders.insert(id)
+                }
+                if node.regions.contains(where: { fileInputs.changedPaths.contains($0.path) }) { changedCallers.insert(id) }
+            }
             if !node.dynamicDeclarations.isDisjoint(with: compiledKVCProxies) ||
                 !node.dynamicDeclarations.isDisjoint(with: ["NSObject.value", "NSObject.dictionaryWithValues",
                                                           "NSExpression.expressionValue", "NSArray.filtered", "NSSet.filtered",
@@ -282,6 +296,15 @@ enum XCTestSelectorDispatch {
                 return "Compiled exclusion can dispatch a selector through " + node.name
             }
             pending.append(contentsOf: node.dependencies.sorted())
+        }
+        if !changedCallers.isEmpty && !externalReaders.isEmpty {
+            for test in excluded.sorted() {
+                let roots = graph.tests[test] ?? []
+                if graph.dependencyPath(from: roots, to: changedCallers) != nil,
+                   graph.dependencyPath(from: roots, to: externalReaders) != nil {
+                    return "A changed source location can reach a runtime file reader in " + test
+                }
+            }
         }
         return nil
     }
@@ -325,6 +348,11 @@ enum XCTestSelectorDispatch {
         var expectationOwners: [String: Set<SourceRegion>] = [:]
         var requiredSDKMembers = Set<String>()
         var workItemModules = Set<String>()
+        // The shared dependency graph also contains application-process witnesses.
+        // Only a source compiled into this runner can supply its caller's path.
+        let runnerPaths = Set(keys.map { String($0.dropFirst(owner($0).count + 1)) })
+        var fileInputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: evidence.changedPaths.intersection(runnerPaths),
+                                                             repositoryModules: Set(keys.map(owner)))
         for key in keys.sorted() {
             let path = String(key.dropFirst(owner(key).count + 1))
             if evidence.unverifiedArchiveSources.contains(path) { return "Historical archive source requires a base graph: " + path }
@@ -392,6 +420,10 @@ enum XCTestSelectorDispatch {
                           }) else { return "Unresolved or matching Objective-C selector in " + key }
                 }
             }
+            if !excluded.isEmpty, let head = current.sources[key],
+               let reason = fileInputs.record(base: base[key], head: head, path: path) {
+                return reason
+            }
             if !excluded.isEmpty, let head = current.sources[key], head.receiverPhysicalLocations == true,
                let sites = head.ownershipPredicateAudit?.foundationEvaluationSites {
                 predicateSites[owner(key), default: []].formUnion(sites)
@@ -436,6 +468,7 @@ enum XCTestSelectorDispatch {
         else { return "Unverified predicate bindings in the XCTest runner." }
         guard !excluded.isEmpty else { return nil }
         guard let graph = current.dependencies else { return "Missing compiled XCTest selector evidence." }
-        return compilerBlocker(excluded: excluded, graph: graph, predicateSites: predicateSites, expectationOwners: expectationOwners)
+        return compilerBlocker(excluded: excluded, graph: graph, predicateSites: predicateSites,
+                               expectationOwners: expectationOwners, fileInputs: fileInputs)
     }
 }
