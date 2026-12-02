@@ -141,13 +141,42 @@ private struct SourceRepository {
         // A pre-fix capture could have called these same inputs unchanged.
         var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt)) as? [String: Any])
         var pair = try #require(json["comparison"] as? [String: Any])
-        pair.removeValue(forKey: "version")
-        pair["buildInputs"] = []
-        json["comparison"] = pair
-        let legacy = try JSONDecoder().decode(CapturedGitExport.self, from: JSONSerialization.data(withJSONObject: json))
-        let replay = try cache.ownershipEvidence(headRevision: head, capturedExport: legacy)
-        #expect(replay.archiveFailure != nil && replay.archiveBuildInputs == nil)
+        for version: Int? in [nil, 2, CapturedGitExport.Comparison.currentVersion + 1] {
+            pair["version"] = version
+            pair["buildInputs"] = []
+            json["comparison"] = pair
+            let legacy = try JSONDecoder().decode(CapturedGitExport.self, from: JSONSerialization.data(withJSONObject: json))
+            let replay = try cache.ownershipEvidence(headRevision: head, capturedExport: legacy)
+            #expect(replay.archiveFailure != nil && replay.archiveBuildInputs == nil)
+        }
     }
+}
+
+@Test func archiveAuthenticatesEachRevisionsSourceBytes() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    try repo.write("Unchanged.swift", "// Café\n")
+    try repo.write("Edited.swift", "// original\n")
+    try repo.write("Converted.swift", "// Café\n")
+    try repo.write("BaseOnly.swift", "// Café\n")
+    try repo.write("Input.xcconfig", "VALUE = ¥Format:%s¥\n")
+    let base = try repo.commit(message: "historical")
+    try repo.write("Edited.swift", "// edited\n")
+    try repo.write("BaseOnly.swift", "// plain ASCII\n")
+    let head = try repo.commit(message: "¥Format:%s¥")
+    try repo.write(".git/info/attributes", """
+        Unchanged.swift working-tree-encoding=UTF-8
+        Edited.swift working-tree-encoding=US-ASCII
+        Converted.swift working-tree-encoding=ISO-8859-1
+        BaseOnly.swift working-tree-encoding=ISO-8859-1
+        Input.xcconfig working-tree-encoding=ISO646-CN export-subst
+        """)
+    let export = repo.root.appendingPathComponent("export")
+    try GitChanges.export(base: head, from: repo.root, into: export)
+    let receipt = try CapturedGitExport.capture(root: repo.root, revision: head, baseRevision: base, source: export)
+    #expect(receipt.comparison?.version == 3)
+    #expect(receipt.comparison?.unverifiedSources == ["BaseOnly.swift", "Converted.swift"])
+    #expect(receipt.comparison?.buildInputs == ["BaseOnly.swift", "Input.xcconfig"])
 }
 
 @Test func onlyCompleteGitMarkersAffectArchiveEvidence() throws {

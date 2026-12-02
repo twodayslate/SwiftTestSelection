@@ -99,8 +99,10 @@ build inputs, such as a project file that selects sources during export.
 New retained head-only graphs record export evidence for the resolved base and
 head in the checkout that built the head. Replay uses that evidence even when
 local Git attributes differ. A substitution that applies only at base can keep
-a test selected. An ordinary conversion such as CRLF preserves ownership
-exclusions when the exported bytes are identical at both revisions. Replaying
+a test selected. A Swift source with an encoding attribute can support ownership
+exclusions when each revision exports its original Git blob bytes. For build
+inputs, an ordinary conversion such as CRLF can also be verified by comparing
+the exported bytes across revisions. Replaying
 against a different base requires a new capture to apply these exclusions.
 
 A configured smudge or process command can change historical build inputs.
@@ -110,8 +112,8 @@ through, even when a driver is literally named `unset`. Git applies the boolean
 attributes `export-subst` and `ident` when enabled. Assigning the literal
 value `set` to either leaves the marker bytes intact.
 
-Head-only graphs with missing or unversioned export comparisons require a fresh
-comparison because earlier captures could miss markers in Unicode paths. Recapture
+Head-only graphs require version 3 export comparisons for ownership exclusions.
+Earlier captures could miss substitutions in encoded files or Unicode paths. Recapture
 with the requested base to enable helper ownership exclusions. Until then the
 affected tests stay selected. The retained head source, manifest and SIL seal
 can still verify reset-source pins at head. Existing runtime boundary rules use their own build and source
