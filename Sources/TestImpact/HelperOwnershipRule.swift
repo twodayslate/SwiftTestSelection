@@ -541,13 +541,6 @@ extension HelperOwnershipRule {
         if let failure = auditCallers(of: headNames, in: XcodeHeadOnlySources(base: current.sources), historical: false) {
             return reject(failure)
         }
-        if let reason = XCTestSelectorDispatch.blocker(module: module, current: current, base: sourceEvidence.base,
-                evidence: evidence, names: selectorNames, excluded: excluded) {
-            return reject(reason)
-        }
-        if let other = uncoveredCaller(of: callerSymbols) {
-            return reject("Compiled caller outside the declared callers: " + other)
-        }
         var retained: [String: [String]] = [:]
         for (name, state) in policy.states.sorted(by: { $0.key < $1.key }) {
             do { try state.validateInventory(inventory) }
@@ -561,8 +554,16 @@ extension HelperOwnershipRule {
                 retained[test, default: []].append(name)
             }
         }
+        let candidates = excluded.subtracting(retained.keys)
+        if let reason = XCTestSelectorDispatch.blocker(module: module, current: current, base: sourceEvidence.base,
+                evidence: evidence, names: selectorNames, excluded: candidates) {
+            return reject(reason)
+        }
+        if let other = uncoveredCaller(of: callerSymbols) {
+            return reject("Compiled caller outside the declared callers: " + other)
+        }
         return .init(rule: self, fallbackCode: code, status: "applied", reason: rationale,
                      reviewedExclusions: policy.rule.excluding, retainedByFixtureState: retained.isEmpty ? nil : retained,
-                     excludedFromFallback: excluded.subtracting(retained.keys).sorted())
+                     excludedFromFallback: candidates.sorted())
     }
 }

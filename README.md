@@ -2057,6 +2057,7 @@ file anywhere in the comparison restores coverage for reset-dependent methods.
 Unknown
 readers and methods with unknown reset behavior keep their fallback. Direct
 callers and unconditional `sharedState` observers remain protected. The selector
+checks the compiled paths of the methods still eligible for exclusion. It
 compares expanded declarations across Git revisions and checks exact exclusions
 against the compiled head inventory. The consumer supplies the fixture lifecycle
 evidence in the rationale. A fixture name or launch argument alone establishes
