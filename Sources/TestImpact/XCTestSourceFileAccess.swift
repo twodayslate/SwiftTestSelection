@@ -28,6 +28,8 @@ enum XCTestSourceFileAccess {
 
     struct RunnerInputs {
         private var regions: [String: Set<SourceRegion>] = [:]
+        private var callerFileDefaults: [String: Set<SourceRegion>] = [:]
+        private(set) var hasUnlocatedDefault = false
         var changedPaths: Set<String>
         var repositoryModules: Set<String>
 
@@ -43,18 +45,34 @@ enum XCTestSourceFileAccess {
                 return "Missing runtime file-access evidence for " + path
             }
             var observed = Set(current)
-            if let base, let historical = base.ownershipFileReaders, !historical.isEmpty {
+            func receivesFile(_ unit: SourceUnit) -> Bool {
+                unit.locationDefaultKinds?.isDisjoint(with: ["filePath", "file", "fileID"]) != true
+            }
+            var defaults = Set(head.units.filter(receivesFile).map(\.region))
+            if let base, let historical = base.ownershipFileReaders {
                 let old = Set(historical)
                 let readers = base.units.filter { old.contains($0.region) }
                 guard Set(readers.map(\.region)) == old else { return "Cannot locate historical runtime file accesses in " + path }
-                let keys = Set(readers.map(\.key))
-                let surviving = head.units.filter { keys.contains($0.key) }
-                guard Set(surviving.map(\.key)) == keys else { return "A historical runtime file reader is missing in " + path }
-                observed.formUnion(surviving.map(\.region))
+                let priorDefaults = base.units.filter(receivesFile)
+                if !readers.isEmpty || !priorDefaults.isEmpty {
+                    let headUnits = Dictionary(grouping: head.units, by: \.key)
+                    for reader in readers {
+                        guard let peers = headUnits[reader.key] else { return "A historical runtime file reader is missing in " + path }
+                        observed.formUnion(peers.map(\.region))
+                    }
+                    for unit in priorDefaults {
+                        if let peers = headUnits[unit.key] { defaults.formUnion(peers.map(\.region)) }
+                        else { hasUnlocatedDefault = true }
+                    }
+                }
             }
             guard observed.isEmpty || head.receiverPhysicalLocations == true else { return "Cannot locate runtime file accesses in " + path }
             // Inlining can attach the physical region to a function in another module.
             if !observed.isEmpty { regions[path, default: []].formUnion(observed) }
+            if !defaults.isEmpty {
+                if head.receiverPhysicalLocations == true { callerFileDefaults[path, default: []].formUnion(defaults) }
+                else { hasUnlocatedDefault = true }
+            }
             return nil
         }
 
@@ -62,6 +80,10 @@ enum XCTestSourceFileAccess {
             node.regions.contains { location in
                 regions[location.path]?.contains(where: location.intersects) == true
             }
+        }
+
+        func receivesCallerFile(_ node: FunctionNode) -> Bool {
+            node.regions.contains { location in callerFileDefaults[location.path]?.contains(where: location.intersects) == true }
         }
 
         /// Calls can supply a compiler-generated default #filePath even when

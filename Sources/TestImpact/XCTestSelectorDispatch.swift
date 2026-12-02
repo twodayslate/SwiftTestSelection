@@ -245,7 +245,7 @@ enum XCTestSelectorDispatch {
                                 fileInputs: XCTestSourceFileAccess.RunnerInputs? = nil) -> String? {
         var pending = Set(excluded.flatMap { graph.tests[$0] ?? [] }).sorted()
         var visited = Set<String>()
-        var changedCallers = Set<String>(), externalReaders = Set<String>()
+        var changedCallers = Set<String>(), possibleFileConsumers = Set<String>()
         while let id = pending.popLast() {
             guard visited.insert(id).inserted, let node = graph.functions[id] else { continue }
             if let fileInputs {
@@ -256,8 +256,9 @@ enum XCTestSelectorDispatch {
                     if fileInputs.repositoryModules.contains(node.module) {
                         return "Compiled exclusion can read files through " + node.name
                     }
-                    externalReaders.insert(id)
+                    possibleFileConsumers.insert(id)
                 }
+                if fileInputs.receivesCallerFile(node) { possibleFileConsumers.insert(id) }
                 if node.regions.contains(where: { fileInputs.changedPaths.contains($0.path) }) { changedCallers.insert(id) }
             }
             if !node.dynamicDeclarations.isDisjoint(with: compiledKVCProxies) ||
@@ -297,12 +298,15 @@ enum XCTestSelectorDispatch {
             }
             pending.append(contentsOf: node.dependencies.sorted())
         }
-        if !changedCallers.isEmpty && !externalReaders.isEmpty {
+        if !changedCallers.isEmpty, fileInputs?.hasUnlocatedDefault == true {
+            return "A changed runner source can supply a file path to an unlocated caller default."
+        }
+        if !changedCallers.isEmpty && !possibleFileConsumers.isEmpty {
             for test in excluded.sorted() {
                 let roots = graph.tests[test] ?? []
                 if graph.dependencyPath(from: roots, to: changedCallers) != nil,
-                   graph.dependencyPath(from: roots, to: externalReaders) != nil {
-                    return "A changed source location can reach a runtime file reader in " + test
+                   graph.dependencyPath(from: roots, to: possibleFileConsumers) != nil {
+                    return "Compiled exclusion can expose a changed source path in " + test
                 }
             }
         }

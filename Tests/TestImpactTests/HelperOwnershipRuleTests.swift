@@ -71,7 +71,10 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     }
     final class Calendar: XCTestCase {
         func testDay() {}
-        func testNewCase() { _ = try? Data(contentsOf: URL(fileURLWithPath: #filePath)) }
+        func testNewCase() { _ = try? size() }
+        private func size(_ path: String = #filePath) throws -> Int? {
+            try URL(string: "file://" + path)?.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        }
     }
     """
     let after = before.replacingOccurrences(of: "oldHelper()", with: "XCTAssertTrue(true)", options: [], range: before.range(of: "oldHelper()"))
@@ -133,7 +136,7 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     readerGraph.mappings?.helperOwnershipRules = [readerRule]
     readerInputs.mappings?.helperOwnershipRules = [readerRule]
     let readsSource = select(readerGraph, readerInputs, changes: changes)
-    #expect(readsSource.helperOwnershipDecisions?.first?.reason.contains("source files") == true)
+    #expect(readsSource.helperOwnershipDecisions?.first?.reason.contains("changed source path") == true)
     #expect(Set(readsSource.selectedTests) == Set(tests))
     let independent = select(current, evidence, changes: changes + [.init(path: "Fixture.png")])
     #expect(independent.selectedTests.contains(calendar))
