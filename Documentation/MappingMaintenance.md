@@ -109,8 +109,16 @@ membership when its enclosing directories also keep the same visibility. The
 ownership audit checks for empty directories that Git exports after ignoring
 their contents. A directory added to or removed from the export appears in
 the build inputs with a trailing slash when no exported file accounts for it.
+A file-to-directory replacement inside a fully export-ignored subtree can
+therefore pass the audit using the retained head capture alone.
 A visible deletion, symlink change, or move can still require historical
 evidence. Test selection continues to evaluate the full Git change.
+
+Retained head captures also record the repository paths consumed by Xcode
+copy tasks. Helper ownership keeps fallback coverage when any changed file
+is copied directly or inside a folder. For an older graph, replay can recover
+those paths from the original retained build if its compiler-input seal still
+matches. Otherwise, recapture the head to enable the exclusions.
 
 For older version 3 graphs, the audit can recover an omitted addition from the
 head receipt or, for a symlink, the retained head's sealed export manifest.

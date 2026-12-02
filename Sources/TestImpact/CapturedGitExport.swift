@@ -27,6 +27,32 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
     }
     var comparison: Comparison?
 
+    func omittedChanges(in evidence: HeadOnlyRuntimeSourceEvidence, comparison: Comparison, buildInputs: Set<String>) -> Set<String> {
+        guard let changes = evidence.membershipChanges else { return [] }
+        let captured = Set(comparison.omittedTreeChanges ?? []).intersection(evidence.changedPaths).subtracting(buildInputs)
+        var absent = captured.union(changes.added.intersection(omitted))
+        if comparison.omittedTreeChanges == nil {
+            // A transformed base-only source contributed a build input. The
+            // other reason v3 marked a deleted source unverified was omission.
+            absent.formUnion(changes.deleted.intersection(comparison.unverifiedSources).subtracting(buildInputs))
+        }
+        guard !changes.directoryReplacements.isEmpty else { return absent }
+        absent.subtract(changes.directoryReplacements)
+        guard (comparison.version ?? 0) >= 5, comparison.omittedTreeChanges != nil else { return absent }
+
+        // V5 checks the exported directory as well as the leaf. Early v5
+        // writers left replacements out even when both were absent.
+        absent.formUnion(captured.intersection(changes.directoryReplacements))
+        let hiddenLeaves = changes.directoryReplacements.intersection(Set(omitted).union(comparison.unverifiedSources))
+            .subtracting(buildInputs).subtracting(absent)
+        guard !hiddenLeaves.isEmpty else { return absent }
+        // A transformed replacement leaf necessarily changed the build input.
+        // An exported directory contributed a visible descendant or a "/" entry.
+        let possibleDirectories = GitSourceTree.ancestorDirectories(of: changes.added.union(changes.deleted).subtracting(captured))
+        absent.formUnion(hiddenLeaves.filter { !possibleDirectories.contains($0) && !buildInputs.contains($0 + "/") })
+        return absent
+    }
+
     static func unavailable(baseRevision: String) -> Self {
         Self(comparison: Comparison(baseRevision: baseRevision, unverifiedSources: [], buildInputs: nil))
     }
@@ -58,6 +84,7 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
         // Raw additions and deletions are checked by the Git comparison. An
         // omission changes visibility only if the other revision exported the path.
         let baseVisible = baseTree.paths.subtracting(base.omitted), headVisible = tree.paths.subtracting(headOmitted)
+        var invisibleFiles = base.omitted.union(headOmitted).subtracting(baseVisible).subtracting(headVisible)
         var inputs = base.omitted.intersection(headVisible)
         inputs.formUnion(headOmitted.intersection(baseVisible))
         if baseRevision != revision {
@@ -79,6 +106,11 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
             var changed = exportedAtBase.symmetricDifference(headDirectories)
             changed.formUnion(baseTree.respelledDirectories(comparedWith: tree).intersection(exportedAtBase).intersection(headDirectories))
             inputs.formUnion(changed.map { $0 + "/" })
+            // A hidden leaf may replace a directory. Only record the path as
+            // absent if neither archive contained a directory there either.
+            invisibleFiles.subtract(parents)
+            invisibleFiles.subtract(exportedAtBase)
+            invisibleFiles.subtract(headDirectories)
         }
 
         // Ordinary conversions depend on the blob and its attributes. Reuse a raw head
@@ -94,10 +126,6 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
         unverified.formUnion(comparison.modified)
         inputs.formUnion(headModified.union(comparison.modified).subtracting(comparison.identical))
         result.revisionDependent = head.revisionDependent.sorted()
-        // Git can archive an empty directory after excluding its children. A
-        // leaf-to-directory replacement therefore needs its own membership check.
-        let invisibleFiles = base.omitted.union(headOmitted).subtracting(baseVisible).subtracting(headVisible)
-            .subtracting(baseTree.directories).subtracting(tree.directories)
         var omittedChanges: [String] = []
         if !invisibleFiles.isEmpty, baseRevision != revision {
             let changed = try GitChanges.changedPaths(base: baseRevision, head: revision, at: root)

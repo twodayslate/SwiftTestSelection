@@ -1952,6 +1952,9 @@ and `head_only_declaration_change` for the named member. The selector checks
 the Git comparison, build evidence, declaration, base and head references, and
 compiled callers. If one XCTest method calls another, `callers` must cover
 the entire chain, including calls present only in the base revision.
+If Xcode also copies a changed Swift file into a build product, a test can
+observe its contents as a resource. The selector keeps fallback coverage for
+both a directly copied file and a file inside a copied folder.
 Implicit Swift calls such as `callAsFunction` and unresolved Objective-C
 selector dispatch in the UI runner retain fallback coverage. The audit checks
 both source revisions and the compiled paths from the proposed exclusions.

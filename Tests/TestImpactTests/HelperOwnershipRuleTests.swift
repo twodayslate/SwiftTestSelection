@@ -70,7 +70,7 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     current.buildArtifact = .init(revision: head, context: [:], toolchain: "fixture", buildLogDigest: "log",
         buildSettingsDigest: "settings", productsDirectory: "", xctestrun: "", products: [:])
     current.buildArtifact?.headOnlyBuildEvidence = .init(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [],
-        gitExport: try captureExport(root: root, base: base, head: head))
+        gitExport: try captureExport(root: root, base: base, head: head), copiedRepositoryInputs: ["UnchangedFixtures"])
     let changes = [FileChange(path: "Package.swift")]
     let evidence = try XcodeHeadOnlySources.read(current: current, changes: changes, base: base, root: root, mappingPath: ".swift-test-selection.json")
     func select(_ graph: XcodeTestGraph, _ source: XcodeHeadOnlySources, changes: [FileChange]) -> ImpactReport {
@@ -100,7 +100,7 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
 
 private func verifyOwnershipFallbacks(current: XcodeTestGraph, evidence: XcodeHeadOnlySources, base: String,
                                       rule: HelperOwnershipRule, observer: String, calendar: String) {
-    for scenario in ["missing policy", "stale head", "unbound exclusion", "dangling root", "partially bound exclusion", "shared observer", "historical caller", "no audit", "added to UI", "mismatched added blob"] {
+    for scenario in ["missing policy", "stale head", "unbound exclusion", "dangling root", "partially bound exclusion", "shared observer", "historical caller", "no audit", "copied helper", "copied addition", "unknown copy inputs", "added to UI", "mismatched added blob"] {
         var graph = current, inputs = evidence, policy = rule
         switch scenario {
         case "added to UI": graph.targets[0].sourceFiles.insert("Added.swift")
@@ -110,6 +110,9 @@ private func verifyOwnershipFallbacks(current: XcodeTestGraph, evidence: XcodeHe
         case "unbound exclusion": graph.dependencies?.tests[calendar] = []
         case "dangling root": graph.dependencies?.tests[calendar] = ["missing.compiler.root"]
         case "partially bound exclusion": graph.dependencies?.tests[calendar]?.insert("missing.compiler.root")
+        case "copied helper": graph.buildArtifact?.headOnlyBuildEvidence?.copiedRepositoryInputs = ["Package.swift"]
+        case "copied addition": graph.buildArtifact?.headOnlyBuildEvidence?.copiedRepositoryInputs = ["Added.swift"]
+        case "unknown copy inputs": graph.buildArtifact?.headOnlyBuildEvidence?.copiedRepositoryInputs = nil
         case "no audit": inputs.hasAuditedCallerInputs = false
         case "shared observer": policy.sharedState[0].observers = [calendar]
         default: policy.callers = [observer]
@@ -445,7 +448,7 @@ func removedHelperRetainsIndirectTestCallers(chain: String) throws {
     }
     graph.buildArtifact = .init(revision: "head", context: [:], toolchain: "fixture", buildLogDigest: "log",
         buildSettingsDigest: "settings", productsDirectory: "", xctestrun: "", products: [:])
-    graph.buildArtifact?.headOnlyBuildEvidence = .init(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [])
+    graph.buildArtifact?.headOnlyBuildEvidence = .init(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [], copiedRepositoryInputs: [])
     var inputs = XcodeHeadOnlySources(base: graph.sources)
     inputs.base["UI:UI.swift"] = SwiftSourceSnapshot.parse(base, path: "UI.swift", module: "UI")
     let blob = try #require(graph.sources["UI:UI.swift"]?.sourceBlobIDs?.first)
@@ -603,7 +606,7 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     }
     head.buildArtifact = .init(revision: "head", context: [:], toolchain: "fixture", buildLogDigest: "log",
         buildSettingsDigest: "settings", productsDirectory: "", xctestrun: "", products: [:])
-    head.buildArtifact?.headOnlyBuildEvidence = .init(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [])
+    head.buildArtifact?.headOnlyBuildEvidence = .init(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [], copiedRepositoryInputs: [])
     head.mappings?.helperOwnershipRules = [.init(target: "UI", source: "UI.swift", declaration: scenario == "protocol witness" ? "IteratorCase.next" : "Notes." + name,
         callers: [inner], sharedState: [], excluding: [outer], rationale: "Separate fixtures.")]
     var inputs = XcodeHeadOnlySources(base: base.sources, mappings: head.mappings)
@@ -1082,7 +1085,7 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     let blob = try #require(snapshot.sourceBlobIDs?.first)
     current.buildArtifact = .init(revision: "head", context: [:], toolchain: "fixture", buildLogDigest: "log",
         buildSettingsDigest: "settings", productsDirectory: "", xctestrun: "", products: [:])
-    current.buildArtifact?.headOnlyBuildEvidence = .init(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [])
+    current.buildArtifact?.headOnlyBuildEvidence = .init(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [], copiedRepositoryInputs: [])
     var rule = HelperOwnershipRule(target: "UI", source: "UI.swift", declaration: "Notes.inspect", callers: [read],
         sharedState: [], excluding: [day], rationale: "Separate fixture.")
     var inputs = XcodeHeadOnlySources(base: ["UI:UI.swift": SwiftSourceSnapshot.parse(text.replacingOccurrences(of: "inspect()", with: "prior()"), path: "UI.swift", module: "UI")])

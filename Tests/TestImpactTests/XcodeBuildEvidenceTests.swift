@@ -176,6 +176,40 @@ func generatedBoundaryChangesWithItsInputs(change: String) throws {
     #expect(try f.boundary() == f.boundary(arguments: args))
 }
 
+@Test func copyTasksPreserveTheirRepositoryInputsForHelperOwnership() throws {
+    let f = try EvidenceFixture()
+    var commands = f.commands
+    commands["folder"] = ["tool": "file-copy", "inputs": ["Resources/", "<order>"], "working-directory": f.root.path]
+    commands["file"] = ["tool": "file-copy", "inputs": [f.root.appendingPathComponent("Core.swift").path, f.generated.path]]
+    try f.save(commands: commands)
+    var proof = HeadOnlyBuildEvidence(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [],
+                                      copiedRepositoryInputs: try f.evidence().copiedRepositoryInputs())
+    #expect(proof.copiedRepositoryInputs == ["Core.swift", "Resources"])
+    for file in ["Core.swift", "resources/\u{0301}Fixture.swift"] {
+        #expect(proof.copyValidationFailure(for: [file])?.contains(file) == true)
+    }
+    #expect(proof.copyValidationFailure(for: ["ResourcesTests/UI.swift"]) == nil)
+    // A replay can use an older manifest only while it matches the original
+    // compiler-input seal, even if a replacement manifest parses successfully.
+    let log = f.log + "builtin-SwiftDriver -- " + f.args.joined(separator: " ") + "\n"
+    try f.write(log, to: f.folder.appendingPathComponent("build.log"))
+    var artifact = XcodeBuildArtifact(revision: "head", context: [:], toolchain: "swift",
+        buildLogDigest: XcodeGraphCache.digest(Data(log.utf8)), buildSettingsDigest: "settings",
+        productsDirectory: f.derived.appendingPathComponent("Build/Products").path, xctestrun: "", products: [:])
+    let binding = HelperBindingBuildEvidence(sourceInputs: try XcodeGraphCache.key(ArtifactFiles.sourceInputs(log: log, directory: f.root)),
+        inputFiles: ["sdk": "digest"], importedModules: ["UI": ["XCTest"]], buildLogDigest: artifact.buildLogDigest,
+        buildSettingsDigest: artifact.buildSettingsDigest, productsDigest: try XcodeGraphCache.key(artifact.products))
+    artifact.helperBindingBuild = binding
+    artifact.helperBindingInputs = binding.fingerprint
+    #expect(try HeadOnlyBuildEvidence.recoverCopiedInputs(artifact) == proof.copiedRepositoryInputs)
+    try f.save()
+    #expect(try HeadOnlyBuildEvidence.recoverCopiedInputs(artifact) == nil)
+    commands["opaque"] = ["tool": "file-copy", "inputs": ["<order>"]]
+    try f.save(commands: commands)
+    proof.copiedRepositoryInputs = try f.evidence().copiedRepositoryInputs()
+    #expect(proof.copyValidationFailure(for: ["UI.swift"]) != nil)
+}
+
 @Test(arguments: ["documentation", "resource", "relative", "directory", "argument", "relativeArgument", "script"])
 func generatedDocumentationEvidenceProtectsBuildInputs(scenario: String) throws {
     let f = try EvidenceFixture()

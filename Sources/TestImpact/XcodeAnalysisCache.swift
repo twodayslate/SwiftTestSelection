@@ -485,7 +485,8 @@ extension XcodeAnalysis {
                     headDocumentation = Set(proof.allowed)
                     if !proof.uncertainty.isEmpty { headBuildUncertainty = proof.uncertainty.joined(separator: "; ") }
                     headOnlyEvidence = .init(buildLogDigest: XcodeGraphCache.digest(Data(buildText.utf8)),
-                        buildSettingsDigest: XcodeGraphCache.digest(settings), documentation: proof.allowed, uncertainty: headBuildUncertainty, gitExport: gitExport)
+                        buildSettingsDigest: XcodeGraphCache.digest(settings), documentation: proof.allowed, uncertainty: headBuildUncertainty,
+                        gitExport: gitExport, copiedRepositoryInputs: evidence.copiedRepositoryInputs())
                 }
             }
             if keepBuild, let captured {

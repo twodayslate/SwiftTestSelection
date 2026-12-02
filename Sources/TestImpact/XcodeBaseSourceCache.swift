@@ -183,18 +183,9 @@ final class XcodeBaseSourceCache {
                 result.archiveFailure = "Recapture with the requested base to verify the original Git export paths."
             } else if let inputs = pair.buildInputs, pair.baseRevision == result.baseRevision {
                 result.unverifiedArchiveSources = Set(pair.unverifiedSources)
-                if let changes = result.membershipChanges {
-                    let captured = Set(pair.omittedTreeChanges ?? []).subtracting(inputs).intersection(result.changedPaths)
-                    let omittedAdditions = changes.added.intersection(capturedExport.omitted)
-                    result.omittedTreeChanges = captured.union(omittedAdditions)
-                    // A base-only transformed source always contributed a build input.
-                    // The other reason a v3 comparison marked it unverified was omission.
-                    if pair.omittedTreeChanges == nil {
-                        result.omittedTreeChanges.formUnion(changes.deleted.intersection(pair.unverifiedSources).subtracting(inputs))
-                    }
-                    result.omittedTreeChanges.subtract(changes.directoryReplacements)
-                }
-                result.archiveBuildInputs = Set(inputs).subtracting(result.omittedTreeChanges)
+                let buildInputs = Set(inputs)
+                result.omittedTreeChanges = capturedExport.omittedChanges(in: result, comparison: pair, buildInputs: buildInputs)
+                result.archiveBuildInputs = buildInputs.subtracting(result.omittedTreeChanges)
                 if pair.version == 3, let changes = result.membershipChanges {
                     result.archiveBuildInputs?.subtract(changes.gitlinksWithStableVisibility)
                     result.archiveBuildInputs?.formUnion(changes.legacyGitlinkInputs.subtracting(result.omittedTreeChanges))

@@ -377,15 +377,19 @@ private struct SourceRepository {
     }
 }
 
-@Test func anArchivedDirectoryCannotBeRecoveredAsAnAbsentFile() throws {
+@Test(arguments: ["hidden", "empty", "populated"])
+func replacedLeavesRequireHistoricalEvidenceOnlyForVisibleDirectories(directory: String) throws {
     let repo = try SourceRepository()
     defer { try? FileManager.default.removeItem(at: repo.root) }
-    try repo.write("File", "content")
-    try FileManager.default.createSymbolicLink(atPath: repo.root.appendingPathComponent("Link").path, withDestinationPath: "File")
-    try repo.write(".git/info/attributes", "File export-ignore\nLink export-ignore\nFile/ -export-ignore\nLink/ -export-ignore\n*/child export-ignore\n")
+    try repo.write("File.swift", "content")
+    try FileManager.default.createSymbolicLink(atPath: repo.root.appendingPathComponent("Link.swift").path, withDestinationPath: "File.swift")
+    let visible = directory != "hidden"
+    let attribute = visible ? "-export-ignore" : "export-ignore"
+    try repo.write(".git/info/attributes", "File.swift export-ignore\nLink.swift export-ignore\nFile.swift/ \(attribute)\nLink.swift/ \(attribute)\n" +
+        (directory == "populated" ? "" : "*/child export-ignore\n"))
     let leaves = try repo.commit()
-    _ = try repo.git(["rm", "File", "Link"])
-    for path in ["File", "Link"] {
+    _ = try repo.git(["rm", "File.swift", "Link.swift"])
+    for path in ["File.swift", "Link.swift"] {
         try FileManager.default.createDirectory(at: repo.root.appendingPathComponent(path), withIntermediateDirectories: false)
         try repo.write(path + "/child", path)
     }
@@ -394,14 +398,28 @@ private struct SourceRepository {
         let output = repo.root.appendingPathComponent(head)
         try GitChanges.export(base: head, from: repo.root, into: output)
         let archived = try FileManager.default.contentsOfDirectory(atPath: output.path).sorted()
-        #expect(archived == (head == directories ? ["File", "Link"] : []))
+        #expect(archived == (visible && head == directories ? ["File.swift", "Link.swift"] : []))
         var receipt = try CapturedGitExport.capture(root: repo.root, revision: head, baseRevision: base, source: output)
-        #expect(receipt.comparison?.omittedTreeChanges == ["File/child", "Link/child"])
+        var absent = directory == "populated" ? [] : ["File.swift/child", "Link.swift/child"]
+        if !visible { absent = (absent + ["File.swift", "Link.swift"]).sorted() }
+        #expect(receipt.comparison?.omittedTreeChanges == absent)
         let pair = try #require(receipt.comparison)
-        receipt.comparison = .init(version: 3, baseRevision: base, unverifiedSources: pair.unverifiedSources, buildInputs: ["File", "Link"])
-        let evidence = try XcodeBaseSourceCache(root: repo.root, base: base).ownershipEvidence(headRevision: head, capturedExport: receipt)
-        #expect(evidence.omittedTreeChanges.isDisjoint(with: ["File", "Link"]))
-        #expect(evidence.archiveBuildInputs == ["File", "Link", "File/", "Link/"])
+        let cache = try XcodeBaseSourceCache(root: repo.root, base: base)
+        let audit = try cache.ownershipEvidence(headRevision: head, capturedExport: receipt).mappingReviewEvidence
+        #expect((audit.ownershipValidationFailure(ignoringDocumentation: []) != nil) == visible)
+        // Older v5 receipts captured empty directory changes but never listed
+        // a replaced leaf in omittedTreeChanges, even beneath an ignored folder.
+        receipt.comparison?.omittedTreeChanges = absent.filter { $0.hasSuffix("/child") }
+        let earlier = try cache.ownershipEvidence(headRevision: head, capturedExport: receipt).mappingReviewEvidence
+        #expect((earlier.ownershipValidationFailure(ignoringDocumentation: []) != nil) == visible)
+        #expect(earlier.omittedTreeChanges.contains("File.swift") == !visible)
+        receipt.comparison = .init(version: 3, baseRevision: base, unverifiedSources: pair.unverifiedSources, buildInputs: ["File.swift", "Link.swift"])
+        let evidence = try cache.ownershipEvidence(headRevision: head, capturedExport: receipt)
+        #expect(evidence.omittedTreeChanges.isDisjoint(with: ["File.swift", "Link.swift"]))
+        #expect(evidence.archiveBuildInputs?.isSuperset(of: ["File.swift", "Link.swift"]) == true)
+        if directory != "populated" {
+            #expect(evidence.archiveBuildInputs == ["File.swift", "Link.swift", "File.swift/", "Link.swift/"])
+        }
     }
 }
 

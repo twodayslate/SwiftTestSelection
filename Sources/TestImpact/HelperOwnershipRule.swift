@@ -362,15 +362,16 @@ extension HelperOwnershipRule {
               policy == historical
         else { return reject("Both revisions must declare the same reviewed callers and shared-state observers.") }
         guard sourceEvidence.hasAuditedCallerInputs, sourceEvidence.diagnostics.isEmpty, buildFailure == nil,
-              let artifact = current.buildArtifact, artifact.headOnlyBuildEvidence?.matches(artifact) == true,
-              artifact.headOnlyBuildEvidence?.uncertainty == nil, let evidence = sourceEvidence.runtimeBoundaryEvidence,
+              let artifact = current.buildArtifact, let build = artifact.headOnlyBuildEvidence, build.matches(artifact),
+              build.uncertainty == nil, let evidence = sourceEvidence.runtimeBoundaryEvidence,
               evidence.baseRevision == baseRevision, evidence.headRevision == artifact.revision,
               evidence.regularSourcePaths.contains(source), let blob = evidence.sourceBlobIDs[source],
               let module = current.modules[target], let index, let graph = current.dependencies
         else { return reject("Incomplete Git, build or caller inventory.") }
+        if let failure = build.copyValidationFailure(for: evidence.changedPaths) { return reject(failure) }
         let declaration = policy.rule.declaration
         let confirmed = current.confirmedManifestSources(comparedWith: sourceEvidence.base)
-        let documentation = Set(artifact.headOnlyBuildEvidence?.documentation ?? []).filter { path in
+        let documentation = Set(build.documentation).filter { path in
             path.hasSuffix(".md") && headMapping.ignoredDocumentation == baseMapping.ignoredDocumentation &&
                 headMapping.ignoredDocumentation?.contains { UIFeatureMappings.matches(path, pattern: $0) } == true &&
                 !current.targets.contains { $0.sourceFiles.contains(path) }
