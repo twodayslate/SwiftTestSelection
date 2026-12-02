@@ -48,8 +48,8 @@ both central policies against the **same** compiled comparison, with each policy
 applied at both revisions. It reports added/removed tests and suites, full before/
 after selection reports (including counts, dependency/mapping explanations and
 condition decisions), and new fallback diagnostics. Historical inline directives
-remain attached to their respective source revisions. Without both a base graph
-and changes, the output explicitly states that no representative preview ran.
+remain attached to their respective source revisions. In this file-based mode,
+provide both a base graph and a changes file to generate a preview.
 This is a policy comparison, not a completeness or full-run-equivalence proof.
 
 Strict symbol validation checks every entry independently. The maintenance audit
@@ -90,8 +90,9 @@ or an overloaded member produces an error. A single-graph audit can suggest
 supplying the base when the head no longer contains the member. If sources were
 removed or build inputs changed, a head-only audit can lack historical target
 membership. Replacing a Swift symlink with a regular file can also hide a base
-overload at the same path. Supply the base graph and changes to check both
-target inventories. A historical source that Git may transform during export,
+overload at the same path. Add `--base-graph` to the repository-backed command
+above to check both target inventories. Git supplies the changes for this mode.
+A historical source that Git may transform during export,
 such as a file with an active `export-subst` placeholder, also requires a base
 graph for declaration verification. This also applies when Git can transform
 build inputs, such as a project file that selects sources during export.

@@ -46,7 +46,7 @@ struct HeadOnlyRuntimeSourceEvidence {
         }
     }
 
-    /// The declaration audit checks membership in the trees Xcode actually built.
+    /// A path absent from both exports cannot supply a declaration at either revision.
     /// Selection and runtime-boundary proofs continue to use the complete Git diff.
     var mappingReviewEvidence: Self {
         guard !omittedTreeChanges.isEmpty, let membershipChanges else { return self }
