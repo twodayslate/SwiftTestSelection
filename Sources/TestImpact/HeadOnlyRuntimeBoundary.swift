@@ -28,6 +28,9 @@ struct HeadOnlyRuntimeSourceEvidence {
         let added: Set<String>
         let deleted: Set<String>
         let changedLinks: Set<String>
+        let directoryReplacements: Set<String>
+        let legacyGitlinkInputs: Set<String>
+        let gitlinksWithStableVisibility: Set<String>
         let regularSwiftAdditions: Set<String>
         let ambiguousChanges: [Set<String>]
 
@@ -90,8 +93,17 @@ struct HeadOnlyRuntimeSourceEvidence {
         let headPaths = headTree.paths.filter { $0.hasSuffix(".swift") }
         let blobIDs = headTree.regularSwiftBlobs
         let regularPaths = Set(blobIDs.keys)
+        // A v3 capture could miss a visibility change on a submodule if an
+        // ancestor's attributes changed. Other directories cannot affect it.
+        let attributes = paths.filter { $0 == ".gitattributes" || $0.hasSuffix("/.gitattributes") }
+        let directories = attributes.map { String($0.dropLast(".gitattributes".count)) }
+        let baseLinks = baseTree.gitlinks
+        let legacyGitlinks = baseLinks.filter { path in directories.contains { path.hasPrefix($0) } }
         let membership = MembershipChanges(added: headTree.paths.subtracting(baseTree.paths), deleted: baseTree.paths.subtracting(headTree.paths),
             changedLinks: paths.intersection(baseTree.nonRegularPaths.union(headTree.nonRegularPaths)),
+            directoryReplacements: baseTree.paths.intersection(headTree.directories).union(headTree.paths.intersection(baseTree.directories)),
+            legacyGitlinkInputs: legacyGitlinks,
+            gitlinksWithStableVisibility: baseLinks.intersection(headTree.gitlinks).subtracting(legacyGitlinks),
             regularSwiftAdditions: Set(changes.filter { $0.absentRevision == .base }.map(\.path)).intersection(regularPaths),
             ambiguousChanges: changes.filter { $0.previousPath != nil || $0.requiresFallback }.map { Set($0.paths) })
         let raw = membership.classify(omitting: [])

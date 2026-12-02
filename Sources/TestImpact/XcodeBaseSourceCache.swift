@@ -6,8 +6,10 @@ import Foundation
 /// Git stores a symlink's destination as a blob. Its bytes are not Swift source.
 struct GitSourceTree {
     private(set) var paths = Set<String>()
+    private(set) var directories = Set<String>()
     private(set) var nonRegularPaths = Set<String>()
     private(set) var symlinks = Set<String>()
+    var gitlinks: Set<String> { nonRegularPaths.subtracting(symlinks) }
     private(set) var regularBlobs: [String: String] = [:]
     private(set) var regularSwiftBlobs: [String: String] = [:]
 
@@ -15,7 +17,7 @@ struct GitSourceTree {
     private(set) var attributeFiles: [Data: Data] = [:]
 
     static func read(revision: String, root: URL) throws -> Self? {
-        let listing = try CommandRunner.run("git", ["ls-tree", "-r", "-z", revision, "--"], at: root, allowFailure: true)
+        let listing = try CommandRunner.run("git", ["ls-tree", "-r", "-t", "-z", revision, "--"], at: root, allowFailure: true)
         return listing.status == 0 ? Self(listing.stdout) : nil
     }
 
@@ -26,7 +28,11 @@ struct GitSourceTree {
                 return nil
             }
             let entry = record.prefix(upTo: tab)
-            guard paths.insert(path).inserted else { return nil }
+            if entry.starts(with: "040000 tree ".utf8) {
+                guard !paths.contains(path), directories.insert(path).inserted else { return nil }
+                continue
+            }
+            guard !directories.contains(path), paths.insert(path).inserted else { return nil }
             if path == ".gitattributes" || path.hasSuffix("/.gitattributes") {
                 attributeFiles[Data(record.suffix(from: tab + 1))] = Data(entry)
             }
@@ -130,12 +136,12 @@ final class XcodeBaseSourceCache {
         if let (receipt, result) = ownershipComparisons[headRevision], receipt == capturedExport { return result }
         var result = try runtimeEvidence(headRevision: headRevision)
         if let pair = capturedExport?.comparison {
-            if pair.version != CapturedGitExport.Comparison.currentVersion {
+            if pair.version != 3 && pair.version != CapturedGitExport.Comparison.currentVersion {
                 result.archiveFailure = "Recapture with the requested base to verify the original Git export paths."
             } else if let inputs = pair.buildInputs, pair.baseRevision == result.baseRevision {
                 result.unverifiedArchiveSources = Set(pair.unverifiedSources)
                 if let changes = result.membershipChanges {
-                    let captured = Set(pair.omittedTreeChanges ?? []).subtracting(inputs).intersection(changes.added.union(changes.deleted))
+                    let captured = Set(pair.omittedTreeChanges ?? []).subtracting(inputs).intersection(result.changedPaths)
                     let omittedAdditions = changes.added.intersection(capturedExport?.omitted ?? [])
                     result.omittedTreeChanges = captured.union(omittedAdditions)
                     // A base-only transformed source always contributed a build input.
@@ -143,8 +149,13 @@ final class XcodeBaseSourceCache {
                     if pair.omittedTreeChanges == nil {
                         result.omittedTreeChanges.formUnion(changes.deleted.intersection(pair.unverifiedSources).subtracting(inputs))
                     }
+                    result.omittedTreeChanges.subtract(changes.directoryReplacements)
                 }
                 result.archiveBuildInputs = Set(inputs).subtracting(result.omittedTreeChanges)
+                if pair.version == 3, let changes = result.membershipChanges {
+                    result.archiveBuildInputs?.subtract(changes.gitlinksWithStableVisibility)
+                    result.archiveBuildInputs?.formUnion(changes.legacyGitlinkInputs.subtracting(result.omittedTreeChanges))
+                }
             } else if pair.buildInputs == nil {
                 result.archiveFailure = "The original Git export could not be verified. Recapture the head to check ownership."
             } else {
@@ -193,24 +204,11 @@ final class XcodeBaseSourceCache {
         guard let revision, let tree = try sourceTree() else { throw ImpactError("Missing historical Git source inventory") }
         // Git evaluates export-ignore on each directory while descending the tree.
         // check-attr on a leaf alone does not report an ignored ancestor.
-        var entries = tree.paths
-        for path in tree.paths {
-            var entry = path[...]
-            while let slash = entry.lastIndex(of: "/") {
-                entry = entry[..<slash]
-                let existing = entries.insert(String(entry))
-                if !existing.inserted {
-                    guard existing.memberAfterInsert.utf8.elementsEqual(entry.utf8) else {
-                        throw ImpactError("Ambiguous directory spelling in Git export: " + entry)
-                    }
-                    break
-                }
-            }
-        }
-        let paths = entries.sorted()
+        let paths = tree.paths.union(tree.directories).sorted()
         guard !paths.isEmpty else { return GitArchiveInputs() }
-        // The trailing slash selects directory-only patterns, just as git archive does.
-        let queries = paths.map { tree.paths.contains($0) ? $0 : $0 + "/" }
+        // git archive applies directory-only attributes to trees and submodule entries.
+        let archiveDirectories = tree.directories.union(tree.gitlinks)
+        let queries = paths.map { archiveDirectories.contains($0) ? $0 + "/" : $0 }
         let input = Data((queries.joined(separator: "\0") + "\0").utf8)
         let flags = ["--all", "-z", "--stdin"]
         var result = try CommandRunner.run("git", ["check-attr", "--source=" + revision] + flags,

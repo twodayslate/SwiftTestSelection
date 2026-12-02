@@ -374,7 +374,7 @@ private func verifyHistoricalOwnership(capture: XcodeTestGraph, grouped: UIFeatu
 
     // Early v3 could record exactly this warning for a transformed, visible
     // base source. A matching compiled base can resolve both cases on replay.
-    capture.buildArtifact?.headOnlyBuildEvidence?.gitExport?.comparison = .init(baseRevision: pair.baseRevision,
+    capture.buildArtifact?.headOnlyBuildEvidence?.gitExport?.comparison = .init(version: 3, baseRevision: pair.baseRevision,
         unverifiedSources: pair.unverifiedSources, buildInputs: ["Removed.swift"])
     let uncertain = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root, base: pair.baseRevision)
     #expect(uncertain.proposed?.errors.contains { $0.contains("Removed.swift") } == true)

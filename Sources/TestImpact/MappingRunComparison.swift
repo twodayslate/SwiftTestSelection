@@ -137,7 +137,8 @@ extension MappingMaintenance {
                 evidence = try historical.ownershipEvidence(headRevision: artifact.revision, capturedExport: receipt)
             }
             if evidence.archiveBuildInputs != nil, let receipt, let changes = evidence.membershipChanges {
-                let hidden = try receipt.legacyOmittedSymlinks(among: changes.added.intersection(changes.changedLinks), artifact: artifact, head: head)
+                let candidates = changes.added.intersection(changes.changedLinks).subtracting(changes.directoryReplacements)
+                let hidden = try receipt.legacyOmittedSymlinks(among: candidates, artifact: artifact, head: head)
                 evidence.omittedTreeChanges.formUnion(hidden)
                 evidence.archiveBuildInputs?.subtract(hidden)
             }

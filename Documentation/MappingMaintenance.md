@@ -103,12 +103,11 @@ local Git attributes differ. A substitution that applies only at base can keep
 a test selected. A Swift source with an encoding attribute can support ownership
 exclusions when each revision exports its original Git blob bytes. For build
 inputs, an ordinary conversion such as CRLF can also be verified by comparing
-the exported bytes across revisions. An added or deleted path that is absent
-from both exports introduces no archive build input. The ownership audit uses
-these recorded omissions when checking historical target membership. An
-exported deletion, symlink change, or move with a visible endpoint still
-requires historical evidence. Test selection continues to evaluate the full
-Git change.
+the exported bytes across revisions. A Git path absent from both exports can
+be added, deleted, edited, or change type without affecting historical target
+membership. The ownership audit uses the recorded omissions for these paths.
+A visible deletion, symlink change, or move can still require historical
+evidence. Test selection continues to evaluate the full Git change.
 
 For older version 3 graphs, the audit can recover an omitted addition from the
 head receipt or, for a symlink, the retained head's sealed export manifest.
@@ -129,8 +128,11 @@ value `set` to either leaves the marker bytes intact. The same distinction
 applies to `export-ignore`: a file or directory with `export-ignore=set`
 remains in the archive.
 
-Head-only graphs require version 3 export comparisons for ownership exclusions.
-Earlier captures could miss substitutions in encoded files or Unicode paths. Recapture
+Version 4 export comparisons check directory-only Git attributes on submodules.
+Version 3 comparisons remain usable. If an ancestor's attributes changed, an
+older capture may lack evidence of a submodule's original archive visibility.
+Supply a matching base graph for the audit or recapture to enable exclusions.
+Comparisons older than version 3 could miss substitutions in encoded files or Unicode paths. Recapture
 with the requested base to enable helper ownership exclusions. Until then the
 affected tests stay selected. The retained head source, manifest and SIL seal
 can still verify reset-source pins at head. Existing runtime boundary rules use their own build and source

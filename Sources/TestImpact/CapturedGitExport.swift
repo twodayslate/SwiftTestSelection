@@ -15,14 +15,14 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
 
     /// Evidence observed in the original checkout, including attributes that affected only the base.
     struct Comparison: Codable, Equatable, Sendable {
-        // Earlier comparisons could miss conversions when the head export matched its raw blob.
-        static let currentVersion = 3
+        // Version 4 checks directory-only attributes on historical Git submodules.
+        static let currentVersion = 4
         var version: Int? = currentVersion
         let baseRevision: String
         let unverifiedSources: [String]
         /// Nil when the original export could not be verified.
         let buildInputs: [String]?
-        /// Paths added or deleted in Git that were absent from both archives.
+        /// Changed Git paths that were absent from both archives.
         var omittedTreeChanges: [String]?
     }
     var comparison: Comparison?
@@ -57,8 +57,9 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
         var unverified = base.omitted.union(headOmitted).union(headModified).union(dependent)
         // Raw additions and deletions are checked by the Git comparison. An
         // omission changes visibility only if the other revision exported the path.
-        var inputs = base.omitted.intersection(tree.paths.subtracting(headOmitted))
-        inputs.formUnion(headOmitted.intersection(baseTree.paths.subtracting(base.omitted)))
+        let baseVisible = baseTree.paths.subtracting(base.omitted), headVisible = tree.paths.subtracting(headOmitted)
+        var inputs = base.omitted.intersection(headVisible)
+        inputs.formUnion(headOmitted.intersection(baseVisible))
         if baseRevision != revision { inputs.formUnion(dependent) }
 
         // Ordinary conversions depend on the blob and its attributes. Reuse a raw head
@@ -74,9 +75,17 @@ struct CapturedGitExport: Codable, Equatable, Sendable {
         unverified.formUnion(comparison.modified)
         inputs.formUnion(headModified.union(comparison.modified).subtracting(comparison.identical))
         result.revisionDependent = head.revisionDependent.sorted()
-        let omittedChanges = base.omitted.subtracting(tree.paths).union(headOmitted.subtracting(baseTree.paths))
+        // Git can archive an empty directory after excluding its children. A
+        // leaf-to-directory replacement therefore needs its own membership check.
+        let invisibleFiles = base.omitted.union(headOmitted).subtracting(baseVisible).subtracting(headVisible)
+            .subtracting(baseTree.directories).subtracting(tree.directories)
+        var omittedChanges: [String] = []
+        if !invisibleFiles.isEmpty, baseRevision != revision {
+            let changed = try GitChanges.changedPaths(base: baseRevision, head: revision, at: root)
+            omittedChanges = invisibleFiles.intersection(changed).sorted()
+        }
         result.comparison = Comparison(baseRevision: baseRevision, unverifiedSources: unverified.filter { $0.hasSuffix(".swift") }.sorted(),
-                                       buildInputs: inputs.sorted(), omittedTreeChanges: omittedChanges.sorted())
+                                       buildInputs: inputs.sorted(), omittedTreeChanges: omittedChanges)
         return result
     }
 
