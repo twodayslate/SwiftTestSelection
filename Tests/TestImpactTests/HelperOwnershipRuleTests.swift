@@ -52,6 +52,12 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["day", "other"], graph: separate, fileInputs: inputs) == nil)
     inputs.changedPaths = ["Unrelated.swift"]
     #expect(blocker(graph) == nil)
+    // The URL can come from build settings. An SDK or package read need not receive #filePath.
+    external.compilerReferences = ["$s10Foundation3URLV14resourceValues7forKeysAA011URLResourceD0VShySo16NSURLResourceKeyaG_tKF"]
+    graph.functions["package"] = external
+    #expect(blocker(graph) != nil)
+    let metadata = parse("func read(_ url: URL) { _ = try? url.resourceValues(forKeys: [.fileSizeKey]) }")
+    #expect(metadata.ownershipFileObservations == metadata.units.map(\.region))
     #expect(inputs.record(base: base, head: parse("func testDay() {}"), path: path) != nil)
 }
 

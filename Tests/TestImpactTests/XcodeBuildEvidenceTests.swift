@@ -306,17 +306,43 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
     #expect(throws: (any Error).self) { try capture.validate(log: f.log) }
     try FileManager.default.removeItem(at: dependency)
     #expect(try f.evidence().resourceInputs(settings: resourceSettings) == nil)
+}
 
-    commands["compile"] = ["tool": "shell", "args": ["/usr/bin/clang", "-o", "product"],
-        "inputs": [f.list.path], "deps-style": "dependency-info"]
+@Test func linkerInputsSurviveCaptureAndConservativeHistoricalReplay() throws {
+    let f = try EvidenceFixture()
+    var commands = f.resourceCommands
+    let product = f.derived.appendingPathComponent("product").path
+    let info = f.derived.appendingPathComponent("link.dat")
+    let records = Data(("\0ld-test\0\u{10}Core.swift\0\u{11}missing.swift\0\u{40}" + product + "\0").utf8)
+    try records.write(to: info)
+    commands["compile"] = ["tool": "shell", "args": ["/usr/bin/clang", "-Wl,@section.rsp", "-o", product],
+        "inputs": [f.list.path], "outputs": [product], "deps-style": "dependency-info", "deps": [info.path]]
     try f.save(commands: commands)
-    let link = try #require(try f.evidence().resourceInputs(settings: resourceSettings))
-    #expect(link.coverage == .complete)
-    for operand in [source.path, "@driver.rsp", "-xc"] {
-        commands["compile"]?["args"] = ["/usr/bin/clang", operand, "-o", "product"]
+    let linkEvidence = try f.evidence()
+    let link = try #require(linkEvidence.resourceInputs(settings: resourceSettings))
+    #expect(link.coverage == .unverifiedLinkCommand)
+    #expect(link.paths == ["Core.swift"])
+    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(legacyResourceArtifact(f)) == nil)
+    for invalid in [Data(records.dropLast()), Data(records.dropFirst(8)), records + Data([0x55, 65, 0]),
+                    Data(("\0ld-test\0\u{10}Core.swift\0\u{40}other\0").utf8)] {
+        try invalid.write(to: info)
+        #expect(try f.evidence().resourceInputs(settings: resourceSettings) == nil)
+        #expect(linkEvidence.resourceInputs(settings: resourceSettings) == nil)
+    }
+    #expect(throws: (any Error).self) { try linkEvidence.validate(log: f.log) }
+    try records.write(to: info)
+    commands["compile"]?["args"] = ["/usr/bin/clang", "-Wl,-sectcreate,__TEXT,__fixture,Core.swift", "-o", product]
+    try f.save(commands: commands)
+    let legacy = try legacyResourceArtifact(f)
+    #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(legacy)?.paths == ["Core.swift"])
+    #expect(try f.evidence().resourceInputs(settings: resourceSettings)?.coverage == .complete)
+    for operand in ["Fixture.c", "@driver.rsp", "-xc"] {
+        commands["compile"]?["args"] = ["/usr/bin/clang", operand, "-o", product]
         try f.save(commands: commands)
         #expect(try f.evidence().resourceInputs(settings: resourceSettings)?.coverage == .nativeCompilation)
     }
+    try FileManager.default.removeItem(at: info)
+    #expect(try f.evidence().resourceInputs(settings: resourceSettings) == nil)
 }
 
 @Test func packageResourcesRequireRegularEntriesAtTheSealedRevision() throws {

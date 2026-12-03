@@ -12,10 +12,14 @@ enum XcodeResourceInputs {
     }
 
     enum Coverage: String, Codable, Sendable {
-        case complete, nativeCompilation
+        case complete, nativeCompilation, unverifiedLinkCommand
 
         var uncertainty: String? {
-            self == .nativeCompilation ? "Native compilation can consume file contents outside the recorded preprocessor dependencies." : nil
+            switch self {
+            case .complete: return nil
+            case .nativeCompilation: return "Native compilation can consume file contents outside the recorded preprocessor dependencies."
+            case .unverifiedLinkCommand: return "The linker can consume inputs outside its dependency records through unverified arguments."
+            }
         }
     }
 
@@ -23,7 +27,7 @@ enum XcodeResourceInputs {
         path.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
     }
 
-    private static func path(_ value: String, relativeTo directory: String) -> String? {
+    static func path(_ value: String, relativeTo directory: String) -> String? {
         guard !value.isEmpty else { return nil }
         let absolute = value.hasPrefix("/") ? value : directory + "/" + value
         guard absolute.hasPrefix("/") else { return nil }
@@ -41,7 +45,7 @@ enum XcodeResourceInputs {
         "link-assetcatalog", "linker", "mkdir", "stale-file-removal"]
 
     static func collect(commands: [String: XcodeBuildEvidence.Command], root: URL, derived: URL, settings: Data,
-                        fingerprints: [String: String], exportedFiles: [String: String]) throws -> Inventory? {
+                        fingerprints: [String: String], exportedFiles: [String: String], historical: Bool = false) throws -> Inventory? {
         guard let source = path(root.path, relativeTo: "/"), let build = path(derived.path, relativeTo: "/") else { return nil }
         // A directory operand may contain links that a processor follows. Only the
         // build's exported inventory can establish this during historical replay.
@@ -64,22 +68,35 @@ enum XcodeResourceInputs {
         func inputs(_ command: XcodeBuildEvidence.Command) -> [String] {
             (command.inputs ?? []).filter { !($0.hasPrefix("<") && $0.hasSuffix(">")) }
         }
+        func verifiedDependencies(_ command: XcodeBuildEvidence.Command) -> Data? {
+            guard let deps = command.deps, deps.count == 1, let file = deps.first, let digest = fingerprints[file],
+                  let data = try? Data(contentsOf: URL(fileURLWithPath: file)), XcodeGraphCache.digest(data) == digest else { return nil }
+            return data
+        }
         func workingDirectory(_ command: XcodeBuildEvidence.Command) -> String? {
             path(command.workingDirectory ?? source, relativeTo: source)
         }
-        var compiled = Set<String>(), outputs = Set<String>()
+        var compiled = Set<String>(), outputs = Set<String>(), linkFileLists = Set<String>()
         for command in commands.values where command.tool != "phony" {
             guard let working = workingDirectory(command) else { return nil }
             if command.tool == "swift-driver-compilation" {
                 compiled.formUnion(inputs(command).compactMap { path($0, relativeTo: working) }.filter { $0.hasSuffix(".swift") })
             }
             for output in command.outputs ?? [] where !output.hasPrefix("<") {
-                if let output = path(output, relativeTo: working) { outputs.insert(output) }
+                if let absolute = path(output, relativeTo: working) {
+                    outputs.insert(absolute)
+                    let objectList = command.tool == "auxiliary-file" && output.hasSuffix(".LinkFileList")
+                    if absolute.hasPrefix(build + "/Build/Intermediates.noindex/"),
+                       objectList || command.tool == "construct-stub-executor-input-file-list" {
+                        linkFileLists.insert(output)
+                    }
+                }
             }
         }
 
         var result = Set<String>(), checkedPackages = Set<String>()
-        var nativeCompilation = false
+        let systemRoots = sdkRoots.union(["/System/Library/", "/usr/lib/"])
+        var nativeCompilation = false, unverifiedLinkCommand = false
         var packagePins: [String: Set<String>]?
         let checkoutRoot = build + "/SourcePackages/checkouts/"
         let sourceComponents = (source as NSString).pathComponents
@@ -96,14 +113,36 @@ enum XcodeResourceInputs {
                 if operands.isEmpty, !developers.contains(where: { executable == $0 + "/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang-stat-cache" }) {
                     return nil
                 }
+            } else if command.tool == "linker" {
+                guard developers.contains(where: { executable == $0 + "/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang" }) else { return nil }
             } else {
                 guard command.args?.isEmpty != false, !operands.isEmpty || inputlessTools.contains(command.tool) else { return nil }
             }
             var metalHeaders: String?
-            if command.depsStyle == "makefile" || (command.isMetal && command.deps?.isEmpty == false) {
-                guard command.depsStyle == "makefile", let deps = command.deps, deps.count == 1, let depfile = deps.first, let digest = fingerprints[depfile],
-                      let bytes = try? Data(contentsOf: URL(fileURLWithPath: depfile)), XcodeGraphCache.digest(bytes) == digest,
-                      let text = String(data: bytes, encoding: .utf8), let includes = XcodeBuildEvidence.makefileDependencies(text) else { return nil }
+            if command.isLinkJob {
+                let explicit = XcodeLinkInputs.manifestOperands(command, fileLists: linkFileLists, build: build, sdkRoots: sdkRoots)
+                if let explicit { operands += explicit }
+                if historical || command.tool == "linker" {
+                    // Neither the original source-input seal nor a builtin link task
+                    // authenticates a dependency-info file for this command.
+                    guard explicit != nil else { return nil }
+                } else {
+                    guard command.depsStyle == "dependency-info", let data = verifiedDependencies(command), let output = XcodeLinkInputs.output(command.args ?? []),
+                          command.outputs?.contains(output) == true,
+                          let linked = XcodeLinkInputs.dependencies(data, output: output) else { return nil }
+                    // ld records opened inputs, but can omit its own response files.
+                    // Keep the positive evidence even if a negative would be unsafe.
+                    unverifiedLinkCommand = unverifiedLinkCommand || explicit == nil
+                    for input in linked {
+                        if let prefix = systemRoots.first(where: input.hasPrefix) {
+                            // XCTest framework paths can traverse .. inside the same SDK.
+                            guard URL(fileURLWithPath: input).resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(prefix) else { return nil }
+                        } else { operands.append(input) }
+                    }
+                }
+            } else if command.depsStyle == "makefile" || (command.isMetal && command.deps?.isEmpty == false) {
+                guard command.depsStyle == "makefile", let data = verifiedDependencies(command),
+                      let text = String(data: data, encoding: .utf8), let includes = XcodeBuildEvidence.makefileDependencies(text) else { return nil }
                 operands += includes
                 if let executable, executable.hasSuffix(".xctoolchain/usr/bin/metal") {
                     metalHeaders = String(executable.dropLast("bin/metal".count)) + "metal/"
@@ -142,7 +181,9 @@ enum XcodeResourceInputs {
         // Clang's preprocessor depfile proves positive inputs. It cannot
         // certify a negative: integrated assembly (e.g. .incbin) can read a
         // source even with -MD, and -MMD also omits system-classified headers.
-        return Inventory(paths: result.sorted(), coverage: nativeCompilation ? .nativeCompilation : .complete)
+        var coverage: Coverage = unverifiedLinkCommand ? .unverifiedLinkCommand : .complete
+        if nativeCompilation { coverage = .nativeCompilation }
+        return Inventory(paths: result.sorted(), coverage: coverage)
     }
 
     /// An input from a dependency may have no producer in XCBuild. Use the exported

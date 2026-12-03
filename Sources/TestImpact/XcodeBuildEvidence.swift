@@ -74,6 +74,18 @@ struct XcodeBuildEvidence {
             workingDirectory = try values.decodeIfPresent(String.self, forKey: .workingDirectory)
         }
         var isMetal: Bool { args?.first.map { ["metal", "metallib"].contains(URL(fileURLWithPath: $0).lastPathComponent) } ?? false }
+        var isLinkJob: Bool {
+            if tool == "linker" { return true }
+            let executable = args?.first.map { ($0 as NSString).lastPathComponent }
+            guard depsStyle == "dependency-info" else {
+                return tool == "shell" && executable == "swiftc" && args?.contains(where: {
+                    ["-emit-library", "-emit-executable", "-Xlinker", "-Xclang-linker"].contains($0)
+                }) == true
+            }
+            // Asset catalogs also emit dependency-info; their manifest directory
+            // operands already cover all files nested inside each catalog.
+            return executable != "actool"
+        }
         var compilesNativeSource: Bool {
             let args = args ?? []
             let executable = args.first.map { URL(fileURLWithPath: $0).lastPathComponent }
@@ -123,7 +135,7 @@ struct XcodeBuildEvidence {
     }
 
     private static func resourceDependencyDigests(_ commands: [String: Command]) -> [String: String] {
-        let paths = Set(commands.values.filter { $0.depsStyle == "makefile" && !$0.isMetal }.flatMap { $0.deps ?? [] })
+        let paths = Set(commands.values.filter { ($0.depsStyle == "makefile" && !$0.isMetal) || $0.isLinkJob }.flatMap { $0.deps ?? [] })
         var digests: [String: String] = [:]
         for path in paths where path.hasPrefix("/") {
             let file = URL(fileURLWithPath: path)
@@ -154,7 +166,7 @@ struct XcodeBuildEvidence {
         inputs = try Self.fingerprints(log: log)
         let data = try Data(contentsOf: manifest)
         guard XcodeGraphCache.digest(data) == inputs[manifest.path] else { throw ImpactError("Xcode build manifest changed during capture") }
-        commands = try JSONDecoder().decode(Manifest.self, from: data).commands
+        commands = XcodeLinkInputs.commands(try JSONDecoder().decode(Manifest.self, from: data).commands, log: log)
         resourceDependencies = captureResourceDependencies ? Self.resourceDependencyDigests(commands) : nil
         records = try files.dropFirst().map {
             guard let record = try JSONSerialization.jsonObject(with: Data(contentsOf: $0)) as? [String: Any] else {
@@ -193,9 +205,9 @@ struct XcodeBuildEvidence {
         guard try XcodeGraphCache.key(inputs) == sealedSourceInputs, let manifest = try files(log: log).first else { return nil }
         let data = try Data(contentsOf: manifest)
         guard XcodeGraphCache.digest(data) == inputs[manifest.path] else { return nil }
-        let commands = try JSONDecoder().decode(Manifest.self, from: data).commands
+        let commands = XcodeLinkInputs.commands(try JSONDecoder().decode(Manifest.self, from: data).commands, log: log)
         return try XcodeResourceInputs.collect(commands: commands, root: root, derived: derived, settings: settings,
-            fingerprints: inputs, exportedFiles: exportedFiles())
+            fingerprints: inputs, exportedFiles: exportedFiles(), historical: true)
     }
 
     private func record(module: String, list: URL) throws -> [String: Any] {

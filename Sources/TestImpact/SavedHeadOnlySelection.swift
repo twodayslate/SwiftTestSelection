@@ -5,7 +5,7 @@ import Foundation
 /// Persist the original head-only build audit so saved selection cannot discard
 /// script/generated-input uncertainty or invent documentation exemptions.
 public struct HeadOnlyBuildEvidence: Codable, Sendable {
-    public var version = 3
+    public var version = 4
     public var buildLogDigest: String
     public var buildSettingsDigest: String
     public var documentation: [String]
@@ -22,12 +22,12 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
     var resourceCoverage: XcodeResourceInputs.Coverage? = .complete
 
     func matches(_ artifact: XcodeBuildArtifact) -> Bool {
-        (1...3).contains(version) && !buildLogDigest.isEmpty && !buildSettingsDigest.isEmpty &&
+        (1...4).contains(version) && !buildLogDigest.isEmpty && !buildSettingsDigest.isEmpty &&
             buildLogDigest == artifact.buildLogDigest && buildSettingsDigest == artifact.buildSettingsDigest
     }
 
     func resourceValidationFailure(for changedPaths: Set<String>) -> String? {
-        guard version == 3, let resourceInputs, let resourceCoverage else { return "Xcode resource inputs could not be verified for this build." }
+        guard version == 4, let resourceInputs, let resourceCoverage else { return "Xcode resource inputs could not be verified for this build." }
 
         // Xcode may address the same file with different case on macOS.
         let consumed = Set(resourceInputs.map(XcodeResourceInputs.folded))
@@ -98,14 +98,14 @@ extension XcodeAnalysis {
         }
         var current = headGraph.comparisonGraph
         if let reviewPolicy { current.applyReviewMappings(reviewPolicy) }
-        if current.mappings?.helperOwnershipRules?.isEmpty == false, proof.version < 3 {
+        if current.mappings?.helperOwnershipRules?.isEmpty == false, proof.version < 4 {
             var upgraded = proof
-            upgraded.version = 3
+            upgraded.version = 4
             upgraded.resourceInputs = nil
-            if (proof.version == 1 || proof.resourceInputs != nil),
+            if (proof.version == 1 || proof.resourceInputs != nil), (proof.version < 3 || proof.resourceCoverage != nil),
                let recovered = try? HeadOnlyBuildEvidence.recoverResourceInputs(artifact) {
                 upgraded.resourceInputs = Set(recovered.paths).union(proof.resourceInputs ?? []).union(proof.copiedRepositoryInputs ?? []).sorted()
-                upgraded.resourceCoverage = recovered.coverage
+                upgraded.resourceCoverage = proof.resourceCoverage == .nativeCompilation ? .nativeCompilation : recovered.coverage
             }
             current.buildArtifact?.headOnlyBuildEvidence = upgraded
         }
@@ -181,7 +181,7 @@ extension XcodeTestGraph {
             let refreshOwnership = version < 69 && reviewedFiles.contains(id.path)
             // A file that only takes an initializer reference can supply an opaque
             // predicate to another file. Refresh the complete reviewed runner.
-            let refreshDispatch = version < 70 && comparingSwift && !reviewedFiles.isEmpty && (runnerModules?.contains(id.module) ?? true)
+            let refreshDispatch = version < 71 && comparingSwift && !reviewedFiles.isEmpty && (runnerModules?.contains(id.module) ?? true)
             // An unchanged declaration can supply a default to a changed builder
             // body elsewhere. Authenticate the defining file before narrowing its scope.
             if !touched && !refreshOwnership && !refreshDispatch {
@@ -194,7 +194,7 @@ extension XcodeTestGraph {
             guard let parsed = try cache?.snapshot(path: id.path, module: id.module),
                   parsed.diagnostics.isEmpty, let parsedBlobs = parsed.sourceBlobIDs, !blobs.isDisjoint(with: parsedBlobs) else { continue }
             if refreshDispatch {
-                archived.ownershipFileReaders = parsed.ownershipFileReaders
+                archived.ownershipFileObservations = parsed.ownershipFileObservations
                 archived.ownershipTypeBindings = parsed.ownershipTypeBindings
                 archived.ownershipPerformUse = parsed.ownershipPerformUse
                 archived.ownershipMayLookupMethod = parsed.ownershipMayLookupMethod

@@ -7,6 +7,13 @@ import SwiftSyntax
 enum XCTestSourceFileAccess {
     private static let cReaders: Set<String> = ["fopen", "freopen", "open", "openat", "opendir", "readlink", "stat", "lstat", "access", "mmap"]
     private static let importedCReaders = cReaders.map { "$sSo" + String($0.utf8.count) + $0 }
+    // Swift URL, its NSURL overlay, and the corresponding Core Foundation APIs.
+    private static let metadataReads: Set<String> = [
+        "resourceValues", "resourceValuesForKeys", "getResourceValue", "getPromisedItemResourceValue",
+        "promisedItemResourceValues", "promisedItemResourceValuesForKeys", "checkResourceIsReachable",
+        "checkPromisedItemIsReachable", "checkResourceIsReachableAndReturnError", "checkPromisedItemIsReachableAndReturnError",
+        "CFURLCopyResourcePropertyForKey", "CFURLCopyResourcePropertiesForKeys", "CFURLResourceIsReachable"
+    ]
     private static let accessNames: Set<String> = [
         "FileHandle", "NSFileHandle", "InputStream", "NSInputStream", "FileWrapper", "NSFileWrapper",
         "atPath", "contentsAtPath", "contentsOf", "contentsOfDirectory", "contentsOfFile", "contentsOfURL", "contentsOfFileAtPath",
@@ -22,7 +29,15 @@ enum XCTestSourceFileAccess {
             if case .stringSegment = token.tokenKind { return token.text.lowercased().contains(".swift") }
             guard let name = token.identifier?.name else { return false }
             if token.parent?.is(MacroExpansionExprSyntax.self) == true { return false }
-            return accessNames.contains(name) || cReaders.contains(name)
+            return accessNames.contains(name) || metadataReads.contains(name) || cReaders.contains(name)
+        }
+    }
+
+    static func readsURLMetadata(_ node: FunctionNode) -> Bool {
+        node.dynamicDeclarations.contains { name in
+            metadataReads.contains(String(name.split(separator: ".").last ?? ""))
+        } || (node.compilerReferences ?? node.dependencies).contains { symbol in
+            symbol.contains("esource") && metadataReads.contains(where: symbol.contains)
         }
     }
 
@@ -41,7 +56,7 @@ enum XCTestSourceFileAccess {
         /// Source coordinates in the compiled graph are head coordinates. Pair
         /// historical readers by declaration identity, never by their old lines.
         mutating func record(base: SwiftSourceSnapshot?, head: SwiftSourceSnapshot, path: String) -> String? {
-            guard let current = head.ownershipFileReaders, base == nil || base?.ownershipFileReaders != nil else {
+            guard let current = head.ownershipFileObservations, base == nil || base?.ownershipFileObservations != nil else {
                 return "Missing runtime file-access evidence for " + path
             }
             var observed = Set(current)
@@ -49,7 +64,7 @@ enum XCTestSourceFileAccess {
                 unit.locationDefaultKinds?.isDisjoint(with: ["filePath", "file", "fileID"]) != true
             }
             var defaults = Set(head.units.filter(receivesFile).map(\.region))
-            if let base, let historical = base.ownershipFileReaders {
+            if let base, let historical = base.ownershipFileObservations {
                 let old = Set(historical)
                 let readers = base.units.filter { old.contains($0.region) }
                 guard Set(readers.map(\.region)) == old else { return "Cannot locate historical runtime file accesses in " + path }
