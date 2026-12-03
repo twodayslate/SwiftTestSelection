@@ -331,7 +331,9 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
     }
     #expect(throws: (any Error).self) { try linkEvidence.validate(log: f.log) }
     try records.write(to: info)
-    commands["compile"]?["args"] = ["/usr/bin/clang", "-Wl,-sectcreate,__TEXT,__fixture,Core.swift", "-o", product]
+    let packageBinary = f.derived.appendingPathComponent("PackageFrameworks/Support.framework/Support").path
+    commands["package"] = ["tool": "auxiliary-file", "outputs": [packageBinary]]
+    commands["compile"]?["args"] = ["/usr/bin/clang", "-Wl,-sectcreate,__TEXT,__fixture,Core.swift", packageBinary, "-o", product]
     try f.save(commands: commands)
     let legacy = try legacyResourceArtifact(f)
     #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(legacy)?.paths == ["Core.swift"])

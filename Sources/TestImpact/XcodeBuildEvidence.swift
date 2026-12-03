@@ -35,6 +35,7 @@ public struct RecoveredProductRole: Codable, Sendable, Equatable {
 /// must never select a stale build description. PIF records are joined by the
 /// active compiler task's target GUID, not by a module/target basename guess.
 struct XcodeBuildEvidence {
+    private let log: String
     private let commands: [String: Command]
     private let records: [[String: Any]]
     private let root: URL
@@ -148,6 +149,7 @@ struct XcodeBuildEvidence {
 
     init(log: String, root: URL, derived: URL, captured: CapturedSIL? = nil, captureResourceDependencies: Bool = false,
          resolveMetalTool: @escaping (String, String) -> String? = XcodeBuildEvidence.installedMetalTool) throws {
+        self.log = log
         self.captured = captured
         self.resolveMetalTool = resolveMetalTool
         self.root = root.standardizedFileURL.resolvingSymlinksInPath()
@@ -166,7 +168,7 @@ struct XcodeBuildEvidence {
         inputs = try Self.fingerprints(log: log)
         let data = try Data(contentsOf: manifest)
         guard XcodeGraphCache.digest(data) == inputs[manifest.path] else { throw ImpactError("Xcode build manifest changed during capture") }
-        commands = XcodeLinkInputs.commands(try JSONDecoder().decode(Manifest.self, from: data).commands, log: log)
+        commands = try JSONDecoder().decode(Manifest.self, from: data).commands
         resourceDependencies = captureResourceDependencies ? Self.resourceDependencyDigests(commands) : nil
         records = try files.dropFirst().map {
             guard let record = try JSONSerialization.jsonObject(with: Data(contentsOf: $0)) as? [String: Any] else {
@@ -194,7 +196,7 @@ struct XcodeBuildEvidence {
     }
 
     func resourceInputs(settings: Data) -> XcodeResourceInputs.Inventory? {
-        try? XcodeResourceInputs.collect(commands: commands, root: root, derived: derived, settings: settings,
+        try? XcodeResourceInputs.collect(commands: XcodeLinkInputs.commands(commands, log: log), root: root, derived: derived, settings: settings,
             fingerprints: inputs.merging(resourceDependencies ?? [:]) { prior, _ in prior },
             exportedFiles: captured?.exportedSources?.files ?? ArtifactFiles.manifest(at: root))
     }

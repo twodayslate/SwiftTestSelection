@@ -119,7 +119,9 @@ enum XcodeLinkInputs {
                     let list = String(word.dropFirst())
                     guard executable.hasSuffix("/swiftc"), fileLists.contains(list), command.inputs?.contains(list) == true else { return nil }
                 } else {
-                    guard !word.hasPrefix("-"), command.inputs?.contains(word) == true else { return nil }
+                    // A linked package binary can be declared through its framework directory.
+                    // Pass the positional input through the same repository/producer checks.
+                    guard !word.isEmpty, !word.hasPrefix("-") else { return nil }
                     inputs.append(word)
                 }
             }
