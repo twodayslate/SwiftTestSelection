@@ -77,9 +77,9 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     }
     final class Calendar: XCTestCase {
         func testDay() {}
-        func testNewCase() { _ = try? size() }
-        private func size(_ path: String = #filePath) throws -> Int? {
-            try URL(string: "file://" + path)?.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        func testNewCase() { _ = callerPathLength() }
+        private func callerPathLength(_ path: String = #filePath) -> Int {
+            path.utf8.count
         }
     }
     """
