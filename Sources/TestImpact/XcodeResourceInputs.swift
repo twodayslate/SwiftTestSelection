@@ -44,6 +44,20 @@ enum XcodeResourceInputs {
     private static let inputlessTools: Set<String> = ["auxiliary-file", "code-sign-task", "create-build-directory",
         "link-assetcatalog", "linker", "mkdir", "stale-file-removal"]
 
+    /// Return the public SDK stub for this positive linker dependency. A macOS
+    /// framework's dependency record can name the versioned file behind that stub.
+    private static func sdkStub(for input: String, resolved: String, sdks: Set<String>) -> String? {
+        guard input.hasSuffix(".tbd"), let sdk = sdks.first(where: { input.hasPrefix($0 + "/") }),
+              resolved.hasPrefix(URL(fileURLWithPath: sdk).resolvingSymlinksInPath().standardizedFileURL.path + "/") else { return nil }
+        let file = input as NSString
+        if file.deletingLastPathComponent == sdk + "/usr/lib" { return input }
+        let frameworks = sdk + "/System/Library/Frameworks/"
+        guard input.hasPrefix(frameworks) else { return nil }
+        let name = (file.lastPathComponent as NSString).deletingPathExtension
+        let stub = frameworks + name + ".framework/" + file.lastPathComponent
+        return URL(fileURLWithPath: stub).resolvingSymlinksInPath().standardizedFileURL.path == resolved ? stub : nil
+    }
+
     static func collect(commands: [String: XcodeBuildEvidence.Command], root: URL, derived: URL, settings: Data,
                         fingerprints: [String: String], exportedFiles: [String: String], historical: Bool = false) throws -> Inventory? {
         guard let source = path(root.path, relativeTo: "/"), let build = path(derived.path, relativeTo: "/") else { return nil }
@@ -64,12 +78,12 @@ enum XcodeResourceInputs {
                 }
         })
         let metadataTools = Set(developers.map { $0 + "/Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsmetadataprocessor" })
-        let sdkLibraryDirectories = Set(settings.compactMap { target -> String? in
+        let sdks = Set(settings.compactMap { target -> String? in
             guard let platform = target.buildSettings["PLATFORM_DIR"].flatMap({ path($0, relativeTo: "/") }),
                   sdkRoots.contains(platform + "/"),
                   let sdk = target.buildSettings["SDKROOT"].flatMap({ path($0, relativeTo: "/") }),
                   sdk.hasPrefix(platform + "/Developer/SDKs/"), sdk.hasSuffix(".sdk") else { return nil }
-            return sdk + "/usr/lib"
+            return sdk
         })
 
         func inputs(_ command: XcodeBuildEvidence.Command) -> [String] {
@@ -136,11 +150,9 @@ enum XcodeResourceInputs {
                     for input in linked {
                         if let prefix = systemRoots.first(where: input.hasPrefix) {
                             // XCTest framework paths can traverse .. inside the same SDK.
-                            guard URL(fileURLWithPath: input).resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(prefix) else { return nil }
-                            let file = input as NSString
-                            if sdkLibraryDirectories.contains(file.deletingLastPathComponent), file.pathExtension == "tbd" {
-                                sdkStubs.insert(input)
-                            }
+                            let opened = URL(fileURLWithPath: input).resolvingSymlinksInPath().standardizedFileURL.path
+                            guard opened.hasPrefix(prefix) else { return nil }
+                            if let stub = sdkStub(for: input, resolved: opened, sdks: sdks) { sdkStubs.insert(stub) }
                         } else { operands.append(input) }
                     }
                 }

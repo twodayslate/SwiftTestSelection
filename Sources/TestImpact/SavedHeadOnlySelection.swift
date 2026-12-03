@@ -184,7 +184,8 @@ extension XcodeTestGraph {
             let refreshOwnership = version < 69 && reviewedFiles.contains(id.path)
             // A file that only takes an initializer reference can supply an opaque
             // predicate to another file. Refresh the complete reviewed runner.
-            let refreshDispatch = version < 73 && comparingSwift && !reviewedFiles.isEmpty && (runnerModules?.contains(id.module) ?? true)
+            let refreshDispatch = version < 74 && comparingSwift && !reviewedFiles.isEmpty && (runnerModules?.contains(id.module) ?? true)
+            let refreshAppends = refreshDispatch && archived.indexedArrayAppendSites?.isEmpty == false
             // An unchanged declaration can supply a default to a changed builder
             // body elsewhere. Authenticate the defining file before narrowing its scope.
             if !touched && !refreshOwnership && !refreshDispatch {
@@ -210,7 +211,7 @@ extension XcodeTestGraph {
                 archived.ownershipMayRunTests = parsed.ownershipMayRunTests
                 archived.ownershipSelectorLiterals = parsed.ownershipSelectorLiterals
                 sources[key] = archived
-                if !touched && !refreshOwnership && version >= 38 { continue }
+                if !touched && !refreshOwnership && !refreshAppends && version >= 38 { continue }
             }
             let regions = Dictionary(grouping: parsed.units.indices, by: { parsed.units[$0].region })
             if touched {
@@ -233,10 +234,14 @@ extension XcodeTestGraph {
                 let refreshCalls = unit.needsCallerLocationRefresh(version: version, verifiedInterpolation: archived.hasVerifiedInterpolationLocations == true)
                 let matches = regions[unit.region]?.filter { parsed.units[$0].key == unit.key && parsed.units[$0].scope == unit.scope }
                 guard let matches, matches.count == 1, let match = matches.first else {
+                    if refreshAppends { archived.units[index].fileObservationAppendSites = nil }
                     if refreshCalls { restoredInvocations = false }
                     continue
                 }
                 let native = parsed.units[match]
+                // Reuse only sealed index references. A newly recognized file reader
+                // in the same unit invalidates its previous append-only classification.
+                if refreshAppends { archived.units[index].fileObservationAppendSites = native.fileObservationAppendSites }
                 unitMatches.insert(match)
                 if refreshOwnership {
                     archived.units[index].hasParameterizedTestName = native.hasParameterizedTestName
@@ -269,6 +274,7 @@ extension XcodeTestGraph {
             // A missing or differently grouped consumer could use a scoped
             // default from outside the archive's recorded lexical boundary.
             if unitMatches.count != parsed.units.count || unitMatches.count != archived.units.count {
+                if refreshAppends { archived.indexedArrayAppendSites = nil }
                 for index in archived.units.indices {
                     archived.units[index].privateLocationDefaultScope = nil
                     if touched { archived.units[index].builderLocations = nil }

@@ -7,6 +7,9 @@ import SwiftSyntax
 enum XCTestSourceFileAccess {
     private static let cReaders: Set<String> = ["fopen", "freopen", "open", "openat", "opendir", "readlink", "stat", "lstat", "access", "mmap"]
     private static let importedCReaders = cReaders.map { "$sSo" + String($0.utf8.count) + $0 }
+    // These can read a file URL supplied by the bundle, independently of any #file default.
+    private static let cfURLReaders: Set<String> = ["CFReadStreamCreateWithFile", "CFURLCreateDataAndPropertiesFromResource"]
+    private static let importedCFURLReaders = cfURLReaders.map { "$sSo" + String($0.utf8.count) + $0 }
     // Swift URL, its NSURL overlay, and the corresponding Core Foundation APIs.
     private static let metadataReads: Set<String> = [
         "resourceValues", "resourceValuesForKeys", "getResourceValue", "getPromisedItemResourceValue",
@@ -35,7 +38,8 @@ enum XCTestSourceFileAccess {
     /// unless the argument is an array literal or has an array-typed lexical binding.
     private static func isArrayInput(_ expression: ExprSyntax) -> Bool {
         if expression.is(ArrayExprSyntax.self) { return true }
-        guard let binding = XCTestPredicateDispatch.binding(of: expression, at: Syntax(expression)) else { return false }
+        // Assignment can change an array's contents while preserving its static type.
+        guard let binding = XCTestPredicateDispatch.binding(of: expression, at: Syntax(expression), allowMutableLocal: true) else { return false }
         if let parameter = binding.parent?.as(FunctionParameterSyntax.self) {
             return parameter.type.is(ArrayTypeSyntax.self)
         }
@@ -61,7 +65,7 @@ enum XCTestSourceFileAccess {
                    let reference = argument.parent?.parent?.as(DeclNameArgumentsSyntax.self),
                    reference.arguments.map({ $0.name.identifier?.name }) == labels { return [] }
             }
-            guard accessNames.contains(name) || metadataReads.contains(name) || cReaders.contains(name) else { continue }
+            guard accessNames.contains(name) || metadataReads.contains(name) || cReaders.contains(name) || cfURLReaders.contains(name) else { continue }
             guard name == "contentsOf", let argument = token.parent?.as(LabeledExprSyntax.self), argument.label?.id == token.id,
                   let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self), call.arguments.count == 1,
                   let member = call.calledExpression.as(MemberAccessExprSyntax.self),
@@ -89,6 +93,7 @@ enum XCTestSourceFileAccess {
             }
             return metadataReads.contains(String(name.split(separator: ".").last ?? ""))
         } || (node.compilerReferences ?? node.dependencies).contains { symbol in
+            if cfURLReaders.contains(symbol) || importedCFURLReaders.contains(where: symbol.hasPrefix) { return true }
             if symbol.hasPrefix("$sSo12NSURLSessionC") {
                 return sessionSymbols.contains(where: symbol.hasPrefix) || symbol.hasPrefix("$sSo12NSURLSessionC10FoundationE6upload3for8fromFile")
             }

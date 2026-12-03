@@ -401,6 +401,34 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
             #expect(try f.evidence().resourceInputs(settings: bothSDKs)?.coverage == .unverifiedLinkCommand)
         }
     }
+    let frameworks = sdk + "/System/Library/Frameworks/"
+    let framework = frameworks + "StoreKit.framework/"
+    let publicStub = URL(fileURLWithPath: framework + "StoreKit.tbd")
+    let versioned = URL(fileURLWithPath: framework + "Versions/A/StoreKit.tbd")
+    try f.write("StoreKit", to: versioned)
+    try FileManager.default.createSymbolicLink(atPath: publicStub.path, withDestinationPath: "Versions/A/StoreKit.tbd")
+    let unrelated = frameworks + "Other.framework/StoreKit.tbd"
+    try f.write("other framework", to: URL(fileURLWithPath: unrelated))
+    for flags in [["-weak_framework", "StoreKit"], ["-Xlinker", "-weak_framework", "-Xlinker", "StoreKit"],
+                  ["-Wl,-weak_framework,StoreKit"]] {
+        commands["compile"]?["args"] = ["/usr/bin/clang", "-isysroot", sdk] + flags + ["-o", product]
+        try f.save(commands: commands)
+        for (input, verified) in [("\u{10}" + publicStub.path, true), ("\u{10}" + versioned.path, true),
+                                  ("\u{11}" + publicStub.path, false), ("\u{10}" + unrelated, false)] {
+            try Data(("\0ld-test\0\u{10}Core.swift\0" + input + "\0\u{40}" + product + "\0").utf8).write(to: info)
+            let inventory = try #require(try f.evidence().resourceInputs(settings: settings))
+            #expect(inventory.paths == ["Core.swift"])
+            #expect(inventory.coverage == (verified ? .complete : .unverifiedLinkCommand))
+        }
+        #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(legacyResourceArtifact(f)) == nil)
+    }
+    try Data(("\0ld-test\0\u{10}" + publicStub.path + "\0\u{40}" + product + "\0").utf8).write(to: info)
+    for flags in [["-weak_framework", "StoreKit"], ["-isysroot", otherSDK, "-weak_framework", "StoreKit"],
+                  ["-isysroot", sdk, "-weak_framework"]] {
+        commands["compile"]?["args"] = ["/usr/bin/clang"] + flags + ["-o", product]
+        try f.save(commands: commands)
+        #expect(try f.evidence().resourceInputs(settings: bothSDKs)?.coverage == .unverifiedLinkCommand)
+    }
     try records.write(to: info)
     for operand in ["Fixture.c", "@driver.rsp", "-xc"] {
         commands["compile"]?["args"] = ["/usr/bin/clang", operand, "-o", product]

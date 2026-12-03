@@ -110,9 +110,9 @@ enum XCTestPredicateDispatch {
         }
     }
 
-    // Only immutable locals in an enclosing statement list can carry a constructor
-    // to another expression. A matching declaration in a sibling scope is insufficient.
-    static func binding(of receiver: ExprSyntax, at use: Syntax) -> TokenSyntax? {
+    // Callers tracking a constructor need an immutable value. Type-only lookups
+    // can also use a mutable local in an enclosing statement list.
+    static func binding(of receiver: ExprSyntax, at use: Syntax, allowMutableLocal: Bool = false) -> TokenSyntax? {
         guard let name = receiver.as(DeclReferenceExprSyntax.self)?.baseName.identifier?.name else { return nil }
         var node = use.parent
         var visibleStatements = Set<SyntaxIdentifier>()
@@ -131,7 +131,8 @@ enum XCTestPredicateDispatch {
                 }
                 guard let pattern = token.parent?.as(IdentifierPatternSyntax.self),
                       let binding = pattern.parent?.as(PatternBindingSyntax.self), binding.accessorBlock == nil,
-                      let variable = binding.parent?.parent?.as(VariableDeclSyntax.self), variable.bindingSpecifier.text == "let",
+                      let variable = binding.parent?.parent?.as(VariableDeclSyntax.self),
+                      variable.bindingSpecifier.text == "let" || (allowMutableLocal && variable.bindingSpecifier.text == "var"),
                       variable.attributes.isEmpty, variable.endPosition <= use.position,
                       let list = variable.parent?.parent, visibleStatements.contains(list.id)
                 else { return nil }

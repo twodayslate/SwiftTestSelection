@@ -88,7 +88,7 @@ enum XcodeLinkInputs {
             guard let value, !value.isEmpty else { return false }
             return !value.hasPrefix("-") && !value.hasPrefix("@") && !value.contains("/")
         }
-        var inputs: [String] = [], libraries: [String] = []
+        var inputs: [String] = [], requiredSDKStubs: [String] = []
         var sdkPaths = Set<String>()
         while let word = words.popFirst() {
             switch word {
@@ -98,6 +98,9 @@ enum XcodeLinkInputs {
                  "-nostdlib", "-r", "-w", "-Os", "-O0", "-ObjC", "-needed-lXCTestSwiftSupport", "-lXCTestSwiftSupport": continue
             case "-e", "-target", "-framework", "-needed_framework", "-objc_abi_version":
                 guard literal(words.popFirst()) else { return nil }
+            case "-weak_framework":
+                guard let name = words.popFirst(), literal(name) else { return nil }
+                requiredSDKStubs.append("/System/Library/Frameworks/" + name + ".framework/" + name + ".tbd")
             case "-alias":
                 guard literal(words.popFirst()), literal(words.popFirst()) else { return nil }
             case "-rpath", "-install_name":
@@ -122,12 +125,12 @@ enum XcodeLinkInputs {
                 guard let list = words.popFirst(), fileLists.contains(list), command.inputs?.contains(list) == true else { return nil }
             case "-l":
                 guard let name = words.popFirst(), literal(name) else { return nil }
-                libraries.append(name)
+                requiredSDKStubs.append("/usr/lib/lib" + name + ".tbd")
             default:
                 if word.hasPrefix("-l") || word.hasPrefix("-weak-l") {
                     let name = String(word.dropFirst(word.hasPrefix("-weak-l") ? 7 : 2))
                     guard literal(name) else { return nil }
-                    libraries.append(name)
+                    requiredSDKStubs.append("/usr/lib/lib" + name + ".tbd")
                     continue
                 }
                 if word.hasPrefix("-L") || word.hasPrefix("-F") {
@@ -143,9 +146,9 @@ enum XcodeLinkInputs {
                 }
             }
         }
-        if !libraries.isEmpty {
+        if !requiredSDKStubs.isEmpty {
             guard sdkPaths.count == 1, let activeSDK = sdkPaths.first,
-                  libraries.allSatisfy({ sdkStubs.contains(activeSDK + "/usr/lib/lib" + $0 + ".tbd") }) else { return nil }
+                  requiredSDKStubs.allSatisfy({ sdkStubs.contains(activeSDK + $0) }) else { return nil }
         }
         return inputs
     }
