@@ -15,6 +15,9 @@ enum XCTestSelectorDispatch {
         "forwardInvocation", "dlsym", "dictionaryWithValues", "dictionaryWithValuesForKeys"
     ]
     private static let mutableKVCProxies: Set<String> = ["mutableArrayValue", "mutableOrderedSetValue", "mutableSetValue"]
+    private static let applicationLaunches: Set<String> = [
+        "XCUIApplication.launch", "XCUIApplication.activate", "XCUIApplication.open", "XCUISystem.open", "XCUISiriService.activate"
+    ]
     private static let compiledKVCProxies = Set(mutableKVCProxies.map { "NSObject." + $0 })
     private static let selectorLabels: Set<String> = ["selector", "forSelector", "aSelector", "onMainThread", "forAction"]
     private static let selectorCalls: Set<String> = ["value(forKey:)", "value(forKeyPath:)", "addTarget(_:action:for:)"]
@@ -239,15 +242,20 @@ enum XCTestSelectorDispatch {
 
     /// Compiled adapters and dependency modules may send messages without a
     /// corresponding project source call. Inspect the closure of each exclusion.
-    static func compilerBlocker(excluded: Set<String>, graph: DependencyGraph,
+    static func compilerBlocker(for test: String, graph: DependencyGraph,
                                 predicateSites: [String: Set<String>] = [:],
                                 expectationOwners: [String: Set<SourceRegion>] = [:],
                                 fileInputs: XCTestSourceFileAccess.RunnerInputs? = nil) -> String? {
-        var pending = Set(excluded.flatMap { graph.tests[$0] ?? [] }).sorted()
+        var pending = (graph.tests[test] ?? []).sorted()
         var visited = Set<String>()
-        var changedCallers = Set<String>(), possibleFileConsumers = Set<String>()
+        var hasChangedCaller = false, hasFileConsumer = false
         while let id = pending.popLast() {
             guard visited.insert(id).inserted, let node = graph.functions[id] else { continue }
+            // The test's call graph ends at the XCTest process boundary. The app
+            // can observe the checkout even if no runner function opens a file.
+            if !node.dynamicDeclarations.isDisjoint(with: applicationLaunches) {
+                return "Application launched through " + node.name + " has unverified runtime file inputs."
+            }
             if let fileInputs {
                 if fileInputs.observesSource(node) || XCTestSourceFileAccess.readsURL(node) {
                     return "Compiled exclusion can observe source files through " + node.name
@@ -256,10 +264,10 @@ enum XCTestSelectorDispatch {
                     if fileInputs.repositoryModules.contains(node.module) {
                         return "Compiled exclusion can read files through " + node.name
                     }
-                    possibleFileConsumers.insert(id)
+                    hasFileConsumer = true
                 }
-                if fileInputs.receivesCallerFile(node) { possibleFileConsumers.insert(id) }
-                if node.regions.contains(where: { fileInputs.changedPaths.contains($0.path) }) { changedCallers.insert(id) }
+                if fileInputs.receivesCallerFile(node) { hasFileConsumer = true }
+                if node.regions.contains(where: { fileInputs.changedPaths.contains($0.path) }) { hasChangedCaller = true }
             }
             if !node.dynamicDeclarations.isDisjoint(with: compiledKVCProxies) ||
                 !node.dynamicDeclarations.isDisjoint(with: ["NSObject.value", "NSObject.dictionaryWithValues",
@@ -298,23 +306,18 @@ enum XCTestSelectorDispatch {
             }
             pending.append(contentsOf: node.dependencies.sorted())
         }
-        if !changedCallers.isEmpty, fileInputs?.hasUnlocatedDefault == true {
+        if hasChangedCaller, fileInputs?.hasUnlocatedDefault == true {
             return "A changed runner source can supply a file path to an unlocated caller default."
         }
-        if !changedCallers.isEmpty && !possibleFileConsumers.isEmpty {
-            for test in excluded.sorted() {
-                let roots = graph.tests[test] ?? []
-                if graph.dependencyPath(from: roots, to: changedCallers) != nil,
-                   graph.dependencyPath(from: roots, to: possibleFileConsumers) != nil {
-                    return "Compiled exclusion can expose a changed source path in " + test
-                }
-            }
+        if hasChangedCaller && hasFileConsumer {
+            return "Compiled exclusion can expose a changed source path in " + test
         }
         return nil
     }
 
     static func blocker(module: String, current: XcodeTestGraph, base: [String: SwiftSourceSnapshot],
-                        evidence: HeadOnlyRuntimeSourceEvidence, names: Set<String>, excluded: Set<String> = []) -> String? {
+                        evidence: HeadOnlyRuntimeSourceEvidence, names: Set<String>, excluded: Set<String>,
+                        retainedByRuntime: inout [String: String]) -> String? {
         // UI tests run in their own runner. If the compiler import inventory is
         // unavailable, inspect all captured project modules. A historical import
         // edit invalidates the narrower head closure.
@@ -472,7 +475,10 @@ enum XCTestSelectorDispatch {
         else { return "Unverified predicate bindings in the XCTest runner." }
         guard !excluded.isEmpty else { return nil }
         guard let graph = current.dependencies else { return "Missing compiled XCTest selector evidence." }
-        return compilerBlocker(excluded: excluded, graph: graph, predicateSites: predicateSites,
-                               expectationOwners: expectationOwners, fileInputs: fileInputs)
+        for test in excluded.sorted() {
+            retainedByRuntime[test] = compilerBlocker(for: test, graph: graph, predicateSites: predicateSites,
+                expectationOwners: expectationOwners, fileInputs: fileInputs)
+        }
+        return nil
     }
 }

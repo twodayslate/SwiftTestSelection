@@ -366,6 +366,24 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
         #expect(try f.evidence().resourceInputs(settings: resourceSettings)?.coverage == .unverifiedLinkCommand)
         #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(legacyResourceArtifact(f)) == nil)
     }
+    let platform = "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform"
+    let sdk = platform + "/Developer/SDKs/iPhoneSimulator.sdk"
+    let settings = try JSONSerialization.data(withJSONObject: [["buildSettings": [
+        "DEVELOPER_DIR": "/Applications/Xcode.app/Contents/Developer", "PLATFORM_DIR": platform, "SDKROOT": sdk]]])
+    let stub = sdk + "/usr/lib/libsqlite3.tbd"
+    for flags in [["-lsqlite3"], ["-Xlinker", "-l", "-Xlinker", "sqlite3"], ["-Wl,-lsqlite3"]] {
+        commands["compile"]?["args"] = ["/usr/bin/clang"] + flags + ["-o", product]
+        try f.save(commands: commands)
+        for input in ["\u{10}" + stub, "\u{11}" + stub, "\u{10}" + sdk + "/usr/lib/libother.tbd",
+                      "\u{10}" + platform + "/usr/lib/libsqlite3.tbd"] {
+            try Data(("\0ld-test\0\u{10}Core.swift\0" + input + "\0\u{40}" + product + "\0").utf8).write(to: info)
+            let inventory = try #require(try f.evidence().resourceInputs(settings: settings))
+            #expect(inventory.paths == ["Core.swift"])
+            #expect(inventory.coverage == (input == "\u{10}" + stub ? .complete : .unverifiedLinkCommand))
+        }
+        #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(legacyResourceArtifact(f)) == nil)
+    }
+    try records.write(to: info)
     for operand in ["Fixture.c", "@driver.rsp", "-xc"] {
         commands["compile"]?["args"] = ["/usr/bin/clang", operand, "-o", product]
         try f.save(commands: commands)

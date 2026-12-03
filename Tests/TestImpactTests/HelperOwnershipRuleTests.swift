@@ -29,7 +29,7 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     var graph = DependencyGraph(functions: ["test": node("test", 3), "observe": node("observe", 4),
         "read": node("read", 5)], tests: ["day": ["test"]])
     func blocker(_ graph: DependencyGraph) -> String? {
-        XCTestSelectorDispatch.compilerBlocker(excluded: ["day"], graph: graph, fileInputs: inputs)
+        XCTestSelectorDispatch.compilerBlocker(for: "day", graph: graph, fileInputs: inputs)
     }
     #expect(blocker(graph) == nil)
     for name in ["observe", "read"] {
@@ -49,7 +49,19 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     var separate = graph
     separate.functions["test"]?.dependencies = []
     separate.tests["other"] = ["package"]
-    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["day", "other"], graph: separate, fileInputs: inputs) == nil)
+    for test in ["day", "other"] {
+        #expect(XCTestSelectorDispatch.compilerBlocker(for: test, graph: separate, fileInputs: inputs) == nil)
+    }
+    for method in ["XCUIApplication.launch", "XCUIApplication.activate", "XCUIApplication.open", "XCUISystem.open", "XCUISiriService.activate"] {
+        var launcher = external
+        launcher.compilerReferences = []
+        launcher.dynamicDeclarations = [method]
+        separate.functions["package"] = launcher
+        #expect(blocker(separate) == nil)
+        var throughHelper = separate
+        throughHelper.functions["test"]?.dependencies = ["package"]
+        #expect(blocker(throughHelper)?.contains("unverified runtime file inputs") == true)
+    }
     inputs.changedPaths = ["Unrelated.swift"]
     #expect(blocker(graph) == nil)
     // The URL can come from build settings. An SDK or package read need not receive #filePath.
@@ -159,6 +171,15 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     let readsSource = select(readerGraph, readerInputs, changes: changes)
     #expect(readsSource.helperOwnershipDecisions?.first?.reason.contains("changed source path") == true)
     #expect(Set(readsSource.selectedTests) == Set(tests))
+    readerRule.excluding = [future, calendar]
+    readerGraph.mappings?.helperOwnershipRules = [readerRule]
+    readerInputs.mappings?.helperOwnershipRules = [readerRule]
+    let mixed = select(readerGraph, readerInputs, changes: changes)
+    let partial = try #require(mixed.helperOwnershipDecisions?.first)
+    #expect(partial.status == "applied")
+    #expect(partial.retainedByRuntime?[future]?.contains("changed source path") == true)
+    #expect(partial.excludedFromFallback == [calendar])
+    #expect(mixed.selectedTests == report.selectedTests)
     let independent = select(current, evidence, changes: changes + [.init(path: "Fixture.png")])
     #expect(independent.selectedTests.contains(calendar))
     #expect(independent.diagnostics.contains { $0.code == "head_only_build_input" && $0.tests.contains(calendar) })
@@ -668,11 +689,11 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     var head = try boundaryGraph(["UI.swift": source(base: false)], tests: [inner, outer], root: root)
     if suite {
         let graph = try #require((scenario == "base suite" ? base : head).dependencies)
-        #expect(XCTestSelectorDispatch.compilerBlocker(excluded: [outer], graph: graph)?.contains("run XCTest entries") == true)
+        #expect(XCTestSelectorDispatch.compilerBlocker(for: outer, graph: graph)?.contains("run XCTest entries") == true)
     }
     if scenario.hasSuffix("KVC") {
         let graph = try #require((scenario == "base KVC" ? base : head).dependencies)
-        #expect(XCTestSelectorDispatch.compilerBlocker(excluded: [outer], graph: graph)?.contains("key-value coding") == true)
+        #expect(XCTestSelectorDispatch.compilerBlocker(for: outer, graph: graph)?.contains("key-value coding") == true)
     }
     if implicit {
         let graph = try #require(base.dependencies)
@@ -755,7 +776,9 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     let evidence = HeadOnlyRuntimeSourceEvidence(baseRevision: "base", headRevision: "head", changedPaths: [],
         sourcePaths: Set(blobs.keys), regularSourcePaths: Set(blobs.keys), sourceBlobIDs: blobs, structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
     func blocker(_ old: [String: SwiftSourceSnapshot], names: Set<String> = ["helper"]) -> String? {
-        XCTestSelectorDispatch.blocker(module: "UI", current: graph, base: old, evidence: evidence, names: names)
+        var reasons: [String: String] = [:]
+        return XCTestSelectorDispatch.blocker(module: "UI", current: graph, base: old, evidence: evidence, names: names,
+            excluded: [], retainedByRuntime: &reasons)
     }
     #expect(blocker(graph.sources) == nil)
     graph.dependencies = DependencyGraph()
@@ -898,27 +921,27 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     adapter.dynamicCallSignatures = ["objc_method Runtime.send.foreign : (Runtime) -> (Selector) -> Void"]
     dependencies.functions = ["adapter": adapter, "other": .init(id: "other", module: "UI", name: "Other.testDay()")]
     dependencies.tests = ["UI/Notes/testOuter()": ["adapter"], "UI/Other/testDay()": ["other"]]
-    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Other/testDay()"], graph: dependencies) == nil)
-    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Notes/testOuter()"], graph: dependencies) != nil)
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: "UI/Other/testDay()", graph: dependencies) == nil)
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: "UI/Notes/testOuter()", graph: dependencies) != nil)
     adapter.dynamicCallSignatures = []
     adapter.dynamicDeclarations = ["XCTest.run"]
     dependencies.functions["adapter"] = adapter
-    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Notes/testOuter()"], graph: dependencies)?.contains("run XCTest entries") == true)
-    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Other/testDay()"], graph: dependencies) == nil)
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: "UI/Notes/testOuter()", graph: dependencies)?.contains("run XCTest entries") == true)
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: "UI/Other/testDay()", graph: dependencies) == nil)
     for symbol in ["NSSortDescriptor.compare", "NSObject.mutableArrayValue", "NSObject.mutableOrderedSetValue", "NSObject.mutableSetValue"] {
         adapter.dynamicDeclarations = [symbol]
         dependencies.functions["adapter"] = adapter
-        #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Notes/testOuter()"], graph: dependencies)?.contains("key-value coding") == true)
+        #expect(XCTestSelectorDispatch.compilerBlocker(for: "UI/Notes/testOuter()", graph: dependencies)?.contains("key-value coding") == true)
     }
     let expectation = "$sSo25XCTNSPredicateExpectationC9predicate6objectABSo11NSPredicateC_ypSgtcfC"
     adapter.dynamicDeclarations = []
     adapter.compilerReferences = [expectation]
     dependencies.functions["adapter"] = adapter
-    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Notes/testOuter()"], graph: dependencies)?.contains("audited source caller") == true)
-    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Other/testDay()"], graph: dependencies) == nil)
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: "UI/Notes/testOuter()", graph: dependencies)?.contains("audited source caller") == true)
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: "UI/Other/testDay()", graph: dependencies) == nil)
     adapter.regions = [.init(path: "Support.swift", startLine: 3, endLine: 4)]
     dependencies.functions["adapter"] = adapter
-    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Notes/testOuter()"], graph: dependencies,
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: "UI/Notes/testOuter()", graph: dependencies,
         expectationOwners: ["Support": [.init(path: "Support.swift", startLine: 2, endLine: 5)]]) == nil)
     adapter.compilerReferences = []
     let evaluate = "objc_method NSPredicate.evaluate!foreign : (NSPredicate) -> (Any?) -> Bool"
@@ -927,9 +950,9 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     adapter.dynamicCallSignatures = [evaluate]
     adapter.dynamicCallSites = [evaluate + "\t" + point]
     dependencies.functions["adapter"] = adapter
-    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Notes/testOuter()"], graph: dependencies) != nil)
-    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Other/testDay()"], graph: dependencies) == nil)
-    #expect(XCTestSelectorDispatch.compilerBlocker(excluded: ["UI/Notes/testOuter()"], graph: dependencies,
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: "UI/Notes/testOuter()", graph: dependencies) != nil)
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: "UI/Other/testDay()", graph: dependencies) == nil)
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: "UI/Notes/testOuter()", graph: dependencies,
                                                    predicateSites: ["Support": [point]]) == nil)
 }
 

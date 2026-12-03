@@ -168,6 +168,7 @@ public struct HelperOwnershipDecision: Codable, Sendable {
     public var reason: String
     public var reviewedExclusions: [String]? = nil
     public var retainedByFixtureState: [String: [String]]? = nil
+    public var retainedByRuntime: [String: String]? = nil
     public var excludedFromFallback: [String]
 }
 
@@ -555,15 +556,23 @@ extension HelperOwnershipRule {
             }
         }
         let candidates = excluded.subtracting(retained.keys)
+        var runtimeReasons: [String: String] = [:]
         if let reason = XCTestSelectorDispatch.blocker(module: module, current: current, base: sourceEvidence.base,
-                evidence: evidence, names: selectorNames, excluded: candidates) {
+                evidence: evidence, names: selectorNames, excluded: candidates, retainedByRuntime: &runtimeReasons) {
             return reject(reason)
         }
         if let other = uncoveredCaller(of: callerSymbols) {
             return reject("Compiled caller outside the declared callers: " + other)
         }
+        let verified = candidates.subtracting(runtimeReasons.keys)
+        if verified.isEmpty, let test = runtimeReasons.keys.sorted().first, let reason = runtimeReasons[test] {
+            var decision = reject(reason)
+            decision.retainedByFixtureState = retained.isEmpty ? nil : retained
+            decision.retainedByRuntime = runtimeReasons
+            return decision
+        }
         return .init(rule: self, fallbackCode: code, status: "applied", reason: rationale,
                      reviewedExclusions: policy.rule.excluding, retainedByFixtureState: retained.isEmpty ? nil : retained,
-                     excludedFromFallback: candidates.sorted())
+                     retainedByRuntime: runtimeReasons.isEmpty ? nil : runtimeReasons, excludedFromFallback: verified.sorted())
     }
 }

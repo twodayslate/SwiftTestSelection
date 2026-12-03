@@ -64,7 +64,7 @@ enum XcodeLinkInputs {
     /// seal ld's dependency-info file. Interpret only ordinary Xcode link recipes.
     /// Unknown options and response files require a new capture.
     static func manifestOperands(_ command: XcodeBuildEvidence.Command, fileLists: Set<String>,
-                                   build: String, sdkRoots: Set<String>) -> [String]? {
+                                   build: String, sdkRoots: Set<String>, sdkLibraries: Set<String> = []) -> [String]? {
         guard let args = command.args, let executable = args.first,
               ["clang", "clang++", "swiftc"].contains((executable as NSString).lastPathComponent) else { return nil }
         var words = ArraySlice<String>()
@@ -115,7 +115,10 @@ enum XcodeLinkInputs {
                 inputs.append(input)
             case "-filelist":
                 guard let list = words.popFirst(), fileLists.contains(list), command.inputs?.contains(list) == true else { return nil }
+            case "-l":
+                guard let name = words.popFirst(), sdkLibraries.contains(name) else { return nil }
             default:
+                if word.hasPrefix("-l"), sdkLibraries.contains(String(word.dropFirst(2))) { continue }
                 if word.hasPrefix("-L") || word.hasPrefix("-F") {
                     guard searchDirectory(String(word.dropFirst(2))) else { return nil }
                 } else if word.hasPrefix("@") {

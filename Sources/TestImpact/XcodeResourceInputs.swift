@@ -64,6 +64,10 @@ enum XcodeResourceInputs {
                 }
         })
         let metadataTools = Set(developers.map { $0 + "/Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsmetadataprocessor" })
+        let sdkLibraryDirectories = Set(settings.compactMap { $0.buildSettings["SDKROOT"] }
+            .compactMap { path($0, relativeTo: "/") }.filter { sdk in
+                sdk.hasSuffix(".sdk") && sdkRoots.contains(where: sdk.hasPrefix)
+            }.map { $0 + "/usr/lib" })
 
         func inputs(_ command: XcodeBuildEvidence.Command) -> [String] {
             (command.inputs ?? []).filter { !($0.hasPrefix("<") && $0.hasSuffix(">")) }
@@ -120,25 +124,32 @@ enum XcodeResourceInputs {
             }
             var metalHeaders: String?
             if command.isLinkJob {
-                let explicit = XcodeLinkInputs.manifestOperands(command, fileLists: linkFileLists, build: build, sdkRoots: sdkRoots)
-                if let explicit { operands += explicit }
-                if historical || command.tool == "linker" {
-                    // Neither the original source-input seal nor a builtin link task
-                    // authenticates a dependency-info file for this command.
-                    guard explicit != nil else { return nil }
-                } else {
+                let recorded = !historical && command.tool != "linker"
+                var libraries = Set<String>()
+                if recorded {
                     guard command.depsStyle == "dependency-info", let data = verifiedDependencies(command), let output = XcodeLinkInputs.output(command.args ?? []),
                           let linked = XcodeLinkInputs.dependencies(data, primaryOutput: output,
                               declaredOutputs: Set((command.outputs ?? []).filter { $0.hasPrefix("/") })) else { return nil }
-                    // ld records opened inputs, but can omit its own response files.
-                    // Keep the positive evidence even if a negative would be unsafe.
-                    unverifiedLinkCommand = unverifiedLinkCommand || explicit == nil
                     for input in linked {
                         if let prefix = systemRoots.first(where: input.hasPrefix) {
                             // XCTest framework paths can traverse .. inside the same SDK.
                             guard URL(fileURLWithPath: input).resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(prefix) else { return nil }
+                            let file = input as NSString
+                            if sdkLibraryDirectories.contains(file.deletingLastPathComponent), file.pathExtension == "tbd" {
+                                let stem = (file.lastPathComponent as NSString).deletingPathExtension
+                                if stem.hasPrefix("lib"), stem.count > 3 { libraries.insert(String(stem.dropFirst(3))) }
+                            }
                         } else { operands.append(input) }
                     }
+                }
+                if let explicit = XcodeLinkInputs.manifestOperands(command, fileLists: linkFileLists, build: build,
+                    sdkRoots: sdkRoots, sdkLibraries: libraries) {
+                    operands += explicit
+                } else {
+                    // ld can omit response files. Preserve its positive records even
+                    // when the command cannot prove a negative.
+                    guard recorded else { return nil }
+                    unverifiedLinkCommand = true
                 }
             } else if command.depsStyle == "makefile" || (command.isMetal && command.deps?.isEmpty == false) {
                 guard command.depsStyle == "makefile", let data = verifiedDependencies(command),

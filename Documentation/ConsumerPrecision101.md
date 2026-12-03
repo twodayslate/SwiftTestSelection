@@ -1,8 +1,27 @@
 # Consumer precision for #101
 
-## Reviewed helper ownership on the original #380 and #383 changes
+## Current replay of the original comparisons
 
-The consumer policy opts eight calendar snapshot methods out of the fallback for specific note helpers and edited XCTest declarations. The app and test sources match the original changes. Both sides of each normalized comparison carry the same mapping overlay.
+All eight calendar snapshot methods reach `XCUIApplication.launch()` through
+`launchSnapshotApp`. The retained graphs describe the test runner's calls.
+They do not establish which files the app reads after launch. The fixture
+mapping reviews calendar and note state. It provides no evidence about reads
+of the changed Swift source by the separate app process.
+
+The selector therefore keeps those methods in the regression tier.
+
+| Comparison | Base UI | Regression UI | Final UI | Final non-UI |
+| --- | ---: | ---: | ---: | ---: |
+| #380 | 47 | 313 | 360 | 1,848 |
+| #383 | 47 | 316 | 363 | 1,853 |
+
+The earlier captures below record
+the eight exclusions made before the app-process check. Issue #101 still needs
+evidence that permits narrowing the original consumer comparisons.
+
+## Historical reviewed helper ownership on the original #380 and #383 changes
+
+The archived consumer policy opted eight calendar snapshot methods out of the fallback for specific note helpers and edited XCTest declarations. The app and test sources match the original changes. Both sides of each normalized comparison carry the same mapping overlay.
 
 | Original comparison | Previous UI | Base UI | Regression UI | Final UI | Final non-UI |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -15,7 +34,7 @@ In #380, the waiter predicate reads the send button's frame. The deleted query r
 
 The eight omitted methods have historical duration samples for six entries, totaling 46.206 seconds of aggregate test work per comparison. The other two methods have no historical estimate. In a separate serial timing control, one primary-plus-regression saved-graph query took 10.114 seconds before and 11.114 seconds after for #380, and 19.416 seconds before and 20.317 seconds after for #383. The queries included graph loading and report serialization. These single samples were taken during other local activity. Full CI wall-clock savings remain unmeasured.
 
-Each comparison used one fresh head build, consumed ten build-time SIL modules, passed strict mappings and retained-product verification, and reproduced the fresh selections in a saved-graph replay. Each archive contains the mapping overlay, normalized and original revisions, primary and individual scope requests, raw selected and positive IDs, fallback reasons and method lists, final Base and Regression execution IDs, compiler capture timings and product verification. To reproduce, apply the archived `helperOwnershipRules` to the consumer's existing `.swift-test-selection.json` on both normalized revisions. Run the consumer's `Scripts/CI/select-tests.py` with a fresh retained head build and the matching capture helper. Query that graph with the archived independent requests and compare the execution IDs after `regression_policy.apply_policy`.
+Each comparison used one fresh head build, consumed ten build-time SIL modules, passed strict mappings and retained-product verification, and reproduced the fresh selections in a saved-graph replay. Each archive contains the mapping overlay, normalized and original revisions, primary and individual scope requests, raw selected and positive IDs, fallback reasons and method lists, final Base and Regression execution IDs, compiler capture timings and product verification. To reproduce the historical result with the archived analyzer, apply the recorded `helperOwnershipRules` to the consumer's existing `.swift-test-selection.json` on both normalized revisions. Run the consumer's `Scripts/CI/select-tests.py` with a fresh retained head build and the matching capture helper. Query that graph with the archived independent requests and compare the execution IDs after `regression_policy.apply_policy`.
 
 [Download the #380 comparison](Issue101Ownership/380.json.gz) and [the #383 comparison](Issue101Ownership/383.json.gz).
 
@@ -37,7 +56,7 @@ swift-test-impact mapping-review --graph retained/head-graph.json \
   --selection-scopes selection-scopes.json --output review.json
 ```
 
-Applying the consumer's `regression_policy.apply_policy` to both preview reports
+Before the app-process check, applying the consumer's `regression_policy.apply_policy` to both preview reports
 reproduced the exact Base, Regression and non-UI IDs in the table above. In a
 separate #380 control, removing `testDenseActivityTimeline()` from the methods
 declared independent of note state restored that method to the Regression tier.

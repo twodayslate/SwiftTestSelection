@@ -121,12 +121,19 @@ Clang dependency files also identify embedded inputs. Native compilation keeps
 fallback coverage even for unlisted paths because an assembler can embed their
 bytes without recording them in the dependency file. Apple linker dependency
 records identify files embedded through linker response files. A declared link
-map and the `-ObjC` flag preserve ordinary selection. Replay can verify older
+map and the `-ObjC` flag preserve ordinary selection. For a library such as
+`-lsqlite3`, the capture checks that the linker opened the matching SDK stub.
+A search miss or an older capture without that resolution keeps coverage.
+Replay can verify older
 link commands from the sealed manifest and log. If a capture discarded its
 input inventory for a link map, recapture to narrow selection.
 A reachable runtime file read also keeps a
 proposed exclusion selected, including URL metadata queries and URLSession
-loads using a file URL supplied by the test bundle.
+loads using a file URL supplied by the test bundle. A test that can launch
+another app through XCTest keeps coverage because the app can read the changed
+source in its own process. Primary and scoped reports record per-method
+reasons in `retainedByRuntime`. Other methods in the group can still qualify
+for exclusion.
 For older graphs, replay uses the original sealed build manifest, build settings,
 and source export. Package resources also need their pinned Git objects.
 Missing evidence or an unverifiable external operand keeps coverage even if

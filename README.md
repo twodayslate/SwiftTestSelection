@@ -1958,6 +1958,9 @@ selector keeps fallback coverage in both cases. The same applies when a proposed
 exclusion can read source bytes at runtime, for example with `Data(contentsOf:)`
 and `#filePath`. A helper with a `file: String = #filePath` default also
 receives its caller's path and can observe changes such as the file's size.
+A test that can launch an app through XCTest also stays selected. The app can
+read the checkout in a separate process using a path from its environment or
+bundle. The retained build has no inventory of those runtime reads.
 Clang dependency files can identify files embedded at compile
 time. Native compilation also retains coverage when an assembler could have
 read other files. An external resource path whose original target cannot be
@@ -1998,7 +2001,8 @@ coverage of its whole surviving suite.
 
 Primary and scoped reports record each evaluated rule in
 `helperOwnershipDecisions`, including the reason and `excludedFromFallback`.
-An ID in that array can still appear in `selectedTests` through another
+The optional `retainedByRuntime` dictionary names each candidate kept by the compiled runtime check and gives its reason. Other candidates in the same group can still be excluded.
+An ID in `excludedFromFallback` can still appear in `selectedTests` through another
 helper, fixture, lifecycle dependency, or runtime fallback.
 
 #### Sharing reviewed groups and fixture state
