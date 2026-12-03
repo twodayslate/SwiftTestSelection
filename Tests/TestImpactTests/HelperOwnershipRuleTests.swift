@@ -74,14 +74,16 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
                    "$sSo12NSURLSessionC10FoundationE8download3for8delegateAC3URLV_So13NSURLResponseCtAC10URLRequestV_So0A12TaskDelegate_pSgtYaKF",
                    "$s10Foundation3URLV13resourceBytesAC05AsyncD0Vvg",
                    "$sSo26CFReadStreamCreateWithFileySo0aB3RefaSgSo011CFAllocatorF0aSg_So8CFURLRefaSgtFTo",
-                   "CFReadStreamCreateWithFile", "CFURLCreateDataAndPropertiesFromResource"] {
+                   "CFReadStreamCreateWithFile", "CFURLCreateDataAndPropertiesFromResource",
+                   "$sSo17CGDataProviderRefa3urlABSgSo8CFURLRefa_tcfCTo", "CGDataProviderCreateWithURL"] {
         external.compilerReferences = [symbol]
         graph.functions["package"] = external
         #expect(blocker(graph) != nil)
         separate.functions["package"] = external
         #expect(blocker(separate) == nil)
     }
-    for symbol in ["CFReadStreamCreateWithBytesNoCopy", "CFReadStreamOpen", "CFReadStreamRead"] {
+    for symbol in ["CFReadStreamCreateWithBytesNoCopy", "CFReadStreamOpen", "CFReadStreamRead",
+                   "$sSo17CGDataProviderRefa4dataABSgSo06CFDataC0a_tcfCTo"] {
         external.compilerReferences = [symbol]
         graph.functions["package"] = external
         #expect(blocker(graph) == nil)
@@ -98,22 +100,52 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
         external.dynamicDeclarations = [method]
         for (parameter, reads) in [("URL, [NSAttributedString.DocumentReadingOptionKey : Any]", true), ("String", false), ("Data, [:]", false)] {
             external.dynamicCallSignatures = ["objc_method " + method + "!foreign : (Self) -> (" + parameter + ") -> Self"]
-            #expect(XCTestSourceFileAccess.readsURL(external) == reads)
+            #expect(XCTestSourceFileAccess.readsURL(external, in: graph) == reads)
         }
     }
     for statement in ["_ = try? NSAttributedString(url: u, options: [:], documentAttributes: nil)",
                       "consume(NSAttributedString.init(url:options:documentAttributes:))",
                       "consume(NSAttributedString.init(fileURL:options:documentAttributes:))",
                       "_ = CFReadStreamCreateWithFile(nil, u as CFURL)", "consume(CFReadStreamCreateWithFile)",
-                      "consume(CFURLCreateDataAndPropertiesFromResource)"] {
+                      "consume(CFURLCreateDataAndPropertiesFromResource)", "_ = CGDataProvider(url: u as CFURL)",
+                      "consume(CoreGraphics.CGDataProvider.init(url:))"] {
         let text = parse("func read(_ u: URL) { " + statement + " }")
-        #expect(text.ownershipFileObservations == text.units.map(\.region))
+        #expect(text.ownershipFileObservations == text.units.map(\.region), "\(statement)")
     }
     #expect(parse("func text() { _ = NSAttributedString(string: \"local\") }").ownershipFileObservations == [])
     #expect(parse("func stream() { consume(CFReadStreamCreateWithBytesNoCopy) }").ownershipFileObservations == [])
+    #expect(parse("func memory(_ d: CFData) { _ = CGDataProvider(data: d) }").ownershipFileObservations == [])
     let metadata = parse("func read(_ url: URL) { _ = try? url.resourceValues(forKeys: [.fileSizeKey]) }")
     #expect(metadata.ownershipFileObservations == metadata.units.map(\.region))
     #expect(inputs.record(base: base, head: parse("func testDay() {}"), path: path) != nil)
+}
+
+@Test func runtimeFileEvidenceFollowsOpaqueURLParameters() throws {
+    let sil = """
+    sil hidden @caller : $@convention(thin) () -> () {
+      %0 = function_ref @external : $@convention(c) (Optional<CFURL>) -> Int32
+      %1 = function_ref @make : $@convention(method) (@thin URL.Type) -> @out Optional<URL>
+      %2 = function_ref @memory : $@convention(c) (CFData) -> Optional<CGDataProvider>
+      %3 = function_ref @local : $@convention(thin) (@in_guaranteed URL) -> ()
+      %4 = function_ref @factory : $@convention(thin) () -> @owned @callee_guaranteed (URL) -> ()
+      %5 = function_ref @callbackThenURL : $@convention(thin) (@callee_guaranteed (Int) -> (), @guaranteed NSURL) -> ()
+    } // end sil function 'caller'
+    sil hidden @local : $@convention(thin) (@in_guaranteed URL) -> () {
+    } // end sil function 'local'
+    """
+    let parsed = SILParser.parse(sil, module: "UI", sourceRoot: FileManager.default.temporaryDirectory)
+    let packed = try GraphArchive.decodeValue(SILModule.self, from: GraphArchive.encodeValue(parsed))
+    let graph = DependencyGraph(functions: packed.functions)
+    var caller = try #require(graph.functions["caller"])
+    #expect(caller.urlArgumentReferences == ["external", "local", "callbackThenURL"])
+    #expect(XCTestSourceFileAccess.readsURL(caller, in: graph))
+    caller.urlArgumentReferences?.subtract(["external", "callbackThenURL"])
+    caller.urlArgumentReferences?.formUnion(["$s10Foundation3URLV14absoluteStringSSvg", "$s10Foundation3URLV19_bridgeToObjectiveCSo5NSURLCyF"])
+    #expect(!XCTestSourceFileAccess.readsURL(caller, in: graph))
+    caller.dynamicCallSignatures = ["objc_method Provider.read!foreign : (Provider) -> (NSURL) -> Data"]
+    #expect(XCTestSourceFileAccess.readsURL(caller, in: graph))
+    caller.dynamicCallSignatures = ["objc_method Provider.location!foreign : (Provider) -> () -> NSURL"]
+    #expect(!XCTestSourceFileAccess.readsURL(caller, in: graph))
 }
 
 @Test func runtimeFileEvidenceResolvesEachAppendOverload() throws {
@@ -128,6 +160,9 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     func arrayOnly() { var a = [1]; a.append(contentsOf: [2]); a.append(contentsOf: [3]) }
     func arrays(_ parameter: [Int]) { var a = [1]; let b = [2]; a.append(contentsOf: b); a.append(contentsOf: parameter) }
     func mutated() { var a = [1]; var b = [2]; b.append(3); a.append(contentsOf: b) }
+    func named(_ input: Swift.Array<Int>) { var a = [1]; var b: Array<Int> = [2]; b.append(3); a.append(contentsOf: b); a.append(contentsOf: input) }
+    enum Shadow { struct Array<T>: Sequence { func makeIterator() -> Swift.Array<T>.Iterator { [].makeIterator() } } }
+    func shadowed(_ input: Shadow.Array<Int>) { var a = [1]; a.append(contentsOf: input) }
     func both(_ r: Reader) { var a = [1]; a.append(contentsOf: [2]); r.append(contentsOf: [3]) }
     func fromURL(_ u: URL) { var a = [1]; a.append(contentsOf: [2]); _ = try? Data(contentsOf: u) }
     func sequence<S: Sequence>(_ s: S) where S.Element == Int { var a = [1]; a.append(contentsOf: s) }
@@ -139,10 +174,15 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     func parse(_ source: String) -> SwiftSourceSnapshot { .parse(source, path: "Runner.swift", module: "UI") }
     var head = parse(source)
     let positions = Set(head.units.compactMap(\.fileObservationAppendSites).flatMap { $0 })
-    #expect(positions.count == 7)
+    #expect(positions.count == 10)
     head.indexedArrayAppendSites = IndexedReferences.matching(XCTestSourceFileAccess.arrayAppendUSR, at: positions, file: file, module: "UI", compiler: compiler,
                                                               store: store.path, output: object.path)
-    #expect(head.indexedArrayAppendSites?.count == 6)
+    #expect(head.indexedArrayAppendSites?.count == 9)
+    let types = Set(head.units.compactMap(\.fileObservationArrayTypeSites).flatMap { $0 })
+    #expect(types.count == 3)
+    head.indexedArrayTypeSites = IndexedReferences.matching("s:Sa", at: types, file: file, module: "UI", compiler: compiler,
+                                                            store: store.path, output: object.path)
+    #expect(head.indexedArrayTypeSites?.count == 2)
     func inputs(_ current: SwiftSourceSnapshot, _ original: SwiftSourceSnapshot, reuse: Bool = true) throws -> XCTestSourceFileAccess.RunnerInputs {
         var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: ["Runner.swift"], repositoryModules: ["UI"])
         try #require(inputs.record(base: original, head: current, path: "Runner.swift", reuseAppendBindings: reuse) == nil)
@@ -162,7 +202,11 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     mutated.receiverGenericCalls = [XCTestSourceFileAccess.arrayAppend + "\tInt, Array<Int>"]
     #expect(!verified.observesSource(mutated))
     #expect(!verified.canReadFiles(mutated))
-    for name in ["both", "fromURL", "sequence"] { #expect(try verified.observesSource(node(name))) }
+    #expect(try !verified.observesSource(node("named")))
+    var missingTypes = head
+    missingTypes.indexedArrayTypeSites = nil
+    #expect(try inputs(missingTypes, old).observesSource(node("named")))
+    for name in ["both", "fromURL", "sequence", "shadowed"] { #expect(try verified.observesSource(node(name))) }
     array.compilerReferences = [XCTestSourceFileAccess.arrayAppend]
     array.receiverGenericCalls = [XCTestSourceFileAccess.arrayAppend + "\tInt, Array<Int>"]
     #expect(!verified.canReadFiles(array))

@@ -8,7 +8,7 @@ enum XCTestSourceFileAccess {
     private static let cReaders: Set<String> = ["fopen", "freopen", "open", "openat", "opendir", "readlink", "stat", "lstat", "access", "mmap"]
     private static let importedCReaders = cReaders.map { "$sSo" + String($0.utf8.count) + $0 }
     // These can read a file URL supplied by the bundle, independently of any #file default.
-    private static let cfURLReaders: Set<String> = ["CFReadStreamCreateWithFile", "CFURLCreateDataAndPropertiesFromResource"]
+    private static let cfURLReaders: Set<String> = ["CFReadStreamCreateWithFile", "CFURLCreateDataAndPropertiesFromResource", "CGDataProviderCreateWithURL"]
     private static let importedCFURLReaders = cfURLReaders.map { "$sSo" + String($0.utf8.count) + $0 }
     // Swift URL, its NSURL overlay, and the corresponding Core Foundation APIs.
     private static let metadataReads: Set<String> = [
@@ -36,21 +36,27 @@ enum XCTestSourceFileAccess {
 
     /// A custom Sequence can read files from its iterator. Keep that possibility
     /// unless the argument is an array literal or has an array-typed lexical binding.
-    private static func isArrayInput(_ expression: ExprSyntax) -> Bool {
+    private static func isArrayInput(_ expression: ExprSyntax, arrayTypes: inout Set<UInt64>, locations: SourceLocationConverter) -> Bool {
         if expression.is(ArrayExprSyntax.self) { return true }
         // Assignment can change an array's contents while preserving its static type.
         guard let binding = XCTestPredicateDispatch.binding(of: expression, at: Syntax(expression), allowMutableLocal: true) else { return false }
-        if let parameter = binding.parent?.as(FunctionParameterSyntax.self) {
-            return parameter.type.is(ArrayTypeSyntax.self)
+        let local = binding.parent?.parent?.as(PatternBindingSyntax.self)
+        guard let type = binding.parent?.as(FunctionParameterSyntax.self)?.type ?? local?.typeAnnotation?.type else {
+            return local?.initializer?.value.is(ArrayExprSyntax.self) == true
         }
-        guard let local = binding.parent?.parent?.as(PatternBindingSyntax.self) else { return false }
-        if let type = local.typeAnnotation?.type { return type.is(ArrayTypeSyntax.self) }
-        return local.initializer?.value.is(ArrayExprSyntax.self) == true
+        if type.is(ArrayTypeSyntax.self) { return true }
+        // The printed SIL specialization also says Array<Int> for a shadowing
+        // Sequence named Array. Require the index to bind this exact type token.
+        guard let name = type.as(IdentifierTypeSyntax.self)?.name ?? type.as(MemberTypeSyntax.self)?.name,
+              name.identifier?.name == "Array" else { return false }
+        let point = locations.location(for: name.positionAfterSkippingLeadingTrivia)
+        arrayTypes.insert(UInt64(point.line) << 32 | UInt64(point.column))
+        return true
     }
 
     /// Nil means no observation. A nonempty set identifies every ambiguous label
     /// in the unit. Each needs an independent compiler binding before exclusion.
-    static func fileObservation(_ node: Syntax, values: [String], locations: SourceLocationConverter) -> Set<UInt64>? {
+    static func fileObservation(_ node: Syntax, values: [String], locations: SourceLocationConverter, arrayTypes: inout Set<UInt64>) -> Set<UInt64>? {
         if values.contains(where: { $0.hasPrefix("filePath:") || $0.hasPrefix("file:") || $0.hasPrefix("fileID:") }) { return [] }
         var appends = Set<UInt64>()
         for token in node.tokens(viewMode: .sourceAccurate) {
@@ -59,21 +65,34 @@ enum XCTestSourceFileAccess {
             if name == "url" || name == "fileURL" {
                 let labels = [name, "options", "documentAttributes"]
                 if let argument = token.parent?.as(LabeledExprSyntax.self), argument.label?.id == token.id,
-                   let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self),
-                   call.arguments.map({ $0.label?.identifier?.name }) == labels { return [] }
+                   let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self) {
+                    if call.arguments.map({ $0.label?.identifier?.name }) == labels { return [] }
+                    if name == "url", call.arguments.count == 1, isDataProviderConstructor(call.calledExpression) { return [] }
+                }
                 if let argument = token.parent?.as(DeclNameArgumentSyntax.self),
-                   let reference = argument.parent?.parent?.as(DeclNameArgumentsSyntax.self),
-                   reference.arguments.map({ $0.name.identifier?.name }) == labels { return [] }
+                   let reference = argument.parent?.parent?.as(DeclNameArgumentsSyntax.self) {
+                    if reference.arguments.map({ $0.name.identifier?.name }) == labels { return [] }
+                    if name == "url", reference.arguments.count == 1, let member = reference.parent?.parent?.as(MemberAccessExprSyntax.self),
+                       isDataProviderConstructor(ExprSyntax(member)) { return [] }
+                }
             }
             guard accessNames.contains(name) || metadataReads.contains(name) || cReaders.contains(name) || cfURLReaders.contains(name) else { continue }
             guard name == "contentsOf", let argument = token.parent?.as(LabeledExprSyntax.self), argument.label?.id == token.id,
                   let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self), call.arguments.count == 1,
                   let member = call.calledExpression.as(MemberAccessExprSyntax.self),
-                  member.declName.baseName.identifier?.name == "append", isArrayInput(argument.expression) else { return [] }
+                  member.declName.baseName.identifier?.name == "append", isArrayInput(argument.expression, arrayTypes: &arrayTypes, locations: locations) else { return [] }
             let point = locations.location(for: member.declName.baseName.positionAfterSkippingLeadingTrivia)
             appends.insert(UInt64(point.line) << 32 | UInt64(point.column))
         }
         return appends.isEmpty ? nil : appends
+    }
+
+    private static func isDataProviderConstructor(_ expression: ExprSyntax) -> Bool {
+        if let member = expression.as(MemberAccessExprSyntax.self) {
+            if member.declName.baseName.text == "init" { return member.base.map(isDataProviderConstructor) ?? true }
+            return member.declName.baseName.identifier?.name == "CGDataProvider"
+        }
+        return expression.as(DeclReferenceExprSyntax.self)?.baseName.identifier?.name == "CGDataProvider"
     }
 
     // The Foundation overlay calls these methods directly. Objective-C task
@@ -82,8 +101,46 @@ enum XCTestSourceFileAccess {
     private static let sessionReads: Set<String> = ["data", "bytes", "download", "dataTask", "downloadTask", "uploadTask", "dataTaskPublisher"]
     private static let sessionSymbols = sessionReads.map { "$sSo12NSURLSessionC10FoundationE" + String($0.utf8.count) + $0 }
 
-    static func readsURL(_ node: FunctionNode) -> Bool {
-        node.dynamicDeclarations.contains { name in
+    private static let urlValue = try! NSRegularExpression(pattern: #"\b(?:URL|NSURL|CFURL)\b(?!\.(?:Type|Protocol)\b)"#)
+    // These Foundation operations inspect or pass through the URL value itself.
+    private static let urlValueFunctions = Set([
+        "06isFileB0Sbvg", "13pathExtensionSSvg", "14absoluteStringSSvg", "14relativeStringSSvg", "17lastPathComponentSSvg",
+        "19_bridgeToObjectiveCSo5NSURLCyF", "4hostSSSgvg", "4pathSSvg", "6schemeSSSgvg"
+    ].map { "$s10Foundation3URLV" + $0 } + [
+        "$s10Foundation10URLRequestV3url11cachePolicy15timeoutIntervalAcA3URLV_So017NSURLRequestCacheE0VSdtcfC"
+    ])
+
+    static func takesURLArgument(_ signature: Substring, curried: Bool = false) -> Bool {
+        guard signature.contains("URL") else { return false }
+        var start = signature.startIndex, depth = 0
+        for index in signature.indices {
+            if signature[index] == "(" {
+                if depth == 0 { start = index }
+                depth += 1
+            } else if signature[index] == ")" {
+                depth -= 1
+                let tail = signature[signature.index(after: index)...]
+                guard depth == 0, tail.hasPrefix(" -> ") else { continue }
+                let inputs = String(signature[start..<index])
+                if urlValue.firstMatch(in: inputs, range: NSRange(inputs.startIndex..., in: inputs)) != nil { return true }
+                // Objective-C SIL declarations present the receiver as the first parameter list.
+                return curried && takesURLArgument(tail.dropFirst(4))
+            }
+        }
+        return false
+    }
+
+    static func readsURL(_ node: FunctionNode, in graph: DependencyGraph) -> Bool {
+        // Follow captured callees through the graph. An opaque callee may read
+        // the input even when neither its name nor its caller mentions a file.
+        if node.urlArgumentReferences?.contains(where: {
+            graph.functions[$0] == nil && !urlValueFunctions.contains($0)
+        }) == true { return true }
+        if node.dynamicCallSignatures?.contains(where: { call in
+            guard call.hasPrefix("objc_"), call.contains("URL"), let type = call.range(of: " : ") else { return false }
+            return takesURLArgument(call[type.upperBound...], curried: true)
+        }) == true { return true }
+        return node.dynamicDeclarations.contains { name in
             if name.hasPrefix("URLSession.") {
                 return sessionReads.contains(String(name.dropFirst("URLSession.".count)))
             }
@@ -93,7 +150,9 @@ enum XCTestSourceFileAccess {
             }
             return metadataReads.contains(String(name.split(separator: ".").last ?? ""))
         } || (node.compilerReferences ?? node.dependencies).contains { symbol in
-            if cfURLReaders.contains(symbol) || importedCFURLReaders.contains(where: symbol.hasPrefix) { return true }
+            // Older captures have function identities but no URL argument inventory.
+            if cfURLReaders.contains(symbol) || importedCFURLReaders.contains(where: symbol.hasPrefix) ||
+                symbol.hasPrefix("$sSo17CGDataProviderRefa3url") { return true }
             if symbol.hasPrefix("$sSo12NSURLSessionC") {
                 return sessionSymbols.contains(where: symbol.hasPrefix) || symbol.hasPrefix("$sSo12NSURLSessionC10FoundationE6upload3for8fromFile")
             }
@@ -124,9 +183,10 @@ enum XCTestSourceFileAccess {
             }
             var observed = Set(current)
             let bindings = head.indexedArrayAppendSites ?? []
+            let arrayTypes = head.indexedArrayTypeSites ?? []
             func verified(_ unit: SourceUnit) -> Bool {
                 guard let sites = unit.fileObservationAppendSites, !sites.isEmpty else { return false }
-                return sites.isSubset(of: bindings)
+                return sites.isSubset(of: bindings) && (unit.fileObservationArrayTypeSites ?? []).isSubset(of: arrayTypes)
             }
             var verifiedRegions = Set<SourceRegion>()
             if !bindings.isEmpty, head.receiverPhysicalLocations == true {

@@ -484,6 +484,14 @@ public enum SILParser {
                 knownValues.insert(match[0])
                 current!.dependencies.insert(match[1])
                 directReferences[match[0]] = match[1]
+                if line.containsASCII("URL"), let type = line.range(of: " : $") {
+                    let end = line.range(of: ", loc ", range: type.upperBound..<line.endIndex)?.lowerBound ?? line.endIndex
+                    let signature = line[type.upperBound..<end]
+                    if XCTestSourceFileAccess.takesURLArgument(signature) {
+                        if current!.urlArgumentReferences == nil { current!.urlArgumentReferences = [] }
+                        current!.urlArgumentReferences?.insert(match[1])
+                    }
+                }
                 if SwiftTestingDiscoveryRoots.isStringFormatting(match[1]) { pendingFormatters.insert(match[0]) }
             }
             if line.containsASCII("apply"), let match = Expressions.genericApply.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) {

@@ -24,6 +24,7 @@ enum CompilerMacroInputs {
                 sources[key]?.indexedActor = nil
             }
             sources[key]?.indexedArrayAppendSites = nil
+            sources[key]?.indexedArrayTypeSites = nil
         }
         var binaryInputs: [String: Bool] = [:]
         lazy var activeCompiler = (try? CommandRunner.run("xcrun", ["--find", "swiftc"], at: root))?.text
@@ -48,6 +49,12 @@ enum CompilerMacroInputs {
                         let matches = IndexedReferences.matching(XCTestSourceFileAccess.arrayAppendUSR, at: positions, file: file, module: module,
                             compiler: URL(fileURLWithPath: compiler), store: store, output: unit)
                         if !matches.isEmpty { sources[key]?.indexedArrayAppendSites = matches }
+                        let types = Set(snapshot.units.compactMap(\.fileObservationArrayTypeSites).flatMap { $0 })
+                        if !matches.isEmpty && !types.isEmpty {
+                            let bound = IndexedReferences.matching("s:Sa", at: types, file: file, module: module,
+                                compiler: URL(fileURLWithPath: compiler), store: store, output: unit)
+                            if !bound.isEmpty { sources[key]?.indexedArrayTypeSites = bound }
+                        }
                     }
                 }
                 guard snapshot.attachedAttributeInputs?.isEmpty == false, let dependencyFile = output["dependencies"],

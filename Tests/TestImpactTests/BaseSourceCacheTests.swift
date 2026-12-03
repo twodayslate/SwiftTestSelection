@@ -663,10 +663,11 @@ func replacedLeavesRequireHistoricalEvidenceOnlyForVisibleDirectories(directory:
     #expect(graph.sources[key]?.parserVersion == 4)
 }
 
-@Test(arguments: [59, 60, 65, 66, 73]) func legacyOwnershipRecoversEvidenceInUnchangedRunnerSources(_ version: Int) throws {
+@Test(arguments: [59, 60, 65, 66, 73, 74]) func legacyOwnershipRecoversEvidenceInUnchangedRunnerSources(_ version: Int) throws {
     let repo = try SourceRepository()
     defer { try? FileManager.default.removeItem(at: repo.root) }
     let path = "Runner.swift", key = "UI:Runner.swift"
+    let call = version == 74 ? "CGDataProvider(url: u)" : "CFReadStreamCreateWithFile(nil, u)"
     let text = """
     let order = NSSortDescriptor(key: "testInner", ascending: true)
     struct Choice {}
@@ -674,7 +675,7 @@ func replacedLeavesRequireHistoricalEvidenceOnlyForVisibleDirectories(directory:
     extension Alias: Equatable {}
     func request() { let method = { "GET" }; _ = method() }
     func dispatch() { DispatchWorkItem(block: {}).perform() }
-    func reader(_ u: CFURL) { var a = [1]; a.append(contentsOf: [2]); _ = CFReadStreamCreateWithFile(nil, u) }
+    func reader(_ u: CFURL) { var a = [1]; a.append(contentsOf: [2]); _ = \(call) }
     func array() { var a = [1]; a.append(contentsOf: [2]) }
     """
     try repo.write(path, text)
@@ -688,10 +689,10 @@ func replacedLeavesRequireHistoricalEvidenceOnlyForVisibleDirectories(directory:
     let reader = try #require(archived.units.firstIndex { $0.helperCallableName == "reader" })
     let array = try #require(archived.units.firstIndex { $0.helperCallableName == "array" })
     let arraySites = try #require(archived.units[array].fileObservationAppendSites)
-    if version == 73 {
+    if version >= 73 {
         // The old parser classified both units as append-only, and the index
         // recorded both Swift.Array calls at their actual source positions.
-        let oldSyntax = SwiftSourceSnapshot.parse(text.replacingOccurrences(of: "CFReadStreamCreateWithFile", with: "make"),
+        let oldSyntax = SwiftSourceSnapshot.parse(text.replacingOccurrences(of: call, with: "make(u)"),
                                                   path: path, module: "UI")
         let sites = try #require(oldSyntax.units[reader].fileObservationAppendSites)
         archived.units[reader].fileObservationAppendSites = sites
@@ -715,7 +716,7 @@ func replacedLeavesRequireHistoricalEvidenceOnlyForVisibleDirectories(directory:
     #expect(OwnershipTypeIndex([refreshed], module: "UI").conformingTypes() == ["UI.Choice"])
     #expect(refreshed.ownershipMayLookupMethod == false)
     #expect(refreshed.ownershipPerformUse == .workItem)
-    if version == 73 {
+    if version >= 73 {
         var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: ["Tests.swift"], repositoryModules: ["UI"])
         #expect(inputs.record(base: nil, head: refreshed, path: path) == nil)
         #expect(inputs.observesSource(.init(id: "reader", module: "UI", name: "reader", regions: [refreshed.units[reader].region])))

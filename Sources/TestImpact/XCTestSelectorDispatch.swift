@@ -257,7 +257,7 @@ enum XCTestSelectorDispatch {
                 return "Application launched through " + node.name + " has unverified runtime file inputs."
             }
             if let fileInputs {
-                if fileInputs.observesSource(node) || XCTestSourceFileAccess.readsURL(node) {
+                if fileInputs.observesSource(node) || XCTestSourceFileAccess.readsURL(node, in: graph) {
                     return "Compiled exclusion can observe source files through " + node.name
                 }
                 if fileInputs.canReadFiles(node) {

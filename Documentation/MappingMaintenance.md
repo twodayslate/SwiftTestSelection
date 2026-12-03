@@ -131,9 +131,13 @@ input inventory for a link map, recapture to narrow selection.
 A reachable runtime file read also keeps a
 proposed exclusion selected, including Core Foundation file streams, URL
 metadata queries, and URLSession loads using a file URL supplied by the test
-bundle. For `array.append(contentsOf: otherArray)`, the compiler index and
-the argument's array type can establish that the call only copies elements,
-including when the local array has been mutated. A test that can launch
+bundle. New captures also record direct calls whose compiler signature accepts a URL value. An opaque
+callee such as `CGDataProvider(url:)` keeps the test selected.
+For `array.append(contentsOf: otherArray)`, the compiler index and the
+argument's array type can establish that the call only copies elements.
+An explicit `Array<Int>` annotation requires a compiler reference to
+`Swift.Array` because a project can declare its own type named `Array`.
+A test that can launch
 another app through XCTest keeps coverage because the app can read the changed
 source in its own process. Primary and scoped reports record per-method
 reasons in `retainedByRuntime`. Other methods in the group can still qualify
