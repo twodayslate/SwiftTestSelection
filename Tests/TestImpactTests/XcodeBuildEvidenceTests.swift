@@ -366,11 +366,15 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
         #expect(try f.evidence().resourceInputs(settings: resourceSettings)?.coverage == .unverifiedLinkCommand)
         #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(legacyResourceArtifact(f)) == nil)
     }
-    let platform = "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform"
+    let developer = f.folder.appendingPathComponent("Developer").path
+    let platform = developer + "/Platforms/iPhoneSimulator.platform"
     let sdk = platform + "/Developer/SDKs/iPhoneSimulator.sdk"
     let settings = try JSONSerialization.data(withJSONObject: [["buildSettings": [
-        "DEVELOPER_DIR": "/Applications/Xcode.app/Contents/Developer", "PLATFORM_DIR": platform, "SDKROOT": sdk]]])
+        "DEVELOPER_DIR": developer, "PLATFORM_DIR": platform, "SDKROOT": sdk]]])
     let stub = sdk + "/usr/lib/libsqlite3.tbd"
+    for path in [stub, sdk + "/usr/lib/libother.tbd", platform + "/usr/lib/libsqlite3.tbd"] {
+        try f.write("fixture stub", to: URL(fileURLWithPath: path))
+    }
     for flags in [["-lsqlite3"], ["-Xlinker", "-l", "-Xlinker", "sqlite3"], ["-Wl,-lsqlite3"]] {
         commands["compile"]?["args"] = ["/usr/bin/clang", "-isysroot", sdk] + flags + ["-o", product]
         try f.save(commands: commands)
@@ -386,7 +390,7 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
     // An open in another target's SDK cannot resolve this link job's library.
     let otherSDK = platform + "/Developer/SDKs/Other.sdk"
     let bothSDKs = try JSONSerialization.data(withJSONObject: [sdk, otherSDK].map {
-        ["buildSettings": ["DEVELOPER_DIR": "/Applications/Xcode.app/Contents/Developer", "PLATFORM_DIR": platform, "SDKROOT": $0]]
+        ["buildSettings": ["DEVELOPER_DIR": developer, "PLATFORM_DIR": platform, "SDKROOT": $0]]
     })
     try Data(("\0ld-test\0\u{10}" + stub + "\0\u{40}" + product + "\0").utf8).write(to: info)
     for rootFlags in [[], ["-isysroot", otherSDK]] {
