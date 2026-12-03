@@ -403,106 +403,131 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
+    let fixture = ReviewedOwnershipFixture(root: root)
+    let inputs = try fixture.prepare()
+    let expected = try fixture.verifyDirectSelection(inputs)
+
+    let policies = try verifyFixtureStateReview(current: inputs.current, evidence: inputs.evidence, base: inputs.base, rule: inputs.rule,
+        observer: fixture.observer, calendar: fixture.calendar, future: fixture.future, expected: expected)
+    try verifyOwnershipReplay(current: inputs.current, evidence: inputs.evidence, root: root, base: inputs.base, rule: inputs.rule,
+        grouped: policies.grouped, resetPolicies: policies.resets, calendar: fixture.calendar, future: fixture.future, expected: expected)
+    verifyOwnershipFallbacks(current: inputs.current, evidence: inputs.evidence, base: inputs.base, rule: inputs.rule,
+                             observer: fixture.observer, calendar: fixture.calendar)
+    try verifyArchiveSubstitution(current: inputs.current, root: root, before: inputs.before, after: inputs.after,
+                                  calendar: fixture.calendar, write: fixture.write, git: fixture.git)
+}
+
+private struct ReviewedOwnershipFixture {
+    let root: URL
     let caller = "UI/Notes/testCaller()", observer = "UI/Notes/testObserver()"
     let calendar = "UI/Calendar/testDay()", future = "UI/Calendar/testNewCase()"
-    let tests = [caller, observer, calendar, future]
-    let before = """
-    import XCTest
-    final class Notes: XCTestCase {
-        func testCaller() -> () { oldHelper() }
-        func testObserver() {}
-        private func oldHelper() { XCTAssertTrue(true) }
+    var tests: [String] { [caller, observer, calendar, future] }
+
+    struct Inputs {
+        let current: XcodeTestGraph
+        let evidence: XcodeHeadOnlySources
+        let base: String
+        let rule: HelperOwnershipRule
+        let before: String
+        let after: String
     }
-    final class Calendar: XCTestCase {
-        func testDay() {}
-        func testNewCase() { _ = callerPathLength() }
-        private func callerPathLength(_ path: String = #filePath) -> Int {
-            path.utf8.count
-        }
-    }
-    """
-    let after = before.replacingOccurrences(of: "oldHelper()", with: "XCTAssertTrue(true)", options: [], range: before.range(of: "oldHelper()"))
-        .replacingOccurrences(of: "    private func oldHelper() { XCTAssertTrue(true) }\n", with: "")
-    var current = try boundaryGraph(["Package.swift": after], tests: tests, root: root)
-    let rule = HelperOwnershipRule(target: "UI", source: "Package.swift", declaration: "Notes.oldHelper",
-        callers: [caller], sharedState: [.init(name: "note state", observers: [observer])],
-        excluding: [calendar], rationale: "The calendar case initializes its own fixture.")
-    current.mappings?.helperOwnershipRules = [rule]
+
     func write(_ string: String) throws { try Data(string.utf8).write(to: root.appendingPathComponent("Package.swift")) }
     func git(_ args: [String]) throws -> String {
         try CommandRunner.run("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"] + args, at: root)
             .text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
-    try write("// swift-tools-version: 6.0\nimport PackageDescription\nlet package = Package(name: \"Fixture\")\n")
-    try Data("func resetReceiptStore() {}\n".utf8).write(to: root.appendingPathComponent("Reset.swift"))
-    try JSONEncoder().encode(current.mappings).write(to: root.appendingPathComponent(".swift-test-selection.json"))
-    _ = try git(["init", "-q"])
-    _ = try git(["add", "Package.swift", "Reset.swift", ".swift-test-selection.json"])
-    _ = try git(["commit", "-qm", "base with a SwiftPM manifest"])
-    try write(before)
-    _ = try git(["add", "Package.swift"])
-    let deletedSource = "Removed.swift"
-    try Data("extension Notes { fileprivate func oldHelper(_ value: Int) {} }".utf8)
-        .write(to: root.appendingPathComponent(deletedSource))
-    _ = try git(["add", deletedSource])
-    _ = try git(["commit", "-qm", "base with sibling overload"])
-    _ = try git(["rm", deletedSource])
-    _ = try git(["commit", "-qm", "base"])
-    let base = try git(["rev-parse", "HEAD"])
-    try write(after)
-    let added = "public struct Added {}"
-    try Data(added.utf8).write(to: root.appendingPathComponent("Added.swift"))
-    _ = try git(["add", "Added.swift"])
-    _ = try git(["commit", "-qam", "head"])
-    current.targets.append(.init(name: "App", productType: "com.apple.product-type.application", sourceFiles: ["Added.swift"]))
-    current.modules["App"] = "App"
-    current.sources["App:Added.swift"] = SwiftSourceSnapshot.parse(added, path: "Added.swift", module: "App")
-    let head = try git(["rev-parse", "HEAD"])
-    current.buildArtifact = .init(revision: head, context: [:], toolchain: "fixture", buildLogDigest: "log",
-        buildSettingsDigest: "settings", productsDirectory: "", xctestrun: "", products: [:])
-    current.buildArtifact?.headOnlyBuildEvidence = .init(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [],
-        gitExport: try captureExport(root: root, base: base, head: head), resourceInputs: ["UnchangedFixtures"])
-    let changes = [FileChange(path: "Package.swift")]
-    let evidence = try XcodeHeadOnlySources.read(current: current, changes: changes, base: base, root: root, mappingPath: ".swift-test-selection.json")
-    func select(_ graph: XcodeTestGraph, _ source: XcodeHeadOnlySources, changes: [FileChange]) -> ImpactReport {
-        XcodeHeadOnlySelector.select(current: graph, source: source, changes: changes, baseRevision: base)
-    }
-    #expect(evidence.runtimeBoundaryEvidence?.addedOnlySourcePaths == ["Added.swift"])
-    // Other runtime contracts still see the complete structural uncertainty.
-    #expect(evidence.runtimeBoundaryEvidence?.failure != nil)
-    let report = select(current, evidence, changes: changes)
-    let decision = try #require(report.helperOwnershipDecisions?.first)
-    #expect(decision.status == "applied", "\(decision.reason)")
-    #expect(decision.excludedFromFallback == [calendar])
-    #expect(Set(report.selectedTests) == Set([caller, observer, future]))
-    var readerRule = rule, readerGraph = current, readerInputs = evidence
-    readerRule.excluding = [future]
-    readerGraph.mappings?.helperOwnershipRules = [readerRule]
-    readerInputs.mappings?.helperOwnershipRules = [readerRule]
-    let readsSource = select(readerGraph, readerInputs, changes: changes)
-    #expect(readsSource.helperOwnershipDecisions?.first?.reason.contains("changed source path") == true)
-    #expect(Set(readsSource.selectedTests) == Set(tests))
-    readerRule.excluding = [future, calendar]
-    readerGraph.mappings?.helperOwnershipRules = [readerRule]
-    readerInputs.mappings?.helperOwnershipRules = [readerRule]
-    let mixed = select(readerGraph, readerInputs, changes: changes)
-    let partial = try #require(mixed.helperOwnershipDecisions?.first)
-    #expect(partial.status == "applied")
-    #expect(partial.retainedByRuntime?[future]?.contains("changed source path") == true)
-    #expect(partial.excludedFromFallback == [calendar])
-    #expect(mixed.selectedTests == report.selectedTests)
-    let independent = select(current, evidence, changes: changes + [.init(path: "Fixture.png")])
-    #expect(independent.selectedTests.contains(calendar))
-    #expect(independent.diagnostics.contains { $0.code == "head_only_build_input" && $0.tests.contains(calendar) })
 
-    let policies = try verifyFixtureStateReview(current: current, evidence: evidence, base: base, rule: rule,
-        observer: observer, calendar: calendar, future: future, expected: report.selectedTests)
-    try verifyOwnershipReplay(current: current, evidence: evidence, root: root, base: base, rule: rule,
-        grouped: policies.grouped, resetPolicies: policies.resets, calendar: calendar, future: future, expected: report.selectedTests)
-    verifyOwnershipFallbacks(current: current, evidence: evidence, base: base, rule: rule,
-                             observer: observer, calendar: calendar)
-    try verifyArchiveSubstitution(current: current, root: root, before: before, after: after,
-                                  calendar: calendar, write: write, git: git)
+    func prepare() throws -> Inputs {
+        let before = """
+        import XCTest
+        final class Notes: XCTestCase {
+            func testCaller() -> () { oldHelper() }
+            func testObserver() {}
+            private func oldHelper() { XCTAssertTrue(true) }
+        }
+        final class Calendar: XCTestCase {
+            func testDay() {}
+            func testNewCase() { _ = callerPathLength() }
+            private func callerPathLength(_ path: String = #filePath) -> Int {
+                path.utf8.count
+            }
+        }
+        """
+        let after = before.replacingOccurrences(of: "oldHelper()", with: "XCTAssertTrue(true)", options: [], range: before.range(of: "oldHelper()"))
+            .replacingOccurrences(of: "    private func oldHelper() { XCTAssertTrue(true) }\n", with: "")
+        var current = try boundaryGraph(["Package.swift": after], tests: tests, root: root)
+        let rule = HelperOwnershipRule(target: "UI", source: "Package.swift", declaration: "Notes.oldHelper",
+            callers: [caller], sharedState: [.init(name: "note state", observers: [observer])],
+            excluding: [calendar], rationale: "The calendar case initializes its own fixture.")
+        current.mappings?.helperOwnershipRules = [rule]
+        try write("// swift-tools-version: 6.0\nimport PackageDescription\nlet package = Package(name: \"Fixture\")\n")
+        try Data("func resetReceiptStore() {}\n".utf8).write(to: root.appendingPathComponent("Reset.swift"))
+        try JSONEncoder().encode(current.mappings).write(to: root.appendingPathComponent(".swift-test-selection.json"))
+        _ = try git(["init", "-q"])
+        _ = try git(["add", "Package.swift", "Reset.swift", ".swift-test-selection.json"])
+        _ = try git(["commit", "-qm", "base with a SwiftPM manifest"])
+        try write(before)
+        _ = try git(["add", "Package.swift"])
+        let deletedSource = "Removed.swift"
+        try Data("extension Notes { fileprivate func oldHelper(_ value: Int) {} }".utf8)
+            .write(to: root.appendingPathComponent(deletedSource))
+        _ = try git(["add", deletedSource])
+        _ = try git(["commit", "-qm", "base with sibling overload"])
+        _ = try git(["rm", deletedSource])
+        _ = try git(["commit", "-qm", "base"])
+        let base = try git(["rev-parse", "HEAD"])
+        try write(after)
+        let added = "public struct Added {}"
+        try Data(added.utf8).write(to: root.appendingPathComponent("Added.swift"))
+        _ = try git(["add", "Added.swift"])
+        _ = try git(["commit", "-qam", "head"])
+        current.targets.append(.init(name: "App", productType: "com.apple.product-type.application", sourceFiles: ["Added.swift"]))
+        current.modules["App"] = "App"
+        current.sources["App:Added.swift"] = SwiftSourceSnapshot.parse(added, path: "Added.swift", module: "App")
+        let head = try git(["rev-parse", "HEAD"])
+        current.buildArtifact = .init(revision: head, context: [:], toolchain: "fixture", buildLogDigest: "log",
+            buildSettingsDigest: "settings", productsDirectory: "", xctestrun: "", products: [:])
+        current.buildArtifact?.headOnlyBuildEvidence = .init(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [],
+            gitExport: try captureExport(root: root, base: base, head: head), resourceInputs: ["UnchangedFixtures"])
+        let evidence = try XcodeHeadOnlySources.read(current: current, changes: [.init(path: "Package.swift")], base: base, root: root, mappingPath: ".swift-test-selection.json")
+        return Inputs(current: current, evidence: evidence, base: base, rule: rule, before: before, after: after)
+    }
+
+    func verifyDirectSelection(_ inputs: Inputs) throws -> [String] {
+        let changes = [FileChange(path: "Package.swift")]
+        func select(_ graph: XcodeTestGraph, _ source: XcodeHeadOnlySources, changes: [FileChange]) -> ImpactReport {
+            XcodeHeadOnlySelector.select(current: graph, source: source, changes: changes, baseRevision: inputs.base)
+        }
+        #expect(inputs.evidence.runtimeBoundaryEvidence?.addedOnlySourcePaths == ["Added.swift"])
+        // Other runtime contracts still see the complete structural uncertainty.
+        #expect(inputs.evidence.runtimeBoundaryEvidence?.failure != nil)
+        let report = select(inputs.current, inputs.evidence, changes: changes)
+        let decision = try #require(report.helperOwnershipDecisions?.first)
+        #expect(decision.status == "applied", "\(decision.reason)")
+        #expect(decision.excludedFromFallback == [calendar])
+        #expect(Set(report.selectedTests) == Set([caller, observer, future]))
+        var readerRule = inputs.rule, readerGraph = inputs.current, readerInputs = inputs.evidence
+        readerRule.excluding = [future]
+        readerGraph.mappings?.helperOwnershipRules = [readerRule]
+        readerInputs.mappings?.helperOwnershipRules = [readerRule]
+        let readsSource = select(readerGraph, readerInputs, changes: changes)
+        #expect(readsSource.helperOwnershipDecisions?.first?.reason.contains("changed source path") == true)
+        #expect(Set(readsSource.selectedTests) == Set(tests))
+        readerRule.excluding = [future, calendar]
+        readerGraph.mappings?.helperOwnershipRules = [readerRule]
+        readerInputs.mappings?.helperOwnershipRules = [readerRule]
+        let mixed = select(readerGraph, readerInputs, changes: changes)
+        let partial = try #require(mixed.helperOwnershipDecisions?.first)
+        #expect(partial.status == "applied")
+        #expect(partial.retainedByRuntime?[future]?.contains("changed source path") == true)
+        #expect(partial.excludedFromFallback == [calendar])
+        #expect(mixed.selectedTests == report.selectedTests)
+        let independent = select(inputs.current, inputs.evidence, changes: changes + [.init(path: "Fixture.png")])
+        #expect(independent.selectedTests.contains(calendar))
+        #expect(independent.diagnostics.contains { $0.code == "head_only_build_input" && $0.tests.contains(calendar) })
+        return report.selectedTests
+    }
 }
 
 private func verifyOwnershipFallbacks(current: XcodeTestGraph, evidence: XcodeHeadOnlySources, base: String,
@@ -668,8 +693,16 @@ private func verifyOwnershipReplay(current: XcodeTestGraph, evidence: XcodeHeadO
     let selected = try verifyScopedOwnership(capture: capture, grouped: grouped, root: root, base: base,
         scopes: scopes, calendar: calendar, future: future, expected: expected)
     try verifyOwnershipSourceReviews(capture: capture, grouped: grouped, root: root, base: base, rule: rule)
-    try verifyHistoricalOwnership(capture: capture, grouped: grouped, root: root, base: base,
-                                  scopes: scopes, rule: rule, calendar: calendar)
+    try verifyMissingOwnershipComparison(capture: capture, grouped: grouped, root: root, base: base,
+                                         scopes: scopes, calendar: calendar)
+    try verifyHistoricalOwnership(capture: capture, grouped: grouped, root: root, base: base, rule: rule)
+    try verifyOwnershipResetAndRepair(capture: capture, grouped: grouped, resetPolicies: resetPolicies, evidence: evidence,
+                                      root: root, base: base, scopes: scopes, selected: selected, expected: expected)
+}
+
+private func verifyOwnershipResetAndRepair(capture: XcodeTestGraph, grouped: UIFeatureMappings, resetPolicies: [UIFeatureMappings],
+                                           evidence: XcodeHeadOnlySources, root: URL, base: String, scopes: SelectionScopes,
+                                           selected: [String], expected: [String]) throws {
     for policy in resetPolicies {
         // Reset.swift is committed but outside the capture's compiler inputs.
         let audit = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: policy, repository: root, base: base)
@@ -679,6 +712,7 @@ private func verifyOwnershipReplay(current: XcodeTestGraph, evidence: XcodeHeadO
         #expect(audit.proposed?.errors.contains { $0.contains("Reset.swift") } == !matches)
     }
 
+    var capture = capture
     capture.mappings = nil
     capture.mappingLoadError = "Malformed JSON"
     let loadError = "Invalid UI mappings: Malformed JSON"
@@ -752,14 +786,9 @@ private func verifyOwnershipSourceReviews(capture: XcodeTestGraph, grouped: UIFe
     #expect(misplacedReview.proposed?.errors.contains { $0.contains("Package.swift") && $0.contains("Reset.swift") && $0.contains(rule.declaration) } == true)
 }
 
-private func verifyHistoricalOwnership(capture: XcodeTestGraph, grouped: UIFeatureMappings, root: URL, base: String,
-                                       scopes: SelectionScopes, rule: HelperOwnershipRule, calendar: String) throws {
+private func verifyMissingOwnershipComparison(capture: XcodeTestGraph, grouped: UIFeatureMappings, root: URL, base: String,
+                                             scopes: SelectionScopes, calendar: String) throws {
     var capture = capture
-    let head = try #require(capture.buildArtifact?.revision)
-    func receipt(for ref: String) throws -> CapturedGitExport {
-        let revision = try GitChanges.revision(ref, at: root)
-        return try captureExport(root: root, base: revision, head: head)
-    }
     capture.buildArtifact?.headOnlyBuildEvidence?.gitExport?.comparison = nil
     let legacy = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root, base: base, scopes: scopes)
     let legacyPreview = try #require(legacy.preview)
@@ -767,7 +796,16 @@ private func verifyHistoricalOwnership(capture: XcodeTestGraph, grouped: UIFeatu
         #expect(report.selectedTests.contains(calendar))
         #expect(report.helperOwnershipDecisions?.first?.status == "unproven")
     }
+}
 
+private func verifyHistoricalOwnership(capture: XcodeTestGraph, grouped: UIFeatureMappings, root: URL, base: String,
+                                      rule: HelperOwnershipRule) throws {
+    var capture = capture
+    let head = try #require(capture.buildArtifact?.revision)
+    func receipt(for ref: String) throws -> CapturedGitExport {
+        let revision = try GitChanges.revision(ref, at: root)
+        return try captureExport(root: root, base: revision, head: head)
+    }
     capture.buildArtifact?.headOnlyBuildEvidence?.gitExport = try receipt(for: base + "^")
     let deleted = try MappingMaintenance.reviewHeadOnly(graph: capture, proposed: grouped, repository: root, base: base + "^")
     #expect(deleted.proposed?.valid == false)

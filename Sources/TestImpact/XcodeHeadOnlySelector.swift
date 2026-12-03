@@ -248,8 +248,9 @@ enum XcodeHeadOnlySelector {
                        baseRevision: String, documentation: Set<String> = [], buildEvidenceFailure: String? = nil, excludedTestEntries: Set<String> = [], digestCache: HelperBindingDigestCache? = nil,
                        measurement: (XcodeAnalysisEvent) -> Void = { _ in }) -> ImpactReport {
         let cache = digestCache?.matching(current) ?? HelperBindingDigestCache(current: current)
+        let inline = InlineUIMappings.resolve(current)
         func evaluate(applyContracts: Bool, measurement: (XcodeAnalysisEvent) -> Void) -> (report: ImpactReport, hasContracts: Bool) {
-            evaluateSelection(current: current, source: source, changes: changes, baseRevision: baseRevision,
+            evaluateSelection(current: current, inline: inline, source: source, changes: changes, baseRevision: baseRevision,
                 documentation: documentation, buildEvidenceFailure: buildEvidenceFailure, excludedTestEntries: excludedTestEntries,
                 applyHelperContracts: applyContracts, digestCache: cache, measurement: measurement)
         }
@@ -265,13 +266,12 @@ enum XcodeHeadOnlySelector {
         return result.report
     }
 
-    private static func evaluateSelection(current: XcodeTestGraph, source: XcodeHeadOnlySources, changes: [FileChange],
+    private static func evaluateSelection(current: XcodeTestGraph, inline: InlineUIMappings.Resolution, source: XcodeHeadOnlySources, changes: [FileChange],
                                           baseRevision: String, documentation: Set<String>, buildEvidenceFailure: String?,
                                           excludedTestEntries: Set<String>, applyHelperContracts: Bool, digestCache: HelperBindingDigestCache,
                                           measurement: (XcodeAnalysisEvent) -> Void) -> (report: ImpactReport, hasContracts: Bool) {
         let originalCurrent = current
         let mappingFilePresent = current.mappings != nil
-        let inline = InlineUIMappings.resolve(current)
         var current = inline.applying(to: current)
         var source = source
         IndexedActorLocations.compare(base: &source.base, head: &current.sources, paths: Set(changes.flatMap(\.paths)))
@@ -510,7 +510,8 @@ enum XcodeHeadOnlySelector {
                     continue
                 }
                 var traversal = PrivateTestHelperIsolation.Traversal(formattingReview: evaluation)
-                if PrivateTestHelperIsolation.proves(unit, previous: before.first, current: current, base: source.base,
+                if !proofs.isEmpty,
+                   PrivateTestHelperIsolation.proves(unit, previous: before.first, current: current, base: source.base,
                                                      graph: graph, index: index, traversal: &traversal, unownedBase: source.unownedBaseSources) {
                     isolatedHelpers.insert(key)
                     changed.append(unit)
@@ -598,7 +599,7 @@ enum XcodeHeadOnlySelector {
         }
         var mappingIndex: MappingIndex?
         var runtimeDecisions: [RuntimeBoundaryDecision] = []
-        if let graph = current.dependencies {
+        func applyCompilerDependencies(_ graph: DependencyGraph) {
             let index = dependencyIndex!
             if let mappings = current.mappings { mappingIndex = MappingIndex(mappings, snapshot: current, graph: graph, index: index) }
             var affected = Set<String>(), isolatedSymbols = Set<String>(), sdkSymbols = Set<String>()
@@ -779,7 +780,12 @@ enum XcodeHeadOnlySelector {
                     }
                 } else { fallback("head_only_missing_mappings", "Production changes need explicit UI dependency mappings", tests: uiTests) }
             }
-        } else if !changes.isEmpty { fallback("head_only_incomplete_graph", "Missing head compiler graph") }
+        }
+        if let graph = current.dependencies {
+            applyCompilerDependencies(graph)
+        } else if !changes.isEmpty {
+            fallback("head_only_incomplete_graph", "Missing head compiler graph")
+        }
         var report = ImpactReport(baseRevision: baseRevision, totalTests: inventory.count, selectedTests: selected.sorted(), explanations: explanations,
             fullRunReasons: fullReasons.sorted(), changedFiles: changes.map(\.path).sorted(), unreferencedChanges: [], limitations: [
                 "Head-only mode has no base compiler graph. Except for proven isolated private test helper additions, added/deleted/moved declarations, signature, dispatch, state, resource and configuration changes conservatively select all head tests.",

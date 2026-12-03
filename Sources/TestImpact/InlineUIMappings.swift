@@ -206,10 +206,6 @@ struct InlineUIMappings {
     static func resolve(_ snapshot: XcodeTestGraph) -> Resolution {
         var result = Resolution()
         var declarations = snapshot.sources.values.flatMap { $0.inlineMappings?.declarations ?? [] }
-        // Also normalize older saved syntax before matching compiler names.
-        for index in declarations.indices {
-            declarations[index].scope = InlineMappingSyntax.canonicalScope(declarations[index].scope)
-        }
         let annotated = declarations.contains { !$0.directives.isEmpty }
         let uiTargets = Set(snapshot.targets.filter(\.isUITest).map(\.name))
         let inventory = snapshot.tests.filter { uiTargets.contains(String($0.prefix { $0 != "/" })) }
@@ -227,6 +223,10 @@ struct InlineUIMappings {
         }
         let hasSyntaxDiagnostics = snapshot.sources.values.contains { !($0.inlineMappings?.diagnostics.isEmpty ?? true) }
         guard annotated || hasSyntaxDiagnostics, !inventory.isEmpty else { return result }
+        // Normalize archived scopes only when binding declarations to compiler names.
+        for index in declarations.indices {
+            declarations[index].scope = InlineMappingSyntax.canonicalScope(declarations[index].scope)
+        }
         // Binding only reads identity and locations. Copying the full effect
         // graph into every index retains dozens of sets per node on each query.
         struct BindingNode {
