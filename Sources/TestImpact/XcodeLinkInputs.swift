@@ -64,7 +64,7 @@ enum XcodeLinkInputs {
     /// seal ld's dependency-info file. Interpret only ordinary Xcode link recipes.
     /// Unknown options and response files require a new capture.
     static func manifestOperands(_ command: XcodeBuildEvidence.Command, fileLists: Set<String>,
-                                   build: String, sdkRoots: Set<String>, sdkLibraries: Set<String> = []) -> [String]? {
+                                   build: String, sdkRoots: Set<String>, sdkStubs: Set<String> = []) -> [String]? {
         guard let args = command.args, let executable = args.first,
               ["clang", "clang++", "swiftc"].contains((executable as NSString).lastPathComponent) else { return nil }
         var words = ArraySlice<String>()
@@ -88,7 +88,8 @@ enum XcodeLinkInputs {
             guard let value, !value.isEmpty else { return false }
             return !value.hasPrefix("-") && !value.hasPrefix("@") && !value.contains("/")
         }
-        var inputs: [String] = []
+        var inputs: [String] = [], libraries: [String] = []
+        var sdkPaths = Set<String>()
         while let word = words.popFirst() {
             switch word {
             case "-reproducible", "-bundle", "-dynamiclib", "-emit-library", "-no_warn_duplicate_libraries",
@@ -102,7 +103,11 @@ enum XcodeLinkInputs {
             case "-rpath", "-install_name":
                 guard let value = words.popFirst(), value == "@executable_path" || value == "@loader_path" || value.hasPrefix("/") || value.hasPrefix("@rpath/") ||
                     value.hasPrefix("@loader_path/") || value.hasPrefix("@executable_path/") else { return nil }
-            case "-L", "-F", "-Fsystem", "-iframework", "-isysroot", "-sdk":
+            case "-isysroot", "-sdk":
+                guard let directory = words.popFirst(), searchDirectory(directory),
+                      let sdk = XcodeResourceInputs.path(directory, relativeTo: "") else { return nil }
+                sdkPaths.insert(sdk)
+            case "-L", "-F", "-Fsystem", "-iframework":
                 guard let directory = words.popFirst(), searchDirectory(directory) else { return nil }
             case "-object_path_lto", "-dependency_info", "-o":
                 guard let output = words.popFirst(), output.hasPrefix("/"), inBuild(output) else { return nil }
@@ -116,9 +121,15 @@ enum XcodeLinkInputs {
             case "-filelist":
                 guard let list = words.popFirst(), fileLists.contains(list), command.inputs?.contains(list) == true else { return nil }
             case "-l":
-                guard let name = words.popFirst(), sdkLibraries.contains(name) else { return nil }
+                guard let name = words.popFirst(), literal(name) else { return nil }
+                libraries.append(name)
             default:
-                if word.hasPrefix("-l"), sdkLibraries.contains(String(word.dropFirst(2))) { continue }
+                if word.hasPrefix("-l") {
+                    let name = String(word.dropFirst(2))
+                    guard literal(name) else { return nil }
+                    libraries.append(name)
+                    continue
+                }
                 if word.hasPrefix("-L") || word.hasPrefix("-F") {
                     guard searchDirectory(String(word.dropFirst(2))) else { return nil }
                 } else if word.hasPrefix("@") {
@@ -131,6 +142,10 @@ enum XcodeLinkInputs {
                     inputs.append(word)
                 }
             }
+        }
+        if !libraries.isEmpty {
+            guard sdkPaths.count == 1, let activeSDK = sdkPaths.first,
+                  libraries.allSatisfy({ sdkStubs.contains(activeSDK + "/usr/lib/lib" + $0 + ".tbd") }) else { return nil }
         }
         return inputs
     }

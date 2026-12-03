@@ -64,10 +64,13 @@ enum XcodeResourceInputs {
                 }
         })
         let metadataTools = Set(developers.map { $0 + "/Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsmetadataprocessor" })
-        let sdkLibraryDirectories = Set(settings.compactMap { $0.buildSettings["SDKROOT"] }
-            .compactMap { path($0, relativeTo: "/") }.filter { sdk in
-                sdk.hasSuffix(".sdk") && sdkRoots.contains(where: sdk.hasPrefix)
-            }.map { $0 + "/usr/lib" })
+        let sdkLibraryDirectories = Set(settings.compactMap { target -> String? in
+            guard let platform = target.buildSettings["PLATFORM_DIR"].flatMap({ path($0, relativeTo: "/") }),
+                  sdkRoots.contains(platform + "/"),
+                  let sdk = target.buildSettings["SDKROOT"].flatMap({ path($0, relativeTo: "/") }),
+                  sdk.hasPrefix(platform + "/Developer/SDKs/"), sdk.hasSuffix(".sdk") else { return nil }
+            return sdk + "/usr/lib"
+        })
 
         func inputs(_ command: XcodeBuildEvidence.Command) -> [String] {
             (command.inputs ?? []).filter { !($0.hasPrefix("<") && $0.hasSuffix(">")) }
@@ -125,7 +128,7 @@ enum XcodeResourceInputs {
             var metalHeaders: String?
             if command.isLinkJob {
                 let recorded = !historical && command.tool != "linker"
-                var libraries = Set<String>()
+                var sdkStubs = Set<String>()
                 if recorded {
                     guard command.depsStyle == "dependency-info", let data = verifiedDependencies(command), let output = XcodeLinkInputs.output(command.args ?? []),
                           let linked = XcodeLinkInputs.dependencies(data, primaryOutput: output,
@@ -136,14 +139,13 @@ enum XcodeResourceInputs {
                             guard URL(fileURLWithPath: input).resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(prefix) else { return nil }
                             let file = input as NSString
                             if sdkLibraryDirectories.contains(file.deletingLastPathComponent), file.pathExtension == "tbd" {
-                                let stem = (file.lastPathComponent as NSString).deletingPathExtension
-                                if stem.hasPrefix("lib"), stem.count > 3 { libraries.insert(String(stem.dropFirst(3))) }
+                                sdkStubs.insert(input)
                             }
                         } else { operands.append(input) }
                     }
                 }
                 if let explicit = XcodeLinkInputs.manifestOperands(command, fileLists: linkFileLists, build: build,
-                    sdkRoots: sdkRoots, sdkLibraries: libraries) {
+                    sdkRoots: sdkRoots, sdkStubs: sdkStubs) {
                     operands += explicit
                 } else {
                     // ld can omit response files. Preserve its positive records even

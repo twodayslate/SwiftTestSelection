@@ -372,7 +372,7 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
         "DEVELOPER_DIR": "/Applications/Xcode.app/Contents/Developer", "PLATFORM_DIR": platform, "SDKROOT": sdk]]])
     let stub = sdk + "/usr/lib/libsqlite3.tbd"
     for flags in [["-lsqlite3"], ["-Xlinker", "-l", "-Xlinker", "sqlite3"], ["-Wl,-lsqlite3"]] {
-        commands["compile"]?["args"] = ["/usr/bin/clang"] + flags + ["-o", product]
+        commands["compile"]?["args"] = ["/usr/bin/clang", "-isysroot", sdk] + flags + ["-o", product]
         try f.save(commands: commands)
         for input in ["\u{10}" + stub, "\u{11}" + stub, "\u{10}" + sdk + "/usr/lib/libother.tbd",
                       "\u{10}" + platform + "/usr/lib/libsqlite3.tbd"] {
@@ -382,6 +382,17 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
             #expect(inventory.coverage == (input == "\u{10}" + stub ? .complete : .unverifiedLinkCommand))
         }
         #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(legacyResourceArtifact(f)) == nil)
+    }
+    // An open in another target's SDK cannot resolve this link job's library.
+    let otherSDK = platform + "/Developer/SDKs/Other.sdk"
+    let bothSDKs = try JSONSerialization.data(withJSONObject: [sdk, otherSDK].map {
+        ["buildSettings": ["DEVELOPER_DIR": "/Applications/Xcode.app/Contents/Developer", "PLATFORM_DIR": platform, "SDKROOT": $0]]
+    })
+    try Data(("\0ld-test\0\u{10}" + stub + "\0\u{40}" + product + "\0").utf8).write(to: info)
+    for rootFlags in [[], ["-isysroot", otherSDK]] {
+        commands["compile"]?["args"] = ["/usr/bin/clang"] + rootFlags + ["-lsqlite3", "-o", product]
+        try f.save(commands: commands)
+        #expect(try f.evidence().resourceInputs(settings: bothSDKs)?.coverage == .unverifiedLinkCommand)
     }
     try records.write(to: info)
     for operand in ["Fixture.c", "@driver.rsp", "-xc"] {
