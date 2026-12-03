@@ -663,11 +663,16 @@ func replacedLeavesRequireHistoricalEvidenceOnlyForVisibleDirectories(directory:
     #expect(graph.sources[key]?.parserVersion == 4)
 }
 
-@Test(arguments: [59, 60, 65, 66, 73, 74]) func legacyOwnershipRecoversEvidenceInUnchangedRunnerSources(_ version: Int) throws {
+@Test(arguments: [59, 60, 65, 66, 73, 74, 75]) func legacyOwnershipRecoversEvidenceInUnchangedRunnerSources(_ version: Int) throws {
     let repo = try SourceRepository()
     defer { try? FileManager.default.removeItem(at: repo.root) }
     let path = "Runner.swift", key = "UI:Runner.swift"
-    let call = version == 74 ? "CGDataProvider(url: u)" : "CFReadStreamCreateWithFile(nil, u)"
+    let call: String
+    switch version {
+    case 75: call = "CGDataProvider(filename: (u as URL).path)"
+    case 74: call = "CGDataProvider(url: u)"
+    default: call = "CFReadStreamCreateWithFile(nil, u)"
+    }
     let text = """
     let order = NSSortDescriptor(key: "testInner", ascending: true)
     struct Choice {}

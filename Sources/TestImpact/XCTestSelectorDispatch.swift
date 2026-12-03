@@ -257,8 +257,11 @@ enum XCTestSelectorDispatch {
                 return "Application launched through " + node.name + " has unverified runtime file inputs."
             }
             if let fileInputs {
-                if fileInputs.observesSource(node) || XCTestSourceFileAccess.readsURL(node, in: graph) {
+                if fileInputs.observesSource(node) || XCTestSourceFileAccess.mayReadExternalFile(node, in: graph) {
                     return "Compiled exclusion can observe source files through " + node.name
+                }
+                if XCTestSourceFileAccess.hasUnverifiedURLArguments(node, in: graph) {
+                    return "The capture lacks complete URL-argument evidence for an external reference in " + node.name
                 }
                 if fileInputs.canReadFiles(node) {
                     if fileInputs.repositoryModules.contains(node.module) {
@@ -363,7 +366,7 @@ enum XCTestSelectorDispatch {
                                                              repositoryModules: Set(keys.map(owner)))
         // The base has no compiler index. Reuse an overload binding only when
         // the audited member is the sole change to the runner's source declarations.
-        lazy var reuseAppendBindings: Bool = {
+        lazy var reuseFileBindings: Bool = {
             guard let member = reviewedMember, !names.contains("append"),
                   let old = base[member.file], let new = current.sources[member.file],
                   let id = new.sourceIdentity(storedAs: member.file),
@@ -443,8 +446,8 @@ enum XCTestSelectorDispatch {
                 }
             }
             if !excluded.isEmpty, let head = current.sources[key] {
-                let reuse = head.indexedArrayAppendSites?.isEmpty == false && reuseAppendBindings
-                if let reason = fileInputs.record(base: base[key], head: head, path: path, reuseAppendBindings: reuse) { return reason }
+                let reuse = (head.indexedArrayAppendSites?.isEmpty == false || head.indexedFileInitializers?.isEmpty == false) && reuseFileBindings
+                if let reason = fileInputs.record(base: base[key], head: head, path: path, reuseFileBindings: reuse, graph: current.dependencies) { return reason }
             }
             if !excluded.isEmpty, let head = current.sources[key], head.receiverPhysicalLocations == true,
                let sites = head.ownershipPredicateAudit?.foundationEvaluationSites {

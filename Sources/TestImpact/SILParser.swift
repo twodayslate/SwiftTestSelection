@@ -297,6 +297,7 @@ public enum SILParser {
                     current = FunctionNode(id: match[0], module: module, name: pendingName.isEmpty ? match[0] : pendingName)
                     testingFactoryLines = line.hasSuffix("-> @out Test {") ? [] : nil
                     current!.captureModules = [module]
+                    current!.urlArgumentInventory = []
                     current!.dynamicCallSignatures = []
                     current!.dynamicCallSites = []
                     current!.receiverErrorEffects = []
@@ -484,12 +485,13 @@ public enum SILParser {
                 knownValues.insert(match[0])
                 current!.dependencies.insert(match[1])
                 directReferences[match[0]] = match[1]
-                if line.containsASCII("URL"), let type = line.range(of: " : $") {
+                if !line.containsASCII(" : $") || !line.containsASCII(" -> ") {
+                    current!.urlArgumentInventory = nil
+                } else if line.containsASCII("URL"), let type = line.range(of: " : $") {
                     let end = line.range(of: ", loc ", range: type.upperBound..<line.endIndex)?.lowerBound ?? line.endIndex
                     let signature = line[type.upperBound..<end]
                     if XCTestSourceFileAccess.takesURLArgument(signature) {
-                        if current!.urlArgumentReferences == nil { current!.urlArgumentReferences = [] }
-                        current!.urlArgumentReferences?.insert(match[1])
+                        current!.urlArgumentInventory?.insert(match[1])
                     }
                 }
                 if SwiftTestingDiscoveryRoots.isStringFormatting(match[1]) { pendingFormatters.insert(match[0]) }

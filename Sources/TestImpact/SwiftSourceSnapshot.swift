@@ -85,10 +85,15 @@ public struct SourceUnit: Codable, Sendable {
     public var syntaxFingerprint: String? = nil
     /// A surviving body can be compared without assuming old compiler edges.
     public var headOnlyBodySupported: Bool? = nil
-    /// Physical member-token positions when array-input appends are the only possible file accesses.
+    /// Physical member-token positions when every possible file access can be checked against a compiler binding.
     var fileObservationAppendSites: Set<UInt64>? = nil
     /// Spelled Array type names whose primary-file references must also bind to Swift.Array.
     var fileObservationArrayTypeSites: Set<UInt64>? = nil
+    /// Contextual .init(url:) and .init(filename:) calls need their own resolved initializer.
+    var fileObservationInitializerSites: Set<UInt64>? = nil
+    var hasFileBindingCandidates: Bool {
+        fileObservationAppendSites?.isEmpty == false || fileObservationInitializerSites?.isEmpty == false
+    }
     /// Evaluated file/fileID/filePath literals, excluding caller defaults. An
     /// empty array proves there are none; nil keeps legacy snapshots conservative.
     public var fileLocationValues: [String]? = nil
@@ -275,7 +280,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Bump when parsing or supplemental syntax evidence changes; nil archives
     /// must be reparsed from Git rather than substituted for historical syntax.
     var indexedActor: IndexedActorLocations?
-    static let currentParserVersion = 75
+    static let currentParserVersion = 76
     /// Older snapshots can recover this inventory from Git while retaining their original parser version.
     var macroInputVersion: Int? = nil
     /// Ordinary module imports can only look up publicly visible Swift macros.
@@ -436,6 +441,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Primary-file index references that resolved to Swift.Array.append(contentsOf:).
     var indexedArrayAppendSites: Set<UInt64>? = nil
     var indexedArrayTypeSites: Set<UInt64>? = nil
+    var indexedFileInitializers: [UInt64: String]? = nil
     var ownershipMayRunTests: Bool? = nil
     var ownershipSelectorLiterals: Set<String>? = nil
     public var identifierNames: Set<String>? = nil
@@ -1159,12 +1165,12 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
                       }) else { return nil }
                 return body.statements.map { fingerprint(Syntax($0.item)) }
             }
-            var arrayTypes = Set<UInt64>()
-            if let sites = XCTestSourceFileAccess.fileObservation(node, values: unit.fileLocationValues ?? [], locations: locations, arrayTypes: &arrayTypes) {
+            if let observation = XCTestSourceFileAccess.fileObservation(node, values: unit.fileLocationValues ?? [], locations: locations) {
                 result.ownershipFileObservations?.append(unit.region)
-                if physicalLocations && !sites.isEmpty {
-                    unit.fileObservationAppendSites = sites
-                    if !arrayTypes.isEmpty { unit.fileObservationArrayTypeSites = arrayTypes }
+                if physicalLocations {
+                    if !observation.appends.isEmpty { unit.fileObservationAppendSites = observation.appends }
+                    if !observation.arrayTypes.isEmpty { unit.fileObservationArrayTypeSites = observation.arrayTypes }
+                    if !observation.initializers.isEmpty { unit.fileObservationInitializerSites = observation.initializers }
                 }
             }
             result.units.append(unit)

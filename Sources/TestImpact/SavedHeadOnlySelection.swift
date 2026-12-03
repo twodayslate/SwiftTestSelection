@@ -184,7 +184,7 @@ extension XcodeTestGraph {
             let refreshOwnership = version < 69 && reviewedFiles.contains(id.path)
             // A file that only takes an initializer reference can supply an opaque
             // predicate to another file. Refresh the complete reviewed runner.
-            let refreshDispatch = version < 75 && comparingSwift && !reviewedFiles.isEmpty && (runnerModules?.contains(id.module) ?? true)
+            let refreshDispatch = version < 76 && comparingSwift && !reviewedFiles.isEmpty && (runnerModules?.contains(id.module) ?? true)
             let refreshAppends = refreshDispatch && archived.indexedArrayAppendSites?.isEmpty == false
             // An unchanged declaration can supply a default to a changed builder
             // body elsewhere. Authenticate the defining file before narrowing its scope.
@@ -244,6 +244,7 @@ extension XcodeTestGraph {
                 if refreshAppends {
                     archived.units[index].fileObservationAppendSites = native.fileObservationAppendSites
                     archived.units[index].fileObservationArrayTypeSites = native.fileObservationArrayTypeSites
+                    archived.units[index].fileObservationInitializerSites = native.fileObservationInitializerSites
                 }
                 unitMatches.insert(match)
                 if refreshOwnership {

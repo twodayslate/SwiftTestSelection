@@ -12,7 +12,7 @@ enum CompilerMacroInputs {
     static func annotate(_ sources: inout [String: SwiftSourceSnapshot], invocations: [String: [String]], root: URL, freshDerived: URL? = nil) {
         let candidates = sources.keys.filter { key in
             guard let file = sources[key] else { return false }
-            return file.attachedAttributeInputs?.isEmpty == false || file.units.contains { $0.fileObservationAppendSites != nil }
+            return file.attachedAttributeInputs?.isEmpty == false || file.units.contains(where: \.hasFileBindingCandidates)
         }
         guard !candidates.isEmpty else { return }
         var byModule: [String: [String: String]] = [:]
@@ -25,6 +25,7 @@ enum CompilerMacroInputs {
             }
             sources[key]?.indexedArrayAppendSites = nil
             sources[key]?.indexedArrayTypeSites = nil
+            sources[key]?.indexedFileInitializers = nil
         }
         var binaryInputs: [String: Bool] = [:]
         lazy var activeCompiler = (try? CommandRunner.run("xcrun", ["--find", "swiftc"], at: root))?.text
@@ -44,6 +45,12 @@ enum CompilerMacroInputs {
                 let file = URL(fileURLWithPath: path)
                 guard let key = files[file.resolvingSymlinksInPath().path], let snapshot = sources[key] else { continue }
                 if let store = freshStore, let unit = output["index-unit-output-path"] ?? output["object"] {
+                    let initializers = Set(snapshot.units.compactMap(\.fileObservationInitializerSites).flatMap { $0 })
+                    if !initializers.isEmpty {
+                        let bindings = IndexedReferences.resolved(at: initializers, file: file, module: module,
+                            compiler: URL(fileURLWithPath: compiler), store: store, output: unit)
+                        if !bindings.isEmpty { sources[key]?.indexedFileInitializers = bindings }
+                    }
                     let positions = Set(snapshot.units.compactMap(\.fileObservationAppendSites).flatMap { $0 })
                     if !positions.isEmpty {
                         let matches = IndexedReferences.matching(XCTestSourceFileAccess.arrayAppendUSR, at: positions, file: file, module: module,

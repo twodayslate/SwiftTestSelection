@@ -128,15 +128,21 @@ A search miss or an older capture without that resolution keeps coverage.
 Replay can verify older
 link commands from the sealed manifest and log. If a capture discarded its
 input inventory for a link map, recapture to narrow selection.
-A reachable runtime file read also keeps a
-proposed exclusion selected, including Core Foundation file streams, URL
-metadata queries, and URLSession loads using a file URL supplied by the test
-bundle. New captures also record direct calls whose compiler signature accepts a URL value. An opaque
-callee such as `CGDataProvider(url:)` keeps the test selected.
-For `array.append(contentsOf: otherArray)`, the compiler index and the
-argument's array type can establish that the call only copies elements.
-An explicit `Array<Int>` annotation requires a compiler reference to
-`Swift.Array` because a project can declare its own type named `Array`.
+A test stays selected when it can read the changed source at runtime. For example,
+a bundle setting can supply a file URL to a Core Foundation stream, a URLSession
+load, or a Core Graphics data provider. Both `CGDataProvider(url:)` and
+`CGDataProvider(filename:)` can open that file. A test can also observe a size
+change through a Darwin file-attribute query such as `getattrlist`. New captures record direct
+calls whose compiler signatures accept a URL. When an older graph lacks that
+evidence, an unverified external call keeps the affected test selected.
+
+The compiler index can identify a value-only initializer such as
+`let request: URLRequest = .init(url: url)`. For a project initializer, the
+captured implementation can show that it only stores the supplied fields.
+The compiler can also verify that
+`array.append(contentsOf: otherArray)` copies elements between Swift arrays,
+including arrays of tuples. An explicit `Array<Int>` annotation needs a compiler
+reference to `Swift.Array` because a project can declare its own `Array`.
 A test that can launch
 another app through XCTest keeps coverage because the app can read the changed
 source in its own process. Primary and scoped reports record per-method
