@@ -66,6 +66,7 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     #expect(blocker(graph) == nil)
     // The URL can come from build settings. An SDK or package read need not receive #filePath.
     for symbol in ["$sSo18NSAttributedStringC5UIKitE3url7options18documentAttributesAB10Foundation3URLV_SDySo0aB24DocumentReadingOptionKeyaypGSAySo12NSDictionaryCSgGSgtKcfC",
+                   "$sSo18NSAttributedStringC5UIKitE7fileURL7options18documentAttributesAB10Foundation0E0V_SDys11AnyHashableVypGSAySo12NSDictionaryCSgGSgtKcfC",
                    "$sSo18NSAttributedStringC6AppKitE3url7options18documentAttributesAB10Foundation3URLV_SDySo0aB24DocumentReadingOptionKeyaypGSAySo12NSDictionaryCSgGSgtKcfC",
                    "$sSo25NSMutableAttributedStringC3url7options18documentAttributesAB10Foundation3URLV_SDySo012NSAttributedC24DocumentReadingOptionKeyaypGSAySo12NSDictionaryCSgGSgtKcfC",
                    "$s10Foundation3URLV14resourceValues7forKeysAA011URLResourceD0VShySo16NSURLResourceKeyaG_tKF",
@@ -94,7 +95,8 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
         }
     }
     for statement in ["_ = try? NSAttributedString(url: u, options: [:], documentAttributes: nil)",
-                      "consume(NSAttributedString.init(url:options:documentAttributes:))"] {
+                      "consume(NSAttributedString.init(url:options:documentAttributes:))",
+                      "consume(NSAttributedString.init(fileURL:options:documentAttributes:))"] {
         let text = parse("func read(_ u: URL) { " + statement + " }")
         #expect(text.ownershipFileObservations == text.units.map(\.region))
     }
@@ -114,6 +116,7 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     import Foundation
     struct Reader { func append(contentsOf input: [Int]) {} }
     func arrayOnly() { var a = [1]; a.append(contentsOf: [2]); a.append(contentsOf: [3]) }
+    func arrays(_ parameter: [Int]) { var a = [1]; let b = [2]; a.append(contentsOf: b); a.append(contentsOf: parameter) }
     func both(_ r: Reader) { var a = [1]; a.append(contentsOf: [2]); r.append(contentsOf: [3]) }
     func fromURL(_ u: URL) { var a = [1]; a.append(contentsOf: [2]); _ = try? Data(contentsOf: u) }
     func sequence<S: Sequence>(_ s: S) where S.Element == Int { var a = [1]; a.append(contentsOf: s) }
@@ -125,10 +128,10 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     func parse(_ source: String) -> SwiftSourceSnapshot { .parse(source, path: "Runner.swift", module: "UI") }
     var head = parse(source)
     let positions = Set(head.units.compactMap(\.fileObservationAppendSites).flatMap { $0 })
-    #expect(positions.count == 4)
+    #expect(positions.count == 6)
     head.indexedArrayAppendSites = IndexedReferences.matching(XCTestSourceFileAccess.arrayAppendUSR, at: positions, file: file, module: "UI", compiler: compiler,
                                                               store: store.path, output: object.path)
-    #expect(head.indexedArrayAppendSites?.count == 3)
+    #expect(head.indexedArrayAppendSites?.count == 5)
     func inputs(_ current: SwiftSourceSnapshot, _ original: SwiftSourceSnapshot, reuse: Bool = true) throws -> XCTestSourceFileAccess.RunnerInputs {
         var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: ["Runner.swift"], repositoryModules: ["UI"])
         try #require(inputs.record(base: original, head: current, path: "Runner.swift", reuseAppendBindings: reuse) == nil)
@@ -142,6 +145,7 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     let verified = try inputs(head, old)
     var array = try node("arrayOnly")
     #expect(!verified.observesSource(array))
+    #expect(try !verified.observesSource(node("arrays")))
     for name in ["both", "fromURL", "sequence"] { #expect(try verified.observesSource(node(name))) }
     array.compilerReferences = [XCTestSourceFileAccess.arrayAppend]
     array.receiverGenericCalls = [XCTestSourceFileAccess.arrayAppend + "\tInt, Array<Int>"]

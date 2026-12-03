@@ -85,7 +85,7 @@ public struct SourceUnit: Codable, Sendable {
     public var syntaxFingerprint: String? = nil
     /// A surviving body can be compared without assuming old compiler edges.
     public var headOnlyBodySupported: Bool? = nil
-    /// Physical member-token positions when literal-sequence appends are the only possible file accesses.
+    /// Physical member-token positions when array-input appends are the only possible file accesses.
     var fileObservationAppendSites: Set<UInt64>? = nil
     /// Evaluated file/fileID/filePath literals, excluding caller defaults. An
     /// empty array proves there are none; nil keeps legacy snapshots conservative.
@@ -273,7 +273,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Bump when parsing or supplemental syntax evidence changes; nil archives
     /// must be reparsed from Git rather than substituted for historical syntax.
     var indexedActor: IndexedActorLocations?
-    static let currentParserVersion = 72
+    static let currentParserVersion = 73
     /// Older snapshots can recover this inventory from Git while retaining their original parser version.
     var macroInputVersion: Int? = nil
     /// Ordinary module imports can only look up publicly visible Swift macros.

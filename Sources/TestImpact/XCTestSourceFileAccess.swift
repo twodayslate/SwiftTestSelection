@@ -25,9 +25,23 @@ enum XCTestSourceFileAccess {
     static let arrayAppendUSR = "s:" + arrayAppend.dropFirst(2)
     private static let attributedTypes: Set<String> = ["NSAttributedString", "NSMutableAttributedString"]
     private static let attributedURLSymbols = attributedTypes.flatMap { type in
-        ["", "5UIKitE", "6AppKitE", "10FoundationE"].map {
-            "$sSo" + String(type.utf8.count) + type + "C" + $0 + "3url7options18documentAttributes"
+        let owner = "$sSo" + String(type.utf8.count) + type + "C"
+        return ["", "5UIKitE", "6AppKitE", "10FoundationE"].flatMap { overlay in
+            ["3url", "7fileURL"].map { owner + overlay + $0 + "7options18documentAttributes" }
         }
+    }
+
+    /// A custom Sequence can read files from its iterator. Keep that possibility
+    /// unless the argument is an array literal or has an array-typed lexical binding.
+    private static func isArrayInput(_ expression: ExprSyntax) -> Bool {
+        if expression.is(ArrayExprSyntax.self) { return true }
+        guard let binding = XCTestPredicateDispatch.binding(of: expression, at: Syntax(expression)) else { return false }
+        if let parameter = binding.parent?.as(FunctionParameterSyntax.self) {
+            return parameter.type.is(ArrayTypeSyntax.self)
+        }
+        guard let local = binding.parent?.parent?.as(PatternBindingSyntax.self) else { return false }
+        if let type = local.typeAnnotation?.type { return type.is(ArrayTypeSyntax.self) }
+        return local.initializer?.value.is(ArrayExprSyntax.self) == true
     }
 
     /// Nil means no observation. A nonempty set identifies every ambiguous label
@@ -38,8 +52,8 @@ enum XCTestSourceFileAccess {
         for token in node.tokens(viewMode: .sourceAccurate) {
             if case .stringSegment = token.tokenKind, token.text.lowercased().contains(".swift") { return [] }
             guard let name = token.identifier?.name, token.parent?.is(MacroExpansionExprSyntax.self) != true else { continue }
-            if name == "url" {
-                let labels = ["url", "options", "documentAttributes"]
+            if name == "url" || name == "fileURL" {
+                let labels = [name, "options", "documentAttributes"]
                 if let argument = token.parent?.as(LabeledExprSyntax.self), argument.label?.id == token.id,
                    let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self),
                    call.arguments.map({ $0.label?.identifier?.name }) == labels { return [] }
@@ -49,9 +63,9 @@ enum XCTestSourceFileAccess {
             }
             guard accessNames.contains(name) || metadataReads.contains(name) || cReaders.contains(name) else { continue }
             guard name == "contentsOf", let argument = token.parent?.as(LabeledExprSyntax.self), argument.label?.id == token.id,
-                  argument.expression.is(ArrayExprSyntax.self), let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self),
-                  call.arguments.count == 1, let member = call.calledExpression.as(MemberAccessExprSyntax.self),
-                  member.declName.baseName.identifier?.name == "append" else { return [] }
+                  let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self), call.arguments.count == 1,
+                  let member = call.calledExpression.as(MemberAccessExprSyntax.self),
+                  member.declName.baseName.identifier?.name == "append", isArrayInput(argument.expression) else { return [] }
             let point = locations.location(for: member.declName.baseName.positionAfterSkippingLeadingTrivia)
             appends.insert(UInt64(point.line) << 32 | UInt64(point.column))
         }
@@ -78,7 +92,7 @@ enum XCTestSourceFileAccess {
             if symbol.hasPrefix("$sSo12NSURLSessionC") {
                 return sessionSymbols.contains(where: symbol.hasPrefix) || symbol.hasPrefix("$sSo12NSURLSessionC10FoundationE6upload3for8fromFile")
             }
-            if attributedURLSymbols.contains(where: symbol.hasPrefix) { return true }
+            if symbol.hasPrefix("$sSo"), attributedURLSymbols.contains(where: symbol.hasPrefix) { return true }
             return symbol.hasPrefix("$s10Foundation3URLV5lines") || symbol.hasPrefix("$s10Foundation3URLV13resourceBytes") ||
                 (symbol.contains("esource") && metadataReads.contains(where: symbol.contains))
         }
