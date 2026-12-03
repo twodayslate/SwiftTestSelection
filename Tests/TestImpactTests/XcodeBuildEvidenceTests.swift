@@ -375,7 +375,8 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
     for path in [stub, sdk + "/usr/lib/libother.tbd", platform + "/usr/lib/libsqlite3.tbd"] {
         try f.write("fixture stub", to: URL(fileURLWithPath: path))
     }
-    for flags in [["-lsqlite3"], ["-Xlinker", "-l", "-Xlinker", "sqlite3"], ["-Wl,-lsqlite3"]] {
+    for flags in [["-lsqlite3"], ["-Xlinker", "-l", "-Xlinker", "sqlite3"], ["-Wl,-lsqlite3"],
+                  ["-weak-lsqlite3"], ["-Xlinker", "-weak-lsqlite3"], ["-Wl,-weak-lsqlite3"]] {
         commands["compile"]?["args"] = ["/usr/bin/clang", "-isysroot", sdk] + flags + ["-o", product]
         try f.save(commands: commands)
         for input in ["\u{10}" + stub, "\u{11}" + stub, "\u{10}" + sdk + "/usr/lib/libother.tbd",
@@ -394,9 +395,11 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
     })
     try Data(("\0ld-test\0\u{10}" + stub + "\0\u{40}" + product + "\0").utf8).write(to: info)
     for rootFlags in [[], ["-isysroot", otherSDK]] {
-        commands["compile"]?["args"] = ["/usr/bin/clang"] + rootFlags + ["-lsqlite3", "-o", product]
-        try f.save(commands: commands)
-        #expect(try f.evidence().resourceInputs(settings: bothSDKs)?.coverage == .unverifiedLinkCommand)
+        for library in ["-lsqlite3", "-weak-lsqlite3"] {
+            commands["compile"]?["args"] = ["/usr/bin/clang"] + rootFlags + [library, "-o", product]
+            try f.save(commands: commands)
+            #expect(try f.evidence().resourceInputs(settings: bothSDKs)?.coverage == .unverifiedLinkCommand)
+        }
     }
     try records.write(to: info)
     for operand in ["Fixture.c", "@driver.rsp", "-xc"] {

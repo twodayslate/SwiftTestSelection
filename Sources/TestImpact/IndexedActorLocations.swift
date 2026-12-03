@@ -1,6 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Zachary Gorak
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-import CompilerIndex
 import Foundation
 import SwiftParser
 import SwiftSyntax
@@ -20,13 +19,6 @@ struct IndexedActorLocations: Codable, Equatable, Sendable {
     let remainingActorInputs: [String]?
     let units: [Unit]
 
-    private final class References {
-        let requested: Set<UInt64>
-        init(_ requested: Set<UInt64>) { self.requested = requested }
-        var actors = Set<UInt64>()
-        var others = Set<UInt64>()
-    }
-
     static func capture(file: URL, path: String, module: String, snapshot: SwiftSourceSnapshot,
                         compiler: URL, store: String, output: String) -> Self? {
         guard let text = try? String(contentsOf: file, encoding: .utf8), !text.contains("#sourceLocation") else { return nil }
@@ -39,20 +31,9 @@ struct IndexedActorLocations: Codable, Equatable, Sendable {
             return UInt64(point.line) << 32 | UInt64(point.column)
         })
         guard !positions.isEmpty else { return nil }
-        let refs = References(positions)
-        let library = compiler.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib/libIndexStore.dylib")
-        let read = sts_read_index(library.path, store, output, module, file.path, Unmanaged.passUnretained(refs).toOpaque()) {
-            context, line, column, usr, length, roles in
-            guard let context else { return }
-            let refs = Unmanaged<References>.fromOpaque(context).takeUnretainedValue()
-            let point = UInt64(line) << 32 | UInt64(column)
-            guard refs.requested.contains(point) else { return }
-            // INDEXSTORE_SYMBOL_ROLE_REFERENCE and the compiler USR for Swift.MainActor.
-            if roles & 4 != 0, length == 5, let usr, memcmp(usr, "s:ScM", 5) == 0 {
-                refs.actors.insert(point)
-            } else { refs.others.insert(point) }
-        }
-        guard read, positions.isSubset(of: refs.actors), positions.isDisjoint(with: refs.others) else { return nil }
+        let actors = IndexedReferences.matching("s:ScM", at: positions, file: file, module: module,
+                                                compiler: compiler, store: store, output: output)
+        guard positions.isSubset(of: actors) else { return nil }
         return project(text, tree: tree, path: path, module: module, snapshot: snapshot)
     }
 

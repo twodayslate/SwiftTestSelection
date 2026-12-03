@@ -21,16 +21,41 @@ enum XCTestSourceFileAccess {
         "filePath", "fileURLWithPath", "currentDirectoryPath", "URLByResolvingBookmarkData"
     ]
 
-    static func observesFiles(_ node: Syntax, locations: [String]) -> Bool {
-        // Bare parameter defaults represent the caller's file. An evaluated
-        // literal can flow through arbitrary wrappers, including package code.
-        if locations.contains(where: { $0.hasPrefix("filePath:") || $0.hasPrefix("file:") || $0.hasPrefix("fileID:") }) { return true }
-        return node.tokens(viewMode: .sourceAccurate).contains { token in
-            if case .stringSegment = token.tokenKind { return token.text.lowercased().contains(".swift") }
-            guard let name = token.identifier?.name else { return false }
-            if token.parent?.is(MacroExpansionExprSyntax.self) == true { return false }
-            return accessNames.contains(name) || metadataReads.contains(name) || cReaders.contains(name)
+    static let arrayAppend = "$sSa6append10contentsOfyqd__n_t7ElementQyd__RszSTRd__lF"
+    static let arrayAppendUSR = "s:" + arrayAppend.dropFirst(2)
+    private static let attributedTypes: Set<String> = ["NSAttributedString", "NSMutableAttributedString"]
+    private static let attributedURLSymbols = attributedTypes.flatMap { type in
+        ["", "5UIKitE", "6AppKitE", "10FoundationE"].map {
+            "$sSo" + String(type.utf8.count) + type + "C" + $0 + "3url7options18documentAttributes"
         }
+    }
+
+    /// Nil means no observation. A nonempty set identifies every ambiguous label
+    /// in the unit. Each needs an independent compiler binding before exclusion.
+    static func fileObservation(_ node: Syntax, values: [String], locations: SourceLocationConverter) -> Set<UInt64>? {
+        if values.contains(where: { $0.hasPrefix("filePath:") || $0.hasPrefix("file:") || $0.hasPrefix("fileID:") }) { return [] }
+        var appends = Set<UInt64>()
+        for token in node.tokens(viewMode: .sourceAccurate) {
+            if case .stringSegment = token.tokenKind, token.text.lowercased().contains(".swift") { return [] }
+            guard let name = token.identifier?.name, token.parent?.is(MacroExpansionExprSyntax.self) != true else { continue }
+            if name == "url" {
+                let labels = ["url", "options", "documentAttributes"]
+                if let argument = token.parent?.as(LabeledExprSyntax.self), argument.label?.id == token.id,
+                   let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self),
+                   call.arguments.map({ $0.label?.identifier?.name }) == labels { return [] }
+                if let argument = token.parent?.as(DeclNameArgumentSyntax.self),
+                   let reference = argument.parent?.parent?.as(DeclNameArgumentsSyntax.self),
+                   reference.arguments.map({ $0.name.identifier?.name }) == labels { return [] }
+            }
+            guard accessNames.contains(name) || metadataReads.contains(name) || cReaders.contains(name) else { continue }
+            guard name == "contentsOf", let argument = token.parent?.as(LabeledExprSyntax.self), argument.label?.id == token.id,
+                  argument.expression.is(ArrayExprSyntax.self), let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self),
+                  call.arguments.count == 1, let member = call.calledExpression.as(MemberAccessExprSyntax.self),
+                  member.declName.baseName.identifier?.name == "append" else { return [] }
+            let point = locations.location(for: member.declName.baseName.positionAfterSkippingLeadingTrivia)
+            appends.insert(UInt64(point.line) << 32 | UInt64(point.column))
+        }
+        return appends.isEmpty ? nil : appends
     }
 
     // The Foundation overlay calls these methods directly. Objective-C task
@@ -44,11 +69,16 @@ enum XCTestSourceFileAccess {
             if name.hasPrefix("URLSession.") {
                 return sessionReads.contains(String(name.dropFirst("URLSession.".count)))
             }
+            if name == "NSMutableAttributedString.read" || attributedTypes.contains(where: { name == $0 + ".init" }) {
+                let signatures = node.dynamicCallSignatures?.filter { $0.contains(" " + name + "!") } ?? []
+                return signatures.isEmpty || signatures.contains { $0.contains(" -> (URL,") || $0.contains(" -> (NSURL,") }
+            }
             return metadataReads.contains(String(name.split(separator: ".").last ?? ""))
         } || (node.compilerReferences ?? node.dependencies).contains { symbol in
             if symbol.hasPrefix("$sSo12NSURLSessionC") {
                 return sessionSymbols.contains(where: symbol.hasPrefix) || symbol.hasPrefix("$sSo12NSURLSessionC10FoundationE6upload3for8fromFile")
             }
+            if attributedURLSymbols.contains(where: symbol.hasPrefix) { return true }
             return symbol.hasPrefix("$s10Foundation3URLV5lines") || symbol.hasPrefix("$s10Foundation3URLV13resourceBytes") ||
                 (symbol.contains("esource") && metadataReads.contains(where: symbol.contains))
         }
@@ -56,6 +86,7 @@ enum XCTestSourceFileAccess {
 
     struct RunnerInputs {
         private var regions: [String: Set<SourceRegion>] = [:]
+        private var arrayAppends: [String: Set<SourceRegion>] = [:]
         private var callerFileDefaults: [String: Set<SourceRegion>] = [:]
         private(set) var hasUnlocatedDefault = false
         var changedPaths: Set<String>
@@ -68,11 +99,23 @@ enum XCTestSourceFileAccess {
 
         /// Source coordinates in the compiled graph are head coordinates. Pair
         /// historical readers by declaration identity, never by their old lines.
-        mutating func record(base: SwiftSourceSnapshot?, head: SwiftSourceSnapshot, path: String) -> String? {
+        mutating func record(base: SwiftSourceSnapshot?, head: SwiftSourceSnapshot, path: String, reuseAppendBindings: Bool = false) -> String? {
             guard let current = head.ownershipFileObservations, base == nil || base?.ownershipFileObservations != nil else {
                 return "Missing runtime file-access evidence for " + path
             }
             var observed = Set(current)
+            let bindings = head.indexedArrayAppendSites ?? []
+            func verified(_ unit: SourceUnit) -> Bool {
+                guard let sites = unit.fileObservationAppendSites, !sites.isEmpty else { return false }
+                return sites.isSubset(of: bindings)
+            }
+            var verifiedRegions = Set<SourceRegion>()
+            if !bindings.isEmpty, head.receiverPhysicalLocations == true {
+                let byRegion = Dictionary(grouping: head.units, by: \.region)
+                verifiedRegions = observed.filter { byRegion[$0]?.allSatisfy(verified) == true }
+            }
+            observed.subtract(verifiedRegions)
+            if !verifiedRegions.isEmpty { arrayAppends[path, default: []].formUnion(verifiedRegions) }
             func receivesFile(_ unit: SourceUnit) -> Bool {
                 unit.locationDefaultKinds?.isDisjoint(with: ["filePath", "file", "fileID"]) != true
             }
@@ -86,6 +129,10 @@ enum XCTestSourceFileAccess {
                     let headUnits = Dictionary(grouping: head.units, by: \.key)
                     for reader in readers {
                         guard let peers = headUnits[reader.key] else { return "A historical runtime file reader is missing in " + path }
+                        if reuseAppendBindings, reader.fileObservationAppendSites?.isEmpty == false,
+                           peers.count == 1, let peer = peers.first, verifiedRegions.contains(peer.region),
+                           (peer.syntaxFingerprint ?? peer.fingerprint) == (reader.syntaxFingerprint ?? reader.fingerprint),
+                           peer.conditionalBranch == reader.conditionalBranch { continue }
                         observed.formUnion(peers.map(\.region))
                     }
                     for unit in priorDefaults {
@@ -117,12 +164,23 @@ enum XCTestSourceFileAccess {
         /// Calls can supply a compiler-generated default #filePath even when
         /// it isn't spelled in their source. Keep coverage if that path can
         /// reach an external file reader via the test's compiled dependencies.
-        static func canReadFiles(_ node: FunctionNode) -> Bool {
+        func canReadFiles(_ node: FunctionNode) -> Bool {
             if node.dynamicDeclarations.contains(where: { name in
                 name.hasPrefix("FileManager.") || name.hasPrefix("FileHandle.") || name.hasPrefix("InputStream.")
             }) { return true }
             return (node.compilerReferences ?? node.dependencies).contains { symbol in
-                symbol.contains("10contentsOf") || symbol.contains("14contentsOfFile") ||
+                if symbol == arrayAppend,
+                   node.regions.contains(where: { region in arrayAppends[region.path]?.contains(where: region.intersects) == true }),
+                   let calls = node.receiverGenericCalls {
+                    let prefix = symbol + "\t"
+                    let arguments = calls.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
+                    // A custom Sequence can perform I/O while Swift.Array iterates it.
+                    if !arguments.isEmpty, arguments.allSatisfy({ args in
+                        guard let comma = args.firstIndex(of: ",") else { return false }
+                        return args[comma...] == ", Array<" + args[..<comma] + ">"
+                    }) { return false }
+                }
+                return symbol.contains("10contentsOf") || symbol.contains("14contentsOfFile") ||
                     symbol.contains("14forReadingFrom") || symbol.contains("NSInputStreamC") ||
                     symbol.contains("NSFileHandleC") || cReaders.contains(symbol) || importedCReaders.contains(where: symbol.hasPrefix)
             }

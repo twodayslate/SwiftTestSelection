@@ -85,6 +85,8 @@ public struct SourceUnit: Codable, Sendable {
     public var syntaxFingerprint: String? = nil
     /// A surviving body can be compared without assuming old compiler edges.
     public var headOnlyBodySupported: Bool? = nil
+    /// Physical member-token positions when literal-sequence appends are the only possible file accesses.
+    var fileObservationAppendSites: Set<UInt64>? = nil
     /// Evaluated file/fileID/filePath literals, excluding caller defaults. An
     /// empty array proves there are none; nil keeps legacy snapshots conservative.
     public var fileLocationValues: [String]? = nil
@@ -271,7 +273,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Bump when parsing or supplemental syntax evidence changes; nil archives
     /// must be reparsed from Git rather than substituted for historical syntax.
     var indexedActor: IndexedActorLocations?
-    static let currentParserVersion = 71
+    static let currentParserVersion = 72
     /// Older snapshots can recover this inventory from Git while retaining their original parser version.
     var macroInputVersion: Int? = nil
     /// Ordinary module imports can only look up publicly visible Swift macros.
@@ -429,6 +431,8 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     }
     /// Declarations that can open files or expose a source location as runtime data.
     var ownershipFileObservations: [SourceRegion]? = nil
+    /// Primary-file index references that resolved to Swift.Array.append(contentsOf:).
+    var indexedArrayAppendSites: Set<UInt64>? = nil
     var ownershipMayRunTests: Bool? = nil
     var ownershipSelectorLiterals: Set<String>? = nil
     public var identifierNames: Set<String>? = nil
@@ -1152,8 +1156,9 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
                       }) else { return nil }
                 return body.statements.map { fingerprint(Syntax($0.item)) }
             }
-            if XCTestSourceFileAccess.observesFiles(node, locations: unit.fileLocationValues ?? []) {
+            if let sites = XCTestSourceFileAccess.fileObservation(node, values: unit.fileLocationValues ?? [], locations: locations) {
                 result.ownershipFileObservations?.append(unit.region)
+                if physicalLocations && !sites.isEmpty { unit.fileObservationAppendSites = sites }
             }
             result.units.append(unit)
         }

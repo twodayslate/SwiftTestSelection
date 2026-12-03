@@ -260,7 +260,7 @@ enum XCTestSelectorDispatch {
                 if fileInputs.observesSource(node) || XCTestSourceFileAccess.readsURL(node) {
                     return "Compiled exclusion can observe source files through " + node.name
                 }
-                if XCTestSourceFileAccess.RunnerInputs.canReadFiles(node) {
+                if fileInputs.canReadFiles(node) {
                     if fileInputs.repositoryModules.contains(node.module) {
                         return "Compiled exclusion can read files through " + node.name
                     }
@@ -317,6 +317,7 @@ enum XCTestSelectorDispatch {
 
     static func blocker(module: String, current: XcodeTestGraph, base: [String: SwiftSourceSnapshot],
                         evidence: HeadOnlyRuntimeSourceEvidence, names: Set<String>, excluded: Set<String>,
+                        reviewedMember: (file: String, declaration: String)? = nil,
                         retainedByRuntime: inout [String: String]) -> String? {
         // UI tests run in their own runner. If the compiler import inventory is
         // unavailable, inspect all captured project modules. A historical import
@@ -360,6 +361,20 @@ enum XCTestSelectorDispatch {
         let runnerPaths = Set(keys.map { String($0.dropFirst(owner($0).count + 1)) })
         var fileInputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: evidence.changedPaths.intersection(runnerPaths),
                                                              repositoryModules: Set(keys.map(owner)))
+        // The base has no compiler index. Reuse an overload binding only when
+        // the audited member is the sole change to the runner's source declarations.
+        lazy var reuseAppendBindings: Bool = {
+            guard let member = reviewedMember, !names.contains("append"),
+                  let old = base[member.file], let new = current.sources[member.file],
+                  let id = new.sourceIdentity(storedAs: member.file),
+                  fileInputs.changedPaths.isSubset(of: [id.path]) else { return false }
+            let before = old.units.filter { $0.ownershipDeclaration != member.declaration }
+            let after = new.units.filter { $0.ownershipDeclaration != member.declaration }
+            return before.elementsEqual(after) { a, b in
+                a.key == b.key && a.conditionalBranch == b.conditionalBranch &&
+                    (a.syntaxFingerprint ?? a.fingerprint) == (b.syntaxFingerprint ?? b.fingerprint)
+            }
+        }()
         for key in keys.sorted() {
             let path = String(key.dropFirst(owner(key).count + 1))
             if evidence.unverifiedArchiveSources.contains(path) { return "Historical archive source requires a base graph: " + path }
@@ -427,9 +442,9 @@ enum XCTestSelectorDispatch {
                           }) else { return "Unresolved or matching Objective-C selector in " + key }
                 }
             }
-            if !excluded.isEmpty, let head = current.sources[key],
-               let reason = fileInputs.record(base: base[key], head: head, path: path) {
-                return reason
+            if !excluded.isEmpty, let head = current.sources[key] {
+                let reuse = head.indexedArrayAppendSites?.isEmpty == false && reuseAppendBindings
+                if let reason = fileInputs.record(base: base[key], head: head, path: path, reuseAppendBindings: reuse) { return reason }
             }
             if !excluded.isEmpty, let head = current.sources[key], head.receiverPhysicalLocations == true,
                let sites = head.ownershipPredicateAudit?.foundationEvaluationSites {

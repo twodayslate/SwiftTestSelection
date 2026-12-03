@@ -65,7 +65,10 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     inputs.changedPaths = ["Unrelated.swift"]
     #expect(blocker(graph) == nil)
     // The URL can come from build settings. An SDK or package read need not receive #filePath.
-    for symbol in ["$s10Foundation3URLV14resourceValues7forKeysAA011URLResourceD0VShySo16NSURLResourceKeyaG_tKF",
+    for symbol in ["$sSo18NSAttributedStringC5UIKitE3url7options18documentAttributesAB10Foundation3URLV_SDySo0aB24DocumentReadingOptionKeyaypGSAySo12NSDictionaryCSgGSgtKcfC",
+                   "$sSo18NSAttributedStringC6AppKitE3url7options18documentAttributesAB10Foundation3URLV_SDySo0aB24DocumentReadingOptionKeyaypGSAySo12NSDictionaryCSgGSgtKcfC",
+                   "$sSo25NSMutableAttributedStringC3url7options18documentAttributesAB10Foundation3URLV_SDySo012NSAttributedC24DocumentReadingOptionKeyaypGSAySo12NSDictionaryCSgGSgtKcfC",
+                   "$s10Foundation3URLV14resourceValues7forKeysAA011URLResourceD0VShySo16NSURLResourceKeyaG_tKF",
                    "$sSo12NSURLSessionC10FoundationE4data4from8delegateAC4DataV_So13NSURLResponseCtAC3URLV_So0A12TaskDelegate_pSgtYaKF",
                    "$sSo12NSURLSessionC10FoundationE8download3for8delegateAC3URLV_So13NSURLResponseCtAC10URLRequestV_So0A12TaskDelegate_pSgtYaKF",
                    "$s10Foundation3URLV13resourceBytesAC05AsyncD0Vvg"] {
@@ -83,9 +86,74 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     external.dynamicCallSignatures = ["objc_method URLSession.shared!getter.foreign : (URLSession.Type) -> () -> URLSession"]
     graph.functions["package"] = external
     #expect(blocker(graph) == nil)
+    for method in ["NSAttributedString.init", "NSMutableAttributedString.read"] {
+        external.dynamicDeclarations = [method]
+        for (parameter, reads) in [("URL, [NSAttributedString.DocumentReadingOptionKey : Any]", true), ("String", false), ("Data, [:]", false)] {
+            external.dynamicCallSignatures = ["objc_method " + method + "!foreign : (Self) -> (" + parameter + ") -> Self"]
+            #expect(XCTestSourceFileAccess.readsURL(external) == reads)
+        }
+    }
+    for statement in ["_ = try? NSAttributedString(url: u, options: [:], documentAttributes: nil)",
+                      "consume(NSAttributedString.init(url:options:documentAttributes:))"] {
+        let text = parse("func read(_ u: URL) { " + statement + " }")
+        #expect(text.ownershipFileObservations == text.units.map(\.region))
+    }
+    #expect(parse("func text() { _ = NSAttributedString(string: \"local\") }").ownershipFileObservations == [])
     let metadata = parse("func read(_ url: URL) { _ = try? url.resourceValues(forKeys: [.fileSizeKey]) }")
     #expect(metadata.ownershipFileObservations == metadata.units.map(\.region))
     #expect(inputs.record(base: base, head: parse("func testDay() {}"), path: path) != nil)
+}
+
+@Test func runtimeFileEvidenceResolvesEachAppendOverload() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("Runner.swift"), store = root.appendingPathComponent("store")
+    let object = root.appendingPathComponent("Runner.o")
+    let source = """
+    import Foundation
+    struct Reader { func append(contentsOf input: [Int]) {} }
+    func arrayOnly() { var a = [1]; a.append(contentsOf: [2]); a.append(contentsOf: [3]) }
+    func both(_ r: Reader) { var a = [1]; a.append(contentsOf: [2]); r.append(contentsOf: [3]) }
+    func fromURL(_ u: URL) { var a = [1]; a.append(contentsOf: [2]); _ = try? Data(contentsOf: u) }
+    func sequence<S: Sequence>(_ s: S) where S.Element == Int { var a = [1]; a.append(contentsOf: s) }
+    """
+    try Data(source.utf8).write(to: file)
+    let compiler = URL(fileURLWithPath: try CommandRunner.run("xcrun", ["--find", "swiftc"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines))
+    _ = try CommandRunner.run(compiler.path, ["-module-name", "UI", "-parse-as-library", "-index-store-path", store.path,
+                                              "-c", file.path, "-o", object.path], at: root)
+    func parse(_ source: String) -> SwiftSourceSnapshot { .parse(source, path: "Runner.swift", module: "UI") }
+    var head = parse(source)
+    let positions = Set(head.units.compactMap(\.fileObservationAppendSites).flatMap { $0 })
+    #expect(positions.count == 4)
+    head.indexedArrayAppendSites = IndexedReferences.matching(XCTestSourceFileAccess.arrayAppendUSR, at: positions, file: file, module: "UI", compiler: compiler,
+                                                              store: store.path, output: object.path)
+    #expect(head.indexedArrayAppendSites?.count == 3)
+    func inputs(_ current: SwiftSourceSnapshot, _ original: SwiftSourceSnapshot, reuse: Bool = true) throws -> XCTestSourceFileAccess.RunnerInputs {
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: ["Runner.swift"], repositoryModules: ["UI"])
+        try #require(inputs.record(base: original, head: current, path: "Runner.swift", reuseAppendBindings: reuse) == nil)
+        return inputs
+    }
+    func node(_ name: String) throws -> FunctionNode {
+        let unit = try #require(head.units.first { $0.helperCallableName == name })
+        return .init(id: name, module: "UI", name: name, regions: [unit.region])
+    }
+    let old = parse("\n" + source)
+    let verified = try inputs(head, old)
+    var array = try node("arrayOnly")
+    #expect(!verified.observesSource(array))
+    for name in ["both", "fromURL", "sequence"] { #expect(try verified.observesSource(node(name))) }
+    array.compilerReferences = [XCTestSourceFileAccess.arrayAppend]
+    array.receiverGenericCalls = [XCTestSourceFileAccess.arrayAppend + "\tInt, Array<Int>"]
+    #expect(!verified.canReadFiles(array))
+    array.receiverGenericCalls?.insert(XCTestSourceFileAccess.arrayAppend + "\tInt, ReaderSequence")
+    #expect(verified.canReadFiles(array))
+    #expect(try inputs(head, old, reuse: false).observesSource(array))
+    let historicalReader = parse(source.replacingOccurrences(of: "var a = [1]; a.append(contentsOf: [2]); a.append(contentsOf: [3])",
+        with: "_ = try? Data(contentsOf: URL(fileURLWithPath: #filePath))"))
+    #expect(try inputs(head, historicalReader).observesSource(array))
+    head.indexedArrayAppendSites = nil
+    #expect(try inputs(head, old).observesSource(array))
 }
 
 @Test func reviewedHelperOwnershipIsLocalToOneFallback() throws {

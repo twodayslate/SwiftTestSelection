@@ -124,8 +124,8 @@ enum XcodeLinkInputs {
                 guard let name = words.popFirst(), literal(name) else { return nil }
                 libraries.append(name)
             default:
-                if word.hasPrefix("-l") {
-                    let name = String(word.dropFirst(2))
+                if word.hasPrefix("-l") || word.hasPrefix("-weak-l") {
+                    let name = String(word.dropFirst(word.hasPrefix("-weak-l") ? 7 : 2))
                     guard literal(name) else { return nil }
                     libraries.append(name)
                     continue

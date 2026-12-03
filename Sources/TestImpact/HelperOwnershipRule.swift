@@ -558,7 +558,8 @@ extension HelperOwnershipRule {
         let candidates = excluded.subtracting(retained.keys)
         var runtimeReasons: [String: String] = [:]
         if let reason = XCTestSelectorDispatch.blocker(module: module, current: current, base: sourceEvidence.base,
-                evidence: evidence, names: selectorNames, excluded: candidates, retainedByRuntime: &runtimeReasons) {
+                evidence: evidence, names: selectorNames, excluded: candidates, reviewedMember: (sourceKey, declaration),
+                retainedByRuntime: &runtimeReasons) {
             return reject(reason)
         }
         if let other = uncoveredCaller(of: callerSymbols) {
