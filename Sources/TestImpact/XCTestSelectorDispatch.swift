@@ -260,8 +260,8 @@ enum XCTestSelectorDispatch {
                 if fileInputs.observesSource(node) || XCTestSourceFileAccess.mayReadExternalFile(node, in: graph) {
                     return "Compiled exclusion can observe source files through " + node.name
                 }
-                if XCTestSourceFileAccess.hasUnverifiedURLArguments(node, in: graph) {
-                    return "The capture lacks complete URL-argument evidence for an external reference in " + node.name
+                if XCTestSourceFileAccess.hasUnverifiedFileArguments(node, in: graph) {
+                    return "The capture cannot verify the file inputs of an external call in " + node.name
                 }
                 if fileInputs.canReadFiles(node) {
                     if fileInputs.repositoryModules.contains(node.module) {

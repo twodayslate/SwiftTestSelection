@@ -38,9 +38,9 @@ public struct FunctionNode: Codable, Sendable, Equatable {
     /// callbacks), before broad dispatch candidates are added. Nil means legacy
     /// or unknown edge provenance.
     public var compilerReferences: Set<String>? = nil
-    /// Complete set of direct references accepting a URL value. Nil means the
+    /// Direct references with URL or C string parameters. Nil means the
     /// signatures were not audited for every contributing body.
-    var urlArgumentInventory: Set<String>? = nil
+    var fileArgumentInventory: Set<String>? = nil
     /// A bounded SIL proof of an SDK factory with literal empty traits and no
     /// argument producer: "top-level", "member", or "suite". Nil is unproven.
     public var swiftTestingEmptyFactory: String? = nil
@@ -121,7 +121,7 @@ public struct FunctionNode: Codable, Sendable, Equatable {
             return lhs.union(rhs)
         }
         compilerReferences = union(compilerReferences, other.compilerReferences)
-        urlArgumentInventory = union(urlArgumentInventory, other.urlArgumentInventory)
+        fileArgumentInventory = union(fileArgumentInventory, other.fileArgumentInventory)
         swiftTestingExistentialTypes = union(swiftTestingExistentialTypes, other.swiftTestingExistentialTypes)
         swiftTestingTraitProducers = union(swiftTestingTraitProducers, other.swiftTestingTraitProducers)
         swiftTestingFormattingRequirements = union(swiftTestingFormattingRequirements, other.swiftTestingFormattingRequirements)

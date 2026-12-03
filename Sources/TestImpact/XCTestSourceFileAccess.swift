@@ -137,8 +137,7 @@ enum XCTestSourceFileAccess {
         "$s10Foundation10URLRequestV3url11cachePolicy15timeoutIntervalAcA3URLV_So017NSURLRequestCacheE0VSdtcfC"
     ])
 
-    static func takesURLArgument(_ signature: Substring, curried: Bool = false) -> Bool {
-        guard signature.contains("URL") else { return false }
+    private static func formalParameters(in signature: Substring) -> ClosedRange<String.Index>? {
         var start = signature.startIndex, depth = 0
         for index in signature.indices {
             if signature[index] == "(" {
@@ -147,19 +146,67 @@ enum XCTestSourceFileAccess {
             } else if signature[index] == ")" {
                 depth -= 1
                 let tail = signature[signature.index(after: index)...]
-                guard depth == 0, tail.hasPrefix(" -> ") else { continue }
-                let inputs = String(signature[start..<index])
-                if urlValue.firstMatch(in: inputs, range: NSRange(inputs.startIndex..., in: inputs)) != nil { return true }
-                // Objective-C SIL declarations present the receiver as the first parameter list.
-                return curried && takesURLArgument(tail.dropFirst(4))
+                if depth == 0, tail.hasPrefix(" -> ") { return start...index }
             }
         }
-        return false
+        return nil
     }
+
+    static func takesURLArgument(_ signature: Substring, curried: Bool = false) -> Bool {
+        guard signature.contains("URL"), let parameters = formalParameters(in: signature) else { return false }
+        let inputs = String(signature[parameters])
+        if urlValue.firstMatch(in: inputs, range: NSRange(inputs.startIndex..., in: inputs)) != nil { return true }
+        // Objective-C SIL declarations present the receiver as the first parameter list.
+        let tail = signature[signature.index(after: parameters.upperBound)...]
+        return curried && takesURLArgument(tail.dropFirst(4))
+    }
+
+    private static let cStringPointer = try! NSRegularExpression(pattern: #"\A(?:Swift\.)?Unsafe(?:Mutable)?Pointer<(?:Swift\.)?(?:CChar|Int8)>\z"#)
+
+    /// A foreign function can open a C string that its caller passes directly as a path.
+    static func takesCPathArgument(_ signature: Substring) -> Bool? {
+        guard signature.contains("@convention(c)"), signature.contains("Pointer<") else { return false }
+        guard let parameters = formalParameters(in: signature) else { return nil }
+        guard signature[..<parameters.lowerBound].split(whereSeparator: \.isWhitespace)
+                .first(where: { $0.hasPrefix("@convention(") }) == "@convention(c)" else { return false }
+        let inputs = signature[parameters].dropFirst().dropLast()
+        var closers = [Character](), previous: Character?, balanced = true
+        let arguments = inputs.split { c in
+            defer { previous = c }
+            switch c {
+            case "(": closers.append(")")
+            case "[": closers.append("]")
+            case "<": closers.append(">")
+            case ">" where previous == "-": break
+            case ")", "]", ">": if closers.popLast() != c { balanced = false }
+            default: break
+            }
+            return c == "," && closers.isEmpty
+        }
+        guard balanced, closers.isEmpty else { return nil }
+        return arguments.contains { argument in
+            let words = argument.split(whereSeparator: \.isWhitespace)
+            guard var type = words.last, words.dropLast().allSatisfy({ $0.hasPrefix("@") && $0 != "@out" }) else { return false }
+            if let wrapper = ["Optional<", "Swift.Optional<"].first(where: type.hasPrefix), type.last == ">" {
+                type = type.dropFirst(wrapper.count).dropLast()
+            }
+            let name = String(type)
+            return cStringPointer.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
+        }
+    }
+
+    // These libc entry points inspect bytes already in memory. Use their exact
+    // C identities and SDK thunks to keep similarly named callees opaque.
+    private static let cStringValueFunctions: Set<String> = [
+        "strlen", "strnlen", "strcmp", "strncmp",
+        "$sSo6strlenySiSPys4Int8VGFTo", "$sSo7strnlenySiSPys4Int8VGSg_SitFTo",
+        "$sSo6strcmpys5Int32VSPys4Int8VGSg_AGtFTo", "$sSo7strncmpys5Int32VSPys4Int8VGSg_AGSitFTo"
+    ]
+    private static let fileValueFunctions = urlValueFunctions.union(cStringValueFunctions)
 
     // Earlier captures kept symbol identities without complete formal argument
     // inventories. These exact SDK and standard-library entry points take no
-    // URL operand. Their caller's closures and other references are audited separately.
+    // file operand. Their caller's closures and other references are audited separately.
     private static let legacyValueReferences: Set<String> = [
         "$s6XCTest14XCTAssertEqual___4file4lineyxyKXK_xyKXKSSyXKs12StaticStringVSutSQRzlF",
         "$s10Foundation3URLV6stringACSgSSh_tcfC", "$s10Foundation10URLRequestV10httpMethodSSSgvg",
@@ -171,18 +218,18 @@ enum XCTestSourceFileAccess {
         "$ss18_fatalErrorMessage__4file4line5flagss5NeverOs12StaticStringV_A2HSus6UInt32VtF"
     ]
 
-    static func hasUnverifiedURLArguments(_ node: FunctionNode, in graph: DependencyGraph) -> Bool {
-        guard node.urlArgumentInventory == nil else { return false }
+    static func hasUnverifiedFileArguments(_ node: FunctionNode, in graph: DependencyGraph) -> Bool {
+        guard node.fileArgumentInventory == nil else { return false }
         return (node.compilerReferences ?? node.dependencies).contains {
-            graph.functions[$0] == nil && !legacyValueReferences.contains($0) && !urlValueFunctions.contains($0)
+            graph.functions[$0] == nil && !legacyValueReferences.contains($0) && !fileValueFunctions.contains($0)
         }
     }
 
     static func mayReadExternalFile(_ node: FunctionNode, in graph: DependencyGraph) -> Bool {
         // Follow captured callees through the graph. An opaque callee may read
         // the input even when neither its name nor its caller mentions a file.
-        if node.urlArgumentInventory?.contains(where: {
-            graph.functions[$0] == nil && !urlValueFunctions.contains($0)
+        if node.fileArgumentInventory?.contains(where: {
+            graph.functions[$0] == nil && !fileValueFunctions.contains($0)
         }) == true { return true }
         if node.dynamicCallSignatures?.contains(where: { call in
             guard call.hasPrefix("objc_"), call.contains("URL"), let type = call.range(of: " : ") else { return false }
@@ -245,9 +292,14 @@ enum XCTestSourceFileAccess {
                     // coverage regardless of which module emitted the body.
                     guard usr.hasPrefix("s:"), usr.hasSuffix("cfc") else { return false }
                     let allocator = "$s" + usr.dropFirst(2).dropLast() + "C"
-                    guard let body = graph?.functions[allocator], body.hasModeledDiscoveryInstructions == true,
-                          body.mayDestroyValue == false, body.compilerReferences == [], body.dependencies.isEmpty,
-                          body.dynamicDeclarations.isEmpty, body.stateAccesses == [], body.uncertainties.isEmpty else { return false }
+                    // Defaults execute at the call site, outside the audited
+                    // allocator. The compiler's full name must account for
+                    // every parameter of this single-argument source call.
+                    guard let body = graph?.functions[allocator],
+                          body.name.hasSuffix(".init(url:)") || body.name.hasSuffix(".init(filename:)"),
+                          body.hasModeledDiscoveryInstructions == true, body.mayDestroyValue == false,
+                          body.compilerReferences == [], body.dependencies.isEmpty, body.dynamicDeclarations.isEmpty,
+                          body.stateAccesses == [], body.uncertainties.isEmpty else { return false }
                 }
                 return true
             }

@@ -65,7 +65,7 @@ enum SILOwnership {
                     || node.compilerReferences.map({ !$0.isDisjoint(with: adapterSymbols) }) == true else { continue }
                 node.dependencies = renamed(node.dependencies)
                 node.compilerReferences = node.compilerReferences.map(renamed)
-                node.urlArgumentInventory = node.urlArgumentInventory.map(renamed)
+                node.fileArgumentInventory = node.fileArgumentInventory.map(renamed)
                 node.swiftTestingDiscoveryReferences = node.swiftTestingDiscoveryReferences.map(renamed)
                 if let local = adapters[symbol] {
                     result.functions.removeValue(forKey: symbol)

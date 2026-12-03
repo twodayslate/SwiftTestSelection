@@ -31,7 +31,7 @@ import Testing
     var graph = XcodeTestGraph(targets: [], tests: ["Tests/C/test"], diagnostics: ["diagnostic"])
     var node = FunctionNode(id: "a", module: "M", name: "日本語()", regions: [.init(path: "é.swift", startLine: 3, endLine: 6)], dependencies: ["missing", "a"], uncertainties: ["uncertainty"], dynamicDeclarations: ["D"])
     node.resolvedDynamicDeclarations = ["D"]
-    node.urlArgumentInventory = ["missing"]
+    node.fileArgumentInventory = ["missing"]
     node.swiftTestingEmptyFactory = "member"
     node.swiftTestingFactoryType = "Example"
     node.swiftTestingExistentialTypes = ["FixtureTrait"]
@@ -60,13 +60,13 @@ import Testing
     var envelope = try #require(PropertyListSerialization.propertyList(from: data.dropFirst(magic.count + 64), format: nil) as? [String: Any])
     var packed = try #require(envelope["graph"] as? [String: Any])
     for field in ["swiftTestingEmptyFactories", "swiftTestingFactoryTypes", "swiftTestingExistentialTypes", "swiftTestingTraitProducers", "swiftTestingSuiteWitnesses"] { packed.removeValue(forKey: field) }
-    packed.removeValue(forKey: "urlArgumentInventory")
+    packed["urlArgumentInventory"] = packed.removeValue(forKey: "fileArgumentInventory")
     packed["urlArgumentReferences"] = ["a": ["missing"]]
     envelope["graph"] = packed
     let payload = try PropertyListSerialization.data(fromPropertyList: envelope, format: .binary, options: 0)
     let legacy = try GraphArchive.decode(magic + Data(XcodeGraphCache.digest(payload).utf8) + payload)
     #expect(legacy.dependencies?.swiftTestingSuiteWitnesses == nil)
-    #expect(legacy.dependencies?.functions["a"]?.urlArgumentInventory == nil)
+    #expect(legacy.dependencies?.functions["a"]?.fileArgumentInventory == nil)
     #expect(legacy.dependencies?.functions["a"]?.swiftTestingEmptyFactory == nil)
     #expect(legacy.dependencies?.functions["a"]?.swiftTestingFactoryType == nil)
     #expect(legacy.dependencies?.functions["a"]?.swiftTestingExistentialTypes == nil)

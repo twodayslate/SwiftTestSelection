@@ -297,7 +297,7 @@ public enum SILParser {
                     current = FunctionNode(id: match[0], module: module, name: pendingName.isEmpty ? match[0] : pendingName)
                     testingFactoryLines = line.hasSuffix("-> @out Test {") ? [] : nil
                     current!.captureModules = [module]
-                    current!.urlArgumentInventory = []
+                    current!.fileArgumentInventory = []
                     current!.dynamicCallSignatures = []
                     current!.dynamicCallSites = []
                     current!.receiverErrorEffects = []
@@ -486,13 +486,14 @@ public enum SILParser {
                 current!.dependencies.insert(match[1])
                 directReferences[match[0]] = match[1]
                 if !line.containsASCII(" : $") || !line.containsASCII(" -> ") {
-                    current!.urlArgumentInventory = nil
-                } else if line.containsASCII("URL"), let type = line.range(of: " : $") {
+                    current!.fileArgumentInventory = nil
+                } else if line.containsASCII("URL") || (line.containsASCII("@convention(c)") && line.containsASCII("Pointer<")),
+                          let type = line.range(of: " : $") {
                     let end = line.range(of: ", loc ", range: type.upperBound..<line.endIndex)?.lowerBound ?? line.endIndex
                     let signature = line[type.upperBound..<end]
-                    if XCTestSourceFileAccess.takesURLArgument(signature) {
-                        current!.urlArgumentInventory?.insert(match[1])
-                    }
+                    if let cPath = XCTestSourceFileAccess.takesCPathArgument(signature) {
+                        if cPath || XCTestSourceFileAccess.takesURLArgument(signature) { current!.fileArgumentInventory?.insert(match[1]) }
+                    } else { current!.fileArgumentInventory = nil }
                 }
                 if SwiftTestingDiscoveryRoots.isStringFormatting(match[1]) { pendingFormatters.insert(match[0]) }
             }

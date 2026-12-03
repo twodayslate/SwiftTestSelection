@@ -38,7 +38,7 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     }
     // A package can receive a caller's source path via an implicit parameter default.
     var external = FunctionNode(id: "package", module: "Library", name: "read")
-    external.urlArgumentInventory = []
+    external.fileArgumentInventory = []
     graph.functions["test"]?.dependencies = ["package"]
     for symbol in ["$s10Foundation4DataV10contentsOf7optionsACAA3URLV_AC14ReadingOptionsVtKcfC",
                    "$sSo12NSFileHandleC14forReadingFromAB10Foundation3URLV_tKcfCTO",
@@ -142,10 +142,10 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     let packed = try GraphArchive.decodeValue(SILModule.self, from: GraphArchive.encodeValue(parsed))
     let graph = DependencyGraph(functions: packed.functions)
     var caller = try #require(graph.functions["caller"])
-    #expect(caller.urlArgumentInventory == ["external", "local", "callbackThenURL"])
+    #expect(caller.fileArgumentInventory == ["external", "local", "callbackThenURL"])
     #expect(XCTestSourceFileAccess.mayReadExternalFile(caller, in: graph))
-    caller.urlArgumentInventory?.subtract(["external", "callbackThenURL"])
-    caller.urlArgumentInventory?.formUnion(["$s10Foundation3URLV14absoluteStringSSvg", "$s10Foundation3URLV19_bridgeToObjectiveCSo5NSURLCyF"])
+    caller.fileArgumentInventory?.subtract(["external", "callbackThenURL"])
+    caller.fileArgumentInventory?.formUnion(["$s10Foundation3URLV14absoluteStringSSvg", "$s10Foundation3URLV19_bridgeToObjectiveCSo5NSURLCyF"])
     #expect(!XCTestSourceFileAccess.mayReadExternalFile(caller, in: graph))
     caller.dynamicCallSignatures = ["objc_method Provider.read!foreign : (Provider) -> (NSURL) -> Data"]
     #expect(XCTestSourceFileAccess.mayReadExternalFile(caller, in: graph))
@@ -153,7 +153,7 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     #expect(!XCTestSourceFileAccess.mayReadExternalFile(caller, in: graph))
 }
 
-@Test func archivedURLArgumentsDistinguishMissingFromAuditedEmptyInventories() throws {
+@Test func archivedFileArgumentsDistinguishMissingFromAuditedEmptyInventories() throws {
     let inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: ["Runner.swift"], repositoryModules: ["UI"])
     let sil = """
     sil hidden @caller : $@convention(thin) () -> () {
@@ -162,10 +162,10 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     """
     let module = SILParser.parse(sil, module: "UI", sourceRoot: FileManager.default.temporaryDirectory)
     let captured = try #require(module.functions["caller"])
-    #expect(captured.urlArgumentInventory == [])
+    #expect(captured.fileArgumentInventory == [])
     let incomplete = SILParser.parse(sil.replacingOccurrences(of: " : $@convention(c) (Int32) -> Int32", with: ""),
                                      module: "UI", sourceRoot: FileManager.default.temporaryDirectory)
-    #expect(incomplete.functions["caller"]?.urlArgumentInventory == nil)
+    #expect(incomplete.functions["caller"]?.fileArgumentInventory == nil)
     // Early sparse captures cannot prove that all contributions to this function
     // were scanned, even when they recorded a positive reference to a local body.
     let legacyJSON = """
@@ -174,29 +174,63 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
      "dynamicDeclarations":[],"resolvedDynamicDeclarations":[]}
     """
     let legacy = try JSONDecoder().decode(FunctionNode.self, from: Data(legacyJSON.utf8))
-    #expect(legacy.urlArgumentInventory == nil)
+    #expect(legacy.fileArgumentInventory == nil)
+    let urlOnlyJSON = legacyJSON.replacingOccurrences(of: #""urlArgumentReferences":["local"]"#, with: #""urlArgumentInventory":[]"#)
+    let urlOnly = try JSONDecoder().decode(FunctionNode.self, from: Data(urlOnlyJSON.utf8))
+    #expect(urlOnly.fileArgumentInventory == nil)
     var mixed = captured
     mixed.mergeEvidence(legacy)
-    #expect(mixed.urlArgumentInventory == nil)
+    #expect(mixed.fileArgumentInventory == nil)
     var reverse = legacy
     reverse.mergeEvidence(captured)
-    #expect(reverse.urlArgumentInventory == nil)
+    #expect(reverse.fileArgumentInventory == nil)
     func blocker(_ node: FunctionNode, extra: [String: FunctionNode] = [:]) throws -> String? {
         var graph = DependencyGraph(functions: extra, tests: ["day": ["caller"]])
         graph.functions[node.id] = node
         let fragment = SILModule(functions: graph.functions, dispatchTargets: [:])
         graph.functions = try GraphArchive.decodeValue(SILModule.self, from: GraphArchive.encodeValue(fragment)).functions
-        #expect(graph.functions[node.id]?.urlArgumentInventory == node.urlArgumentInventory)
+        #expect(graph.functions[node.id]?.fileArgumentInventory == node.fileArgumentInventory)
         return XCTestSelectorDispatch.compilerBlocker(for: "day", graph: graph, fileInputs: inputs)
     }
     #expect(try blocker(captured) == nil)
-    #expect(try blocker(mixed)?.contains("URL-argument evidence") == true)
+    #expect(try blocker(mixed)?.contains("cannot verify the file inputs") == true)
+    #expect(try blocker(urlOnly)?.contains("cannot verify the file inputs") == true)
     let leaf = FunctionNode(id: "opaque", module: "UI", name: "audited locally")
     #expect(try blocker(mixed, extra: ["opaque": leaf]) == nil)
     var assertion = legacy
     assertion.dependencies = ["$s6XCTest14XCTAssertEqual___4file4lineyxyKXK_xyKXKSSyXKs12StaticStringVSutSQRzlF"]
     assertion.compilerReferences = assertion.dependencies
     #expect(try blocker(assertion) == nil)
+}
+
+@Test func runtimeFileEvidenceRecordsDirectCPathInputs() throws {
+    let signatures = [
+        "@convention(c) (UnsafePointer<Int8>) -> Int32",
+        "@convention(c) (Int32, Swift.Optional<Swift.UnsafeMutablePointer<Swift.CChar>>) -> ()",
+        "@convention(c) (Optional<@convention(c) (Int32) -> Int32>, @guaranteed UnsafePointer<CChar>) -> ()",
+        "@convention(c) () -> Optional<UnsafePointer<Int8>>",
+        "@convention(c) (Optional<@convention(c) (Int32, UnsafePointer<CChar>) -> UnsafePointer<Int8>>, Int32) -> ()",
+        "@convention(thin) (UnsafePointer<Int8>, @convention(c) (Int32) -> ()) -> Int32",
+        "@convention(c) (UnsafePointer<UnsafePointer<Int8>>, UnsafeRawPointer, UnsafePointer<UInt8>) -> ()",
+        "@convention(c) (Other.UnsafePointer<Int8>, UnsafeMutablePointer<Other.CChar>, @out UnsafePointer<Int8>) -> ()"
+    ]
+    let instructions = signatures.enumerated().map { "  %\($0.offset) = function_ref @f\($0.offset) : $" + $0.element }
+    func parse(_ instructions: [String]) throws -> FunctionNode {
+        let lines = ["sil hidden @caller : $@convention(thin) () -> () {"] + instructions + ["} // end sil function 'caller'"]
+        return try #require(SILParser.parse(lines.joined(separator: "\n"), module: "UI", sourceRoot: FileManager.default.temporaryDirectory).functions["caller"])
+    }
+    #expect(try parse(instructions).fileArgumentInventory == ["f0", "f1", "f2"])
+    #expect(try parse(instructions + ["  %9 = function_ref @bad : $@convention(c) (Optional<UnsafePointer<Int8>) -> Int32"]).fileArgumentInventory == nil)
+    #expect(try parse(instructions + ["  %9 = function_ref @bad : $@convention(c) (UnsafePointer<Int8> -> Int32"]).fileArgumentInventory == nil)
+
+    let graph = DependencyGraph(functions: [:])
+    var caller = try parse(["  %0 = function_ref @strcmp : $@convention(c) (UnsafePointer<Int8>, UnsafePointer<Int8>) -> Int32"])
+    #expect(caller.fileArgumentInventory == ["strcmp"])
+    #expect(!XCTestSourceFileAccess.mayReadExternalFile(caller, in: graph))
+    caller.fileArgumentInventory = ["strcmp_path"]
+    #expect(XCTestSourceFileAccess.mayReadExternalFile(caller, in: graph))
+    caller.fileArgumentInventory = nil
+    #expect(!XCTestSourceFileAccess.hasUnverifiedFileArguments(caller, in: graph))
 }
 
 @Test func runtimeFileEvidenceResolvesEachAppendOverload() throws {
@@ -211,6 +245,8 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     struct Reader { func append(contentsOf input: [Int]) {} }
     func filenameProvider(_ url: URL) -> CGDataProvider? { CGDataProvider(filename: url.path) }
     func memoryProvider(_ bytes: CFData) -> CGDataProvider? { CGDataProvider(data: bytes) }
+    func walkTree(_ path: UnsafePointer<CChar>) -> Int32 { ftw(path, { _, _, kind in kind }, 5) }
+    func compareBytes(_ lhs: UnsafePointer<CChar>, _ rhs: UnsafePointer<CChar>) -> Int { strlen(lhs) + Int(strcmp(lhs, rhs)) }
     func arrayOnly() { var a = [1]; a.append(contentsOf: [2]); a.append(contentsOf: [3]) }
     func arrays(_ parameter: [Int]) { var a = [1]; let b = [2]; a.append(contentsOf: b); a.append(contentsOf: parameter) }
     func mutated() { var a = [1]; var b = [2]; b.append(3); a.append(contentsOf: b) }
@@ -255,7 +291,7 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     let verified = try inputs(head, old)
     let compiled = SILParser.parse(sil, module: "UI", sourceRoot: root)
     let graph = DependencyGraph(functions: compiled.functions)
-    for (name, reads) in [("filenameProvider(", true), ("memoryProvider(", false)] {
+    for (name, reads) in [("filenameProvider(", true), ("memoryProvider(", false), ("walkTree(", true), ("compareBytes(", false)] {
         let node = try #require(compiled.functions.values.first { $0.name.hasPrefix(name) })
         #expect(XCTestSourceFileAccess.mayReadExternalFile(node, in: graph) == reads)
     }
@@ -300,6 +336,11 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     import Darwin
     struct Other { init(url: URL) { print(url) } }
     struct Model { let filename: String }
+    func observedLength() -> Int32 { var byte: UInt8 = 0; return Int32(getxattr("input", "fixture", &byte, 1, 0, 0)) }
+    struct DefaultedURL { let url: String; var length: Int32 = observedLength() }
+    struct DefaultedFile { let filename: String; var length: Int32 = observedLength() }
+    func defaultedURL(_ p: String) -> DefaultedURL { .init(url: p) }
+    func defaultedFile(_ p: String) -> DefaultedFile { .init(filename: p) }
     struct ReadingModel { init(filename: String) { var info = stat(); _ = fstatat(AT_FDCWD, filename, &info, 0) } }
     func model(_ path: String) -> Model { .init(filename: path) }
     func readingModel(_ path: String) -> ReadingModel { .init(filename: path) }
@@ -316,13 +357,20 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     let sil = try CommandRunner.run(compiler.path, ["-module-name", "UI", "-parse-as-library", "-emit-silgen", "-g",
                                                     "-index-store-path", store.path, "-index-unit-output-path", object.path, file.path], at: root).text
     let graph = DependencyGraph(functions: SILParser.parse(sil, module: "UI", sourceRoot: root).functions)
+    // The memberwise allocator only assembles the fields. The caller invokes
+    // a separate default argument generator to obtain the second field.
+    for name in ["DefaultedURL.init(url:length:)", "DefaultedFile.init(filename:length:)"] {
+        let allocator = try #require(graph.functions.values.first { $0.name == name })
+        #expect(allocator.hasModeledDiscoveryInstructions == true && allocator.compilerReferences == [] && allocator.mayDestroyValue == false)
+        #expect(graph.functions.values.contains { $0.name == "default argument 1 of " + name })
+    }
     func parse(_ source: String) -> SwiftSourceSnapshot { .parse(source, path: "Runner.swift", module: "UI") }
     var head = parse(source)
     let sites = Set(head.units.compactMap(\.fileObservationInitializerSites).flatMap { $0 })
-    #expect(sites.count == 8)
+    #expect(sites.count == 10)
     head.indexedFileInitializers = IndexedReferences.resolved(at: sites, file: file, module: "UI",
                                                             compiler: compiler, store: store.path, output: object.path)
-    #expect(head.indexedFileInitializers?.count == 8)
+    #expect(head.indexedFileInitializers?.count == 10)
     let appendSites = Set(head.units.compactMap(\.fileObservationAppendSites).flatMap { $0 })
     head.indexedArrayAppendSites = IndexedReferences.matching(XCTestSourceFileAccess.arrayAppendUSR, at: appendSites, file: file, module: "UI",
                                                              compiler: compiler, store: store.path, output: object.path)
@@ -336,8 +384,9 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
         })
     }
     let base = parse("\n" + source)
-    let retained: Set<String> = ["both", "other", "readingModel", "filename", "explicit", "reads"]
-    #expect(try readers(head, base: base) == retained)
+    let retained: Set<String> = ["both", "defaultedURL", "defaultedFile", "other", "readingModel", "filename", "explicit", "reads"]
+    let capturedReaders = try readers(head, base: base)
+    #expect(capturedReaders == retained)
     let contextual: Set<String> = ["request", "mixed", "model"]
     #expect(try readers(head, base: base, reuse: false) == retained.union(contextual))
     #expect(try readers(head, base: base, compiled: .init()) == retained.union(["model"]))

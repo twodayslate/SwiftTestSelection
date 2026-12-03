@@ -132,13 +132,15 @@ A test stays selected when it can read the changed source at runtime. For exampl
 a bundle setting can supply a file URL to a Core Foundation stream, a URLSession
 load, or a Core Graphics data provider. Both `CGDataProvider(url:)` and
 `CGDataProvider(filename:)` can open that file. A test can also observe a size
-change through a Darwin file-attribute query such as `getattrlist`. New captures record direct
-calls whose compiler signatures accept a URL. When an older graph lacks that
-evidence, an unverified external call keeps the affected test selected.
+change through a Darwin file-attribute query such as `getattrlist`. New captures
+record direct calls that accept a URL and C functions that accept a path as a
+C string. An unverified external call keeps the affected test selected when
+its saved graph lacks this evidence.
 
 The compiler index can identify a value-only initializer such as
 `let request: URLRequest = .init(url: url)`. For a project initializer, the
-captured implementation can show that it only stores the supplied fields.
+captured implementation can show that it only stores the supplied field.
+An omitted default argument can run additional code before the initializer.
 The compiler can also verify that
 `array.append(contentsOf: otherArray)` copies elements between Swift arrays,
 including arrays of tuples. An explicit `Array<Int>` annotation needs a compiler
