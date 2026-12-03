@@ -120,10 +120,13 @@ anywhere inside a consumed directory keeps helper-ownership fallback coverage.
 Clang dependency files also identify embedded inputs. Native compilation keeps
 fallback coverage even for unlisted paths because an assembler can embed their
 bytes without recording them in the dependency file. Apple linker dependency
-records identify files embedded through linker response files. Older captures can recover ordinary link commands from the sealed build
-manifest and log. An unverified link command keeps fallback coverage until
-recapture. A reachable runtime file read also keeps a proposed exclusion
-selected, including URL metadata reads using a path supplied by the test bundle.
+records identify files embedded through linker response files. A declared link
+map and the `-ObjC` flag preserve ordinary selection. Replay can verify older
+link commands from the sealed manifest and log. If a capture discarded its
+input inventory for a link map, recapture to narrow selection.
+A reachable runtime file read also keeps a
+proposed exclusion selected, including URL metadata queries and URLSession
+loads using a file URL supplied by the test bundle.
 For older graphs, replay uses the original sealed build manifest, build settings,
 and source export. Package resources also need their pinned Git objects.
 Missing evidence or an unverifiable external operand keeps coverage even if

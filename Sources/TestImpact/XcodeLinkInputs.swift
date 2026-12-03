@@ -6,10 +6,10 @@ enum XcodeLinkInputs {
     /// Apple dependency-info consists of an opcode followed by a NUL-terminated UTF-8 string.
     /// Only input records identify files opened by the linker. Output and unsuccessful
     /// search records do not establish that a file was read.
-    static func dependencies(_ data: Data, output: String) -> [String]? {
+    static func dependencies(_ data: Data, primaryOutput: String, declaredOutputs: Set<String>) -> [String]? {
         var index = data.startIndex
         var inputs: [String] = []
-        var hasVersion = false, hasOutput = false
+        var hasVersion = false, hasPrimaryOutput = false
         while index < data.endIndex {
             let opcode = data[index]
             let start = data.index(after: index)
@@ -23,14 +23,14 @@ enum XcodeLinkInputs {
                 case 0x10: inputs.append(value)
                 case 0x11: break
                 case 0x40:
-                    guard value == output else { return nil }
-                    hasOutput = true
+                    guard declaredOutputs.contains(value) else { return nil }
+                    if value == primaryOutput { hasPrimaryOutput = true }
                 default: return nil
                 }
             }
             index = data.index(after: end)
         }
-        return hasOutput && !inputs.isEmpty ? inputs : nil
+        return hasPrimaryOutput && !inputs.isEmpty ? inputs : nil
     }
 
     static func output(_ args: [String]) -> String? {
@@ -50,9 +50,9 @@ enum XcodeLinkInputs {
             links[output, default: []].append((args, cd[1]))
         }
         return commands.mapValues { command in
-            guard command.tool == "linker", command.args?.isEmpty != false,
-                  let outputs = command.outputs?.filter({ $0.hasPrefix("/") }), outputs.count == 1,
-                  let output = outputs.first, let matches = links[output], matches.count == 1 else { return command }
+            guard command.tool == "linker", command.args?.isEmpty != false else { return command }
+            let matches = (command.outputs ?? []).filter { $0.hasPrefix("/") }.flatMap { links[$0] ?? [] }
+            guard matches.count == 1 else { return command }
             var bound = command
             bound.args = matches[0].args
             bound.workingDirectory = matches[0].directory
@@ -94,7 +94,7 @@ enum XcodeLinkInputs {
             case "-reproducible", "-bundle", "-dynamiclib", "-emit-library", "-no_warn_duplicate_libraries",
                  "-fobjc-link-runtime", "-fprofile-instr-generate", "-no_deduplicate", "-rdynamic", "-dead_strip",
                  "-debug_variant", "-no_adhoc_codesign", "-link-objc-runtime", "-profile-generate", "-fapplication-extension",
-                 "-nostdlib", "-r", "-w", "-Os", "-O0", "-needed-lXCTestSwiftSupport", "-lXCTestSwiftSupport": continue
+                 "-nostdlib", "-r", "-w", "-Os", "-O0", "-ObjC", "-needed-lXCTestSwiftSupport", "-lXCTestSwiftSupport": continue
             case "-e", "-target", "-framework", "-needed_framework", "-objc_abi_version":
                 guard literal(words.popFirst()) else { return nil }
             case "-alias":
@@ -106,6 +106,9 @@ enum XcodeLinkInputs {
                 guard let directory = words.popFirst(), searchDirectory(directory) else { return nil }
             case "-object_path_lto", "-dependency_info", "-o":
                 guard let output = words.popFirst(), output.hasPrefix("/"), inBuild(output) else { return nil }
+            case "-map":
+                guard let output = words.popFirst(), output.hasPrefix("/"), inBuild(output),
+                      command.outputs?.contains(output) == true else { return nil }
             case "-add_ast_path", "-bundle_loader", "-sectcreate":
                 if word == "-sectcreate", !(literal(words.popFirst()) && literal(words.popFirst())) { return nil }
                 guard let input = words.popFirst(), !input.hasPrefix("@"), !input.hasPrefix("-") else { return nil }

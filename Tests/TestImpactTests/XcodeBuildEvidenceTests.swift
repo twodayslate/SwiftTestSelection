@@ -338,6 +338,34 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
     let legacy = try legacyResourceArtifact(f)
     #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(legacy)?.paths == ["Core.swift"])
     #expect(try f.evidence().resourceInputs(settings: resourceSettings)?.coverage == .complete)
+    let map = f.derived.appendingPathComponent("product-LinkMap.txt").path
+    commands["compile"]?["outputs"] = [map, product]
+    commands["compile"]?["args"] = ["/usr/bin/clang", "-ObjC", "-Xlinker", "-map", "-Xlinker", map,
+                                    "-Wl,-sectcreate,__TEXT,__fixture,Core.swift", "-o", product]
+    try f.save(commands: commands)
+    func linkRecords(outputs: [String]) -> Data {
+        Data(("\0ld-test\0\u{10}Core.swift\0" + outputs.map { "\u{40}" + $0 + "\0" }.joined()).utf8)
+    }
+    for outputs in [[map, product], [product, map]] {
+        try linkRecords(outputs: outputs).write(to: info)
+        let captured = try #require(try f.evidence().resourceInputs(settings: resourceSettings))
+        #expect(captured.paths == ["Core.swift"])
+        #expect(captured.coverage == .complete)
+    }
+    let recovered = try #require(try HeadOnlyBuildEvidence.recoverResourceInputs(legacyResourceArtifact(f)))
+    #expect(recovered.paths == ["Core.swift"])
+    #expect(recovered.coverage == .complete)
+    for outputs in [[map], [product, map + ".unknown"]] {
+        try linkRecords(outputs: outputs).write(to: info)
+        #expect(try f.evidence().resourceInputs(settings: resourceSettings) == nil)
+    }
+    try records.write(to: info)
+    for unverified in [map + ".unknown", "@map.rsp"] {
+        commands["compile"]?["args"] = ["/usr/bin/clang", "-ObjC", "-Wl,-map," + unverified, "-o", product]
+        try f.save(commands: commands)
+        #expect(try f.evidence().resourceInputs(settings: resourceSettings)?.coverage == .unverifiedLinkCommand)
+        #expect(try HeadOnlyBuildEvidence.recoverResourceInputs(legacyResourceArtifact(f)) == nil)
+    }
     for operand in ["Fixture.c", "@driver.rsp", "-xc"] {
         commands["compile"]?["args"] = ["/usr/bin/clang", operand, "-o", product]
         try f.save(commands: commands)

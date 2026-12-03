@@ -98,10 +98,13 @@ extension XcodeAnalysis {
         }
         var current = headGraph.comparisonGraph
         if let reviewPolicy { current.applyReviewMappings(reviewPolicy) }
-        if current.mappings?.helperOwnershipRules?.isEmpty == false, proof.version < 4 {
+        if current.mappings?.helperOwnershipRules?.isEmpty == false,
+           proof.version < 4 || proof.resourceCoverage == .unverifiedLinkCommand {
             var upgraded = proof
             upgraded.version = 4
-            upgraded.resourceInputs = nil
+            // Version 4 already recorded positive linker dependencies. Keep them
+            // even when its retained recipe is unavailable or still opaque.
+            if proof.version < 4 { upgraded.resourceInputs = nil }
             if (proof.version == 1 || proof.resourceInputs != nil), (proof.version < 3 || proof.resourceCoverage != nil),
                let recovered = try? HeadOnlyBuildEvidence.recoverResourceInputs(artifact) {
                 upgraded.resourceInputs = Set(recovered.paths).union(proof.resourceInputs ?? []).union(proof.copiedRepositoryInputs ?? []).sorted()

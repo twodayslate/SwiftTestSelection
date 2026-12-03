@@ -33,11 +33,24 @@ enum XCTestSourceFileAccess {
         }
     }
 
-    static func readsURLMetadata(_ node: FunctionNode) -> Bool {
+    // The Foundation overlay calls these methods directly. Objective-C task
+    // factories appear as dynamic declarations even when their URL is loaded
+    // from configuration and never spelled as a file path in Swift.
+    private static let sessionReads: Set<String> = ["data", "bytes", "download", "dataTask", "downloadTask", "uploadTask", "dataTaskPublisher"]
+    private static let sessionSymbols = sessionReads.map { "$sSo12NSURLSessionC10FoundationE" + String($0.utf8.count) + $0 }
+
+    static func readsURL(_ node: FunctionNode) -> Bool {
         node.dynamicDeclarations.contains { name in
-            metadataReads.contains(String(name.split(separator: ".").last ?? ""))
+            if name.hasPrefix("URLSession.") {
+                return sessionReads.contains(String(name.dropFirst("URLSession.".count)))
+            }
+            return metadataReads.contains(String(name.split(separator: ".").last ?? ""))
         } || (node.compilerReferences ?? node.dependencies).contains { symbol in
-            symbol.contains("esource") && metadataReads.contains(where: symbol.contains)
+            if symbol.hasPrefix("$sSo12NSURLSessionC") {
+                return sessionSymbols.contains(where: symbol.hasPrefix) || symbol.hasPrefix("$sSo12NSURLSessionC10FoundationE6upload3for8fromFile")
+            }
+            return symbol.hasPrefix("$s10Foundation3URLV5lines") || symbol.hasPrefix("$s10Foundation3URLV13resourceBytes") ||
+                (symbol.contains("esource") && metadataReads.contains(where: symbol.contains))
         }
     }
 

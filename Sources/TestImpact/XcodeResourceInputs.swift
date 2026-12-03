@@ -128,8 +128,8 @@ enum XcodeResourceInputs {
                     guard explicit != nil else { return nil }
                 } else {
                     guard command.depsStyle == "dependency-info", let data = verifiedDependencies(command), let output = XcodeLinkInputs.output(command.args ?? []),
-                          command.outputs?.contains(output) == true,
-                          let linked = XcodeLinkInputs.dependencies(data, output: output) else { return nil }
+                          let linked = XcodeLinkInputs.dependencies(data, primaryOutput: output,
+                              declaredOutputs: Set((command.outputs ?? []).filter { $0.hasPrefix("/") })) else { return nil }
                     // ld records opened inputs, but can omit its own response files.
                     // Keep the positive evidence even if a negative would be unsafe.
                     unverifiedLinkCommand = unverifiedLinkCommand || explicit == nil

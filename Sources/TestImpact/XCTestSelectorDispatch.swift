@@ -249,7 +249,7 @@ enum XCTestSelectorDispatch {
         while let id = pending.popLast() {
             guard visited.insert(id).inserted, let node = graph.functions[id] else { continue }
             if let fileInputs {
-                if fileInputs.observesSource(node) || XCTestSourceFileAccess.readsURLMetadata(node) {
+                if fileInputs.observesSource(node) || XCTestSourceFileAccess.readsURL(node) {
                     return "Compiled exclusion can observe source files through " + node.name
                 }
                 if XCTestSourceFileAccess.RunnerInputs.canReadFiles(node) {

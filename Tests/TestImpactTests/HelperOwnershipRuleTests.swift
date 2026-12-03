@@ -53,9 +53,24 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     inputs.changedPaths = ["Unrelated.swift"]
     #expect(blocker(graph) == nil)
     // The URL can come from build settings. An SDK or package read need not receive #filePath.
-    external.compilerReferences = ["$s10Foundation3URLV14resourceValues7forKeysAA011URLResourceD0VShySo16NSURLResourceKeyaG_tKF"]
+    for symbol in ["$s10Foundation3URLV14resourceValues7forKeysAA011URLResourceD0VShySo16NSURLResourceKeyaG_tKF",
+                   "$sSo12NSURLSessionC10FoundationE4data4from8delegateAC4DataV_So13NSURLResponseCtAC3URLV_So0A12TaskDelegate_pSgtYaKF",
+                   "$sSo12NSURLSessionC10FoundationE8download3for8delegateAC3URLV_So13NSURLResponseCtAC10URLRequestV_So0A12TaskDelegate_pSgtYaKF",
+                   "$s10Foundation3URLV13resourceBytesAC05AsyncD0Vvg"] {
+        external.compilerReferences = [symbol]
+        graph.functions["package"] = external
+        #expect(blocker(graph) != nil)
+        separate.functions["package"] = external
+        #expect(blocker(separate) == nil)
+    }
+    external.compilerReferences = []
+    external.dynamicDeclarations = ["URLSession.dataTask"]
     graph.functions["package"] = external
     #expect(blocker(graph) != nil)
+    external.dynamicDeclarations = ["URLSession.shared"]
+    external.dynamicCallSignatures = ["objc_method URLSession.shared!getter.foreign : (URLSession.Type) -> () -> URLSession"]
+    graph.functions["package"] = external
+    #expect(blocker(graph) == nil)
     let metadata = parse("func read(_ url: URL) { _ = try? url.resourceValues(forKeys: [.fileSizeKey]) }")
     #expect(metadata.ownershipFileObservations == metadata.units.map(\.region))
     #expect(inputs.record(base: base, head: parse("func testDay() {}"), path: path) != nil)
