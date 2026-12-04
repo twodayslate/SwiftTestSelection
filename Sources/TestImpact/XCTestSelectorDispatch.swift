@@ -355,6 +355,7 @@ enum XCTestSelectorDispatch {
     static func compilerBlocker(for test: String, graph: DependencyGraph,
                                 predicateSites: [String: Set<String>] = [:],
                                 codingSites: [String: Set<String>] = [:],
+                                noncopyingArrayModules: Set<String> = [],
                                 expectationOwners: [String: Set<SourceRegion>] = [:],
                                 fileInputs: XCTestSourceFileAccess.RunnerInputs? = nil) -> String? {
         var pending = (graph.tests[test] ?? []).sorted()
@@ -396,7 +397,8 @@ enum XCTestSelectorDispatch {
                                                           "NSMutableOrderedSet.sort"]) {
                 return "Compiled exclusion can invoke a selector through key-value coding in " + node.name
             }
-            if XCTestFoundationCallbacks.mayInvokeCallback(node, verifiedCodingSites: codingSites[node.module] ?? []) {
+            if XCTestFoundationCallbacks.mayInvokeCallback(node, verifiedCodingSites: codingSites[node.module] ?? [],
+                noncopyingArrays: noncopyingArrayModules.contains(node.module)) {
                 return "Compiled exclusion can invoke a Foundation callback through " + node.name
             }
             if consumesExpectation(node), !node.regions.contains(where: { region in
@@ -628,9 +630,11 @@ enum XCTestSelectorDispatch {
         guard let graph = current.dependencies else { return "Missing compiled XCTest selector evidence." }
         let codingSites = XCTestFoundationCallbacks.verifiedSites(base: base, head: current.sources, keys: keys,
             imports: graph.compilerImplicitImports)
+        let noncopyingArrayModules = XCTestFoundationCallbacks.noncopyingArrayModules(base: base, head: current.sources,
+            keys: keys, imports: graph.compilerImplicitImports)
         for test in excluded.sorted() {
             retainedByRuntime[test] = compilerBlocker(for: test, graph: graph, predicateSites: predicateSites, codingSites: codingSites,
-                expectationOwners: expectationOwners, fileInputs: fileInputs)
+                noncopyingArrayModules: noncopyingArrayModules, expectationOwners: expectationOwners, fileInputs: fileInputs)
         }
         return nil
     }

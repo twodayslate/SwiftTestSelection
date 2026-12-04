@@ -232,13 +232,30 @@ enum SDKReceiverContracts {
         case elementEquality, elementOrdering, iteration, equality, ordering, set, dictionaryKey, dictionaryEquality, collectionValue
     }
 
+    private enum CollectionProtocol: String, CaseIterable {
+        case sequence = "ST", collection = "Sl", bidirectional = "SK", randomAccess = "Sk", mutable = "SM", rangeReplaceable = "Sm"
+
+        var prefix: String { "$s" + rawValue + "s" }
+
+        func allows(_ receiver: String) -> Bool {
+            let arrays: Set<String> = ["Array", "ArraySlice", "ContiguousArray"]
+            switch self {
+            case .sequence, .collection: return true // traversalTypes has already verified storage and range bounds.
+            case .bidirectional: return arrays.union(["String", "Substring", "Range", "ClosedRange"]).contains(receiver)
+            case .randomAccess: return arrays.union(["Range", "ClosedRange"]).contains(receiver)
+            case .mutable: return arrays.contains(receiver) || receiver == "Dictionary.Values"
+            case .rangeReplaceable: return arrays.union(["String", "Substring"]).contains(receiver)
+            }
+        }
+    }
+
     /// Standard-library ABI substitutions identify the receiver and extension's
     /// conformance even when an older capture contains only the symbol and its
     /// generic apply operands. Group by those constraints, independently of the
     /// method name (contains, firstIndex, elementsEqual, sorted, and others).
     private static func collectionWitness(_ symbol: String) -> CollectionWitness? {
-        let collections = ["$sSTs", "$sSls", "$sSKs", "$sSks", "$sSMs", "$sSms"] // Sequence and Collection protocols
-        for prefix in collections where symbol.hasPrefix(prefix) {
+        for requirement in CollectionProtocol.allCases where symbol.hasPrefix(requirement.prefix) {
+            let prefix = requirement.prefix
             let extensionContext = symbol.dropFirst(prefix.count)
             if extensionContext.hasPrefix("SQ7ElementRpzrlE") || extensionContext.hasPrefix("SH7ElementRpzrlE") { return .elementEquality }
             if extensionContext.hasPrefix("SL7ElementRpzrlE") || extensionContext.hasPrefix("SkRzSL7ElementSTRpzrlE") { return .elementOrdering }
@@ -276,23 +293,34 @@ enum SDKReceiverContracts {
         comparisonConsumers.contains(symbol) || sequenceInitializers.contains(symbol) || symbol == stringSequenceInitializer || collectionWitness(symbol) != nil
     }
 
-    static let comparisonBindingNames = bindingNames.union(nestedBindingNames).union(["ArraySlice", "ContiguousArray"])
+    static let comparisonBindingNames = bindingNames.union(nestedBindingNames).union(["ArraySlice", "ContiguousArray", "SystemRandomNumberGenerator", "Swift"])
     static let dictionaryViewNames: Set<String> = ["Keys", "Values"]
 
     private static func collectionTypeNames(_ arguments: String, for symbol: String, witness: CollectionWitness,
                                             formattingExtensions: Set<String>?) -> Set<String>? {
         guard let operands = typeComponents(arguments[...]), let first = operands.first else { return nil }
-        // Sequence identity alone does not prove a RangeReplaceableCollection
-        // witness. A project can supply that conformance for another SDK type.
-        if symbol.hasPrefix("$sSms") {
-            guard let receiver = traversalTypes(first),
-                  ["Array", "ArraySlice", "ContiguousArray", "String", "Substring"].contains(receiver.first) else { return nil }
+        // Each SDK protocol must already have its own built-in conformance.
+        // A project can add MutableCollection to Set, or RandomAccessCollection
+        // to String, without changing the receiver's nominal SDK identity.
+        let receiverProtocol = CollectionProtocol.allCases.first { symbol.hasPrefix($0.prefix) }
+        if let receiverProtocol {
+            guard let receiver = traversalTypes(first), receiverProtocol.allows(receiver.first),
+                  CollectionProtocol.allCases.filter({ symbol.contains($0.rawValue + "Rz") })
+                    .allSatisfy({ $0.allows(receiver.first) }) else { return nil }
         }
         // Only constraints in the member signature introduce another operand.
         // MutableCollection.sort() constrains Self to RandomAccessCollection.
         let member = symbol.range(of: "rlE").map { symbol[$0.upperBound...] } ?? symbol[...]
-        let sequenceOperand = ["STR", "SlR", "SKR", "SkR", "SMR", "SXR"].contains(where: member.contains)
+        let sequenceProtocols = CollectionProtocol.allCases.filter { member.contains($0.rawValue + "Rd") }
+        let sequenceOperand = !sequenceProtocols.isEmpty || member.contains("SXRd")
+        let randomOperand = member.contains("SGRd")
         var names = Set<String>()
+        if randomOperand {
+            guard !sequenceOperand, operands.count == 2, let generator = parsedTypes(String(operands[1])),
+                  generator.parameters.count == 1,
+                  generator.parameters[0].scalar(in: ["SystemRandomNumberGenerator", "Swift.SystemRandomNumberGenerator"]) else { return nil }
+            names.formUnion(generator.names)
+        }
         let sequences: ArraySlice<Substring>
         switch witness {
         case .elementEquality, .elementOrdering:
@@ -320,8 +348,9 @@ enum SDKReceiverContracts {
                   witness == .ordering ? type.scalar(in: comparableScalars) : closedEquality(type) else { return nil }
             return types.names
         }
-        for sequence in sequences {
-            guard let types = traversalTypes(sequence, requiring: witness) else { return nil }
+        for index in sequences.indices {
+            guard let types = traversalTypes(sequences[index], requiring: witness),
+                  (index == 0 && receiverProtocol != nil) || sequenceProtocols.allSatisfy({ $0.allows(types.first) }) else { return nil }
             names.formUnion(types.names)
         }
         return names

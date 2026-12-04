@@ -152,7 +152,10 @@ import Testing
         func testCopyItems() { _ = NSArray(array: [Model()], copyItems: true) }
         func testSetHash() { let set = NSMutableSet(); set.add(Model()); _ = set.contains(Model()) }
         func testSetInit() { _ = NSSet(array: [Model()]) }
+        func testHashTable() { let table = NSHashTable<Model>.weakObjects(); table.add(Model()); _ = table.contains(Model()) }
+        func testMapTable() { let table = NSMapTable<Model, NSString>.strongToStrongObjects(); table.setObject("value", forKey: Model()); _ = table.object(forKey: Model()) }
         func testArrayEquality() { _ = NSArray(array: [Model()]).contains(Model()) }
+        func testArrayValue() { _ = NSArray(array: [1, 2]).count; _ = NSMutableArray(array: [Model()]).count }
         func testLocalizedError() { let error: Error = ReceiptError(); _ = error.localizedDescription }
         func testQueue() { OperationQueue().addOperation(Work()) }
         func testBatch() { OperationQueue().addOperations([Work()], waitUntilFinished: true) }
@@ -175,11 +178,14 @@ import Testing
             let value: Int = 3
             _ = try JSONEncoder().encode(value)
         }
-        func testIndependent() { _ = OperationQueue().operationCount; _ = NSMutableSet().count; _ = NSArray().count }
+        func testIndependent() {
+            _ = OperationQueue().operationCount; _ = NSMutableSet().count; _ = NSArray().count
+            _ = NSHashTable<Model>.weakObjects().count; _ = NSMapTable<Model, NSString>.strongToStrongObjects().count
+        }
     }
     """
     let path = "Cases.swift", id = "UI:" + path
-    let methods = ["Copy", "MutableCopy", "CopyKey", "CopyItems", "SetHash", "SetInit", "ArrayEquality", "LocalizedError", "Queue", "Batch", "Archive", "Unarchive", "KeyedModel", "Mixed", "Encode", "Configured", "Stock", "Independent"]
+    let methods = ["Copy", "MutableCopy", "CopyKey", "CopyItems", "SetHash", "SetInit", "HashTable", "MapTable", "ArrayEquality", "ArrayValue", "LocalizedError", "Queue", "Batch", "Archive", "Unarchive", "KeyedModel", "Mixed", "Encode", "Configured", "Stock", "Independent"]
     let tests = methods.map { "UI/Cases/test" + $0 + "()" }
     let current = try boundaryGraph([path: source], tests: tests, root: root)
     let graph = try #require(current.dependencies)
@@ -211,6 +217,71 @@ import Testing
     #expect(XCTestSelectorDispatch.compilerBlocker(for: stock, graph: graph, codingSites: ["UI": changed]) != nil)
     let renamed = historical(source.replacingOccurrences(of: "final class Cases", with: "final class OtherCases"))
     #expect(XCTestSelectorDispatch.compilerBlocker(for: stock, graph: graph, codingSites: ["UI": renamed]) != nil)
+}
+
+@Test func foundationNoncopyingArraysRequireBridgeFreeRevisions() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = """
+    import XCTest
+    final class Model: NSObject, NSCopying {
+        func copy(with zone: NSZone?) -> Any { self }
+    }
+    final class Cases: XCTestCase {
+        func testArray() { _ = NSArray(array: [1, 2]).count; _ = NSMutableArray(array: [Model()]).count }
+    }
+    """
+    let path = "Cases.swift", key = "UI:" + path, test = "UI/Cases/testArray()"
+    let current = try boundaryGraph([path: source], tests: [test], root: root)
+    let graph = try #require(current.dependencies)
+    func modules(_ base: [String: SwiftSourceSnapshot], _ head: [String: SwiftSourceSnapshot], _ imports: [String: Set<String>]? = nil) -> Set<String> {
+        XCTestFoundationCallbacks.noncopyingArrayModules(base: base, head: head, keys: [key],
+            imports: imports ?? graph.compilerImplicitImports)
+    }
+    let verified = modules(current.sources, current.sources)
+    #expect(verified == ["UI"])
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph, noncopyingArrayModules: verified) == nil)
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph)?.contains("Foundation callback") == true)
+    for declaration in ["typealias Bridge = Swift._ObjectiveCBridgeable", "protocol Bridge: Foundation.ReferenceConvertible {}",
+                        "struct Bridge: CustomNSError {}"] {
+        let old = [key: SwiftSourceSnapshot.parse(source + "\n" + declaration, path: path, module: "UI")]
+        #expect(modules(old, current.sources).isEmpty)
+        #expect(modules(current.sources, old).isEmpty)
+    }
+    var legacy = current.sources
+    legacy[key]?.identifierNames = nil
+    #expect(modules(legacy, current.sources).isEmpty)
+    #expect(modules(current.sources, current.sources, ["UI": ["UnreviewedModule"]]).isEmpty)
+
+    let bridgeSource = """
+    import XCTest
+    typealias BridgeProtocol = Swift._ObjectiveCBridgeable
+    struct Model: BridgeProtocol {
+        typealias _ObjectiveCType = NSString
+        func _bridgeToObjectiveC() -> NSString { "value" }
+        static func _forceBridgeFromObjectiveC(_ source: NSString, result: inout Model?) { result = Model() }
+        static func _conditionallyBridgeFromObjectiveC(_ source: NSString, result: inout Model?) -> Bool { result = Model(); return true }
+        static func _unconditionallyBridgeFromObjectiveC(_ source: NSString?) -> Model { Model() }
+    }
+    final class Cases: XCTestCase {
+        func testArray() { _ = NSArray(array: [Model()]).count }
+    }
+    """
+    let bridging = try boundaryGraph([path: bridgeSource], tests: [test], root: root)
+    let bridgeGraph = try #require(bridging.dependencies)
+    let rejected = modules(bridging.sources, bridging.sources, bridgeGraph.compilerImplicitImports)
+    #expect(rejected.isEmpty)
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: test, graph: bridgeGraph,
+        noncopyingArrayModules: rejected)?.contains("Foundation callback") == true)
+
+    let releasing = try boundaryGraph([path: source.replacingOccurrences(of: "func copy(with", with: "deinit {}\n    func copy(with")],
+        tests: [test], root: root)
+    let releaseGraph = try #require(releasing.dependencies)
+    let releaseModules = modules(releasing.sources, releasing.sources, releaseGraph.compilerImplicitImports)
+    #expect(releaseModules.isEmpty)
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: test, graph: releaseGraph,
+        noncopyingArrayModules: releaseModules)?.contains("Foundation callback") == true)
 }
 
 @Test func elementFormatPredicatesRequireAnSDKAttribute() throws {

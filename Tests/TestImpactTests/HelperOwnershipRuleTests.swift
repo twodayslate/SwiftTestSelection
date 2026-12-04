@@ -284,6 +284,8 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
         (copy, "T, ContiguousArray<T>", "Int, ProbeSequence"),
         ("$sSmsE2peoiyyxz_qd__tSTRd__7ElementQyd__ABRtzlFZ", "Array<Int>, Array<Int>", "Array<Int>, ProbeSequence"),
         ("$sSmsE14removeSubrangeyyqd__SXRd__5BoundQyd__5IndexRtzlF", "Array<Int>, Range<Int>", "Array<Int>, ProjectRange"),
+        ("$sSMsE6swapAtyy5IndexQz_ACtF", "Array<Int>", "Set<Int>"),
+        ("$sSMsSkRzrlE7shuffle5usingyqd__z_tSGRd__lF", "Array<Int>, SystemRandomNumberGenerator", "Array<Int>, ProjectGenerator"),
         ("$sSSySSxcSTRzSJ7ElementRtzlufC", "Array<Character>", "CharacterSequence"),
         ("$sSTsE8contains5whereS2b7ElementQzKXE_tKF", "Array<SourceProbe>", "ProjectSequence<Int>"),
         ("$sSh8containsySbxF", "Int", "SourceProbe"),
@@ -327,7 +329,45 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     #expect(try blocker([stringSequence], [stringSequence + "\tArray<Character>"], shadow: "struct String {}") != nil)
     let concatenate = "$sSmsE2peoiyyxz_qd__tSTRd__7ElementQyd__ABRtzlFZ"
     #expect(try blocker([concatenate], [concatenate + "\tSet<Int>, Array<Int>"]) != nil)
+    let shuffle = "$sSMsSkRzrlE7shuffle5usingyqd__z_tSGRd__lF"
+    #expect(try blocker([shuffle], [shuffle + "\tArray<Int>, SystemRandomNumberGenerator"], shadow: "struct SystemRandomNumberGenerator {}") != nil)
+    #expect(try blocker([shuffle], [shuffle + "\tSet<Int>, SystemRandomNumberGenerator"]) != nil)
+    #expect(try blocker([shuffle], [shuffle + "\tArray<Int>"]) != nil)
     #expect(try blocker([equal], [equal + "\tString"], sites: [equal + "\tSourceProbe\tTests.swift:2"]) != nil)
+}
+
+@Test func collectionCallbacksAuthenticateCompilerCapturedProtocolRoles() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = """
+    import XCTest
+    struct Generator: RandomNumberGenerator { mutating func next() -> UInt64 { 0 } }
+    extension Set: @retroactive MutableCollection {
+        public subscript(position: Index) -> Element { get { first! } set {} }
+    }
+    final class Cases: XCTestCase {
+        func testProjectGenerator() { var a = [1, 2]; var g = Generator(); a.shuffle(using: &g) }
+        func testProjectMutable() { var a: Set<Int> = [1, 2]; a.swapAt(a.startIndex, a.index(after: a.startIndex)) }
+        func testStockGenerator() { var a = [1, 2]; var g = SystemRandomNumberGenerator(); a.shuffle(using: &g) }
+        func testStockMutable() { var a = [1, 2]; a.swapAt(0, 1) }
+        func testStockValues() { var a = [1: 2, 3: 4].values; a.swapAt(a.startIndex, a.index(after: a.startIndex)) }
+        func testStockSequence() { _ = Set([1, 2]).sorted() }
+    }
+    """
+    let path = "Cases.swift", key = "UI:" + path
+    let methods = ["ProjectGenerator", "ProjectMutable", "StockGenerator", "StockMutable", "StockValues", "StockSequence"]
+    let tests = methods.map { "UI/Cases/test" + $0 + "()" }
+    let current = try boundaryGraph([path: source], tests: tests, root: root)
+    let graph = try #require(current.dependencies), file = try #require(current.sources[key])
+    let formatting = XCTestSourceFileAccess.RunnerInputs.formattingExtensionTypes(in: [[key: file]], runnerKeys: [key])
+    var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["UI"], formattingExtensions: formatting)
+    try #require(inputs.record(base: file, head: file, path: path) == nil)
+    for (method, test) in zip(methods, tests) {
+        let reason = XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph, fileInputs: inputs)
+        if method.hasPrefix("Project") { #expect(reason?.contains("protocol witness") == true, "\(method): \(reason ?? "")") }
+        else { #expect(reason == nil, "\(method): \(reason ?? "")") }
+    }
 }
 
 @Test func dictionaryViewWitnessesBindTheNestedTypeAcrossRevisions() throws {
@@ -1332,6 +1372,13 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     let nested = parse("enum LocalViewDefinitions { final class Worker {} }")
     let nestedUse = parse("private typealias WorkerAlias = LocalViewDefinitions.Worker; extension WorkerAlias: ReviewIterator {}")
     #expect(OwnershipTypeIndex([classes, nested, nestedUse], module: "UI").conformingTypes() == ["UI.LocalViewDefinitions.Worker"])
+    let nestedOwner = parse("private typealias HostAlias = LocalViewDefinitions; extension HostAlias.Worker: ReviewIterator {}")
+    #expect(OwnershipTypeIndex([classes, nested, nestedOwner], module: "UI").conformingTypes() == ["UI.LocalViewDefinitions.Worker"])
+    let moduleOwner = parse("private typealias HostAlias = UI.LocalViewDefinitions; extension HostAlias.Worker: ReviewIterator {}")
+    #expect(OwnershipTypeIndex([classes, nested, moduleOwner], module: "UI").conformingTypes() == ["UI.LocalViewDefinitions.Worker"])
+    let privateOwner = parse("private typealias HostAlias = LocalViewDefinitions")
+    let otherFile = SwiftSourceSnapshot.parse("extension HostAlias.Worker: ReviewIterator {}", path: "Other.swift", module: "UI")
+    #expect(OwnershipTypeIndex([classes, nested, privateOwner, otherFile], module: "UI").conformingTypes() == nil)
     let reviewedAlias = parse("private typealias WorkerAlias = UI.Reviewed; extension WorkerAlias: ReviewIterator {}")
     #expect(OwnershipTypeIndex([classes, reviewedAlias], module: "UI").conformingTypes() == ["UI.Reviewed"])
     let cycle = parse("typealias First = Second.Worker; typealias Second = First.Worker; extension First: ReviewIterator {}")

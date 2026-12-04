@@ -261,7 +261,7 @@ struct OwnershipTypeIndex {
         if name.hasPrefix(module + "."), types.contains(module + "." + module) { return nil }
         if name.split(separator: ".").contains(where: { aliases.contains(String($0)) }) {
             let local = String(qualified.dropFirst(module.count + 1))
-            guard !local.contains("."), !aliases.contains(module), !types.contains(module + "." + module),
+            guard !aliases.contains(module), !types.contains(module + "." + module),
                   hasBindingInventory else { return nil }
             return resolveAlias(local, from: file)
         }

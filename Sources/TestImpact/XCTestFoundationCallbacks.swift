@@ -20,12 +20,18 @@ enum XCTestFoundationCallbacks {
     private static let codingMethods: Set<String> = ["decodeObject", "decodeTopLevelObject", "encodeObject",
         "encodeRootObject", "encodeConditionalObject", "encodeBycopyObject", "encodeByrefObject"]
     private static let codingOwners: Set<String> = ["NSCoder", "NSKeyedArchiver", "NSKeyedUnarchiver"]
+    private static let arrayCollections: Set<String> = ["NSArray", "NSMutableArray"]
     private static let objectCollections: Set<String> = ["NSArray", "NSMutableArray", "NSDictionary", "NSMutableDictionary",
-        "NSSet", "NSMutableSet", "NSCountedSet", "NSOrderedSet", "NSMutableOrderedSet"]
-    private static let collectionValueMethods: Set<String> = ["count", "init", "class", "superclass", "capacity"]
+        "NSSet", "NSMutableSet", "NSCountedSet", "NSOrderedSet", "NSMutableOrderedSet", "NSHashTable", "NSMapTable"]
+    private static let collectionValueMethods: Set<String> = ["count", "class", "superclass", "capacity", "weakObjects",
+        "strongToStrongObjects", "strongToWeakObjects", "weakToStrongObjects", "weakToWeakObjects"]
     private static let collectionInitializerSymbols = objectCollections.flatMap { owner in
         let prefix = "$sSo" + String(owner.count) + owner + "C"
-        return ["array", "objects", "object", "set", "dictionary", "orderedSet"].map { prefix + String($0.count) + $0 }
+        // Noncopying arrays still bridge their elements. Those overloads have
+        // a separate source-module proof below; copyItems always needs coverage.
+        let members = arrayCollections.contains(owner) ? ["5array9copyItems", "5coder"] :
+            ["array", "objects", "object", "set", "dictionary", "orderedSet", "coder"].map { String($0.count) + $0 }
+        return members.map { prefix + $0 }
     }
     private static let codingOverlays: [String: [String]] = [
         "NSCoder": ["decodeObject", "decodeTopLevelObject", "decodeArrayOfObjects", "decodeDictionary"],
@@ -142,7 +148,31 @@ enum XCTestFoundationCallbacks {
         return result
     }
 
-    static func mayInvokeCallback(_ node: FunctionNode, verifiedCodingSites sites: Set<String>) -> Bool {
+    /// An erased [Any] argument hides its element witnesses from SIL. Permit
+    /// noncopying array constructors only when both complete runner revisions
+    /// rule out project bridging and element destruction, including aliases
+    /// and refining protocols. Erased element releases can hide deinitializers.
+    static func noncopyingArrayModules(base: [String: SwiftSourceSnapshot], head: [String: SwiftSourceSnapshot],
+                                      keys: Set<String>, imports: [String: Set<String>]?) -> Set<String> {
+        let bridgingProtocols: Set<String> = ["_ObjectiveCBridgeable", "ReferenceConvertible", "Error", "LocalizedError",
+            "CustomNSError", "RecoverableError", "_ObjectiveCBridgeableError", "_BridgedNSError", "_BridgedStoredNSError"]
+        let modules = Dictionary(grouping: keys) { String($0.prefix { $0 != ":" }) }
+        return Set(modules.compactMap { module, files in
+            guard imports?[module]?.isSubset(of: SDKTestHelperSyntax.trustedCallerModules) == true,
+                  files.allSatisfy({ key in
+                      [base[key], head[key]].allSatisfy { source in
+                          guard let source, source.helperImportsLocal == true, source.helperDeclarationsComplete == true,
+                                let names = source.identifierNames, names.isDisjoint(with: bridgingProtocols),
+                                let members = source.dispatchMembers,
+                                !members.contains(where: { $0.hasSuffix(".deinit") }) else { return false }
+                          return source.units.allSatisfy { $0.receiverUnsupportedImports?.isEmpty == true }
+                      }
+                  }) else { return nil }
+            return module
+        })
+    }
+
+    static func mayInvokeCallback(_ node: FunctionNode, verifiedCodingSites sites: Set<String>, noncopyingArrays: Bool = false) -> Bool {
         if !node.dynamicDeclarations.isDisjoint(with: callbacks) { return true }
         for decl in node.dynamicDeclarations {
             let parts = decl.split(separator: ".", maxSplits: 1).map(String.init)
@@ -155,7 +185,11 @@ enum XCTestFoundationCallbacks {
             // argument such as an equality check against another collection.
             if objectCollections.contains(parts[0]) {
                 if parts[1] == "init" {
-                    if mayUseArgument("Any", in: decl, node: node) || mayUseArgument("NSCopying", in: decl, node: node) { return true }
+                    if mayUseArgument("NSCoder", in: decl, node: node) { return true }
+                    if arrayCollections.contains(parts[0]) {
+                        if mayUseArgument("Bool", in: decl, node: node) ||
+                            (!noncopyingArrays && mayUseArgument("Any", in: decl, node: node)) { return true }
+                    } else if mayUseArgument("Any", in: decl, node: node) || mayUseArgument("NSCopying", in: decl, node: node) { return true }
                 } else if !collectionValueMethods.contains(parts[1]) { return true }
             }
             if coders[decl] != nil, !verifiedCoder(decl, node: node, sites: sites) { return true }
@@ -163,7 +197,10 @@ enum XCTestFoundationCallbacks {
         return (node.compilerReferences ?? node.dependencies).contains { symbol in
             coderMethodSymbols.contains(where: symbol.hasPrefix) || codingOverlaySymbols.contains(where: symbol.hasPrefix) ||
                 symbol == "$ss5ErrorP10FoundationE20localizedDescriptionSSvg" ||
-                collectionInitializerSymbols.contains(where: symbol.hasPrefix)
+                collectionInitializerSymbols.contains(where: symbol.hasPrefix) ||
+                (!noncopyingArrays && arrayCollections.contains { owner in
+                    symbol.hasPrefix("$sSo" + String(owner.count) + owner + "C5array")
+                })
         }
     }
 
