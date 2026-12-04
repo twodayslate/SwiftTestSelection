@@ -9,6 +9,7 @@ import Foundation
 /// protocol dispatch on an arbitrary user type is not a trusted primitive.
 enum SDKReceiverContracts {
     static let objectBridge = "$ss27_bridgeAnythingToObjectiveCyyXlxlF"
+    static let arrayBridge = "$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF"
     static let unreachableNil = "@unreachable-literal-nil"
     // Concrete SDK values and XCTest assertions. Explicit callback references stay in the caller graph.
     static let primitives: Set<String> = [
@@ -120,7 +121,7 @@ enum SDKReceiverContracts {
         // static (extension in Foundation):Swift.Dictionary._unconditionallyBridgeFromObjectiveC(__C.NSDictionary?) -> [A : B]
         "$sSD10FoundationE36_unconditionallyBridgeFromObjectiveCySDyxq_GSo12NSDictionaryCSgFZ",
         // (extension in Foundation):Swift.Array._bridgeToObjectiveC() -> __C.NSArray
-        "$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF",
+        arrayBridge,
         // Swift.Optional.map<A, B where A1: Swift.Error, B1: ~Swift.Copyable>((A) throws(A1) -> B1) throws(A1) -> B1?
         "$sSq3mapyqd_0_Sgqd_0_xqd__YKXEqd__YKs5ErrorRd__Ri_d_0_r0_lF",
         // Swift._bridgeAnythingToObjectiveC<A>(A) -> Swift.AnyObject
@@ -175,6 +176,7 @@ enum SDKReceiverContracts {
 
     static let declarations = primitives.union(transport).union(collections).union(values)
     static let generic = transport.union(collections).union(values)
+    private static let objectiveCBridges = Set(transport.filter { $0 == objectBridge || $0.contains("bridgeToObjectiveC") })
     /// These SDK bodies can format a caught Error through runtime protocols.
     /// Default-message closures do not evaluate or catch input expressions.
     static let errorFormatting = Set(declarations.filter {
@@ -315,7 +317,7 @@ enum SDKReceiverContracts {
     /// A direct function reference to print is not an edge to the printed
     /// value's TextOutputStreamable/description/reflection implementation.
     static func consumesRuntimeWitness(_ symbol: String) -> Bool {
-        consumesComparisonWitness(symbol) || consumesFormattingWitness(symbol) || symbol == hasherCombine ||
+        consumesComparisonWitness(symbol) || consumesFormattingWitness(symbol) || symbol == hasherCombine || objectiveCBridges.contains(symbol) ||
             erasedWitnessConsumers.contains(where: symbol.hasPrefix) ||
             // SDK varargs APIs erase the encoding witness into [any CVarArg].
             // Constructing a project argument is not an edge to its encoding
@@ -403,6 +405,12 @@ enum SDKReceiverContracts {
     /// These SDK implementations call a conformance without a direct SIL edge
     /// from the caller. Its printed substitution still requires a source binding.
     static func runtimeWitnessTypeNames(_ arguments: String, for symbol: String, formattingExtensions: Set<String>?) -> Set<String>? {
+        // Bridging Any, Error or collection elements can discover CustomNSError,
+        // LocalizedError or _ObjectiveCBridgeable inside the runtime. Reuse the
+        // closed bridge contract; erasure is not a witness proof.
+        if objectiveCBridges.contains(symbol) {
+            return allows(arguments, for: symbol) ? requiredTypeIdentities(arguments, for: symbol) : nil
+        }
         if symbol == hasherCombine || containerDescriptions[symbol] != nil {
             guard let types = parsedTypes(arguments), types.parameters.count == 1,
                   closedEquality(types.parameters[0]) else { return nil }

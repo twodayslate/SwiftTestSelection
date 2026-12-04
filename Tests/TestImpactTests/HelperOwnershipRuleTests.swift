@@ -92,10 +92,11 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
         #expect(!XCTestSourceFileAccess.mayReadExternalFile(external, in: graph))
         #expect(blocker(graph)?.contains("Foundation callback") == true)
     }
-    for symbol in ["$sSo17CGDataProviderRefa4dataABSgSo06CFDataC0a_tcfCTo"] {
+    for symbol in ["$sSo17CGDataProviderRefa4dataABSgSo06CFDataC0a_tcfCTo", "CGDataProviderCreateWithCFData"] {
         external.compilerReferences = [symbol]
         graph.functions["package"] = external
-        #expect(blocker(graph) == nil)
+        #expect(!XCTestSourceFileAccess.mayReadExternalFile(external, in: graph))
+        #expect(blocker(graph)?.contains("Foundation callback") == true)
     }
     external.compilerReferences = []
     external.dynamicDeclarations = ["URLSession.dataTask"]

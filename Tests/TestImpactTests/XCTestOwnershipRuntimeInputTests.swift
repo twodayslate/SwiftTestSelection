@@ -260,6 +260,102 @@ import Testing
     }
 }
 
+@Test func foundationValueAndErrorBridgesRetainPrimitiveCallbacks() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = """
+    import XCTest
+    import CoreGraphics
+    func observeSource() { _ = try? String(contentsOfFile: #filePath, encoding: .utf8) }
+    final class SourceString: NSString {
+        override var length: Int { observeSource(); return 1 }
+        override func character(at index: Int) -> unichar { observeSource(); return 65 }
+    }
+    final class SourceData: NSData {
+        private let storage: UnsafeMutablePointer<UInt8>
+        override init() { storage = .allocate(capacity: 1); storage.initialize(to: 0); super.init() }
+        required init?(coder: NSCoder) { fatalError() }
+        override var length: Int { observeSource(); return 1 }
+        override var bytes: UnsafeRawPointer { observeSource(); return UnsafeRawPointer(storage) }
+    }
+    struct SourceError: CustomNSError {
+        static var errorDomain: String { observeSource(); return "review" }
+        var errorCode: Int { observeSource(); return 1 }
+        var errorUserInfo: [String: Any] { observeSource(); return [:] }
+    }
+    struct SourceLocalizedError: LocalizedError {
+        var errorDescription: String? { observeSource(); return "review" }
+    }
+    struct SourceBridgedError: _ObjectiveCBridgeableError {
+        init?(_bridgedNSError error: NSError) { observeSource() }
+    }
+    func bridge(_ error: NSError) {
+        let result = UnsafeMutablePointer<SourceBridgedError>.allocate(capacity: 1)
+        _ = Foundation._bridgeNSErrorToError(error, out: result)
+    }
+    func discard(_ error: any Error) {}
+    final class Cases: XCTestCase {
+        func testStringEquality() { let value: NSString = SourceString(); _ = value.isEqual(to: "A") }
+        func testStringComparison() { let value: NSString = SourceString(); _ = value.compare("A") }
+        func testDataEquality() { let value: NSData = SourceData(); _ = value.isEqual(to: Data([0])) }
+        func testDataProvider() { _ = CGDataProvider(data: unsafeBitCast(SourceData(), to: CFData.self)) }
+        func testErrorBridge() { let error: any Error = SourceError(); _ = error as NSError }
+        func testRuntimeErrorBridge() { _ = Swift._bridgeErrorToNSError(SourceError()) }
+        func testLocalizedErrorBridge() { let error: any Error = SourceLocalizedError(); _ = error as NSError }
+        func testGenericErrorBridge() { bridge(NSError(domain: "review", code: 1)) }
+        func testErasedErrorBridge() { let error: any Error = SourceError(); _ = error as AnyObject }
+        func testErasedAnyBridge() { let error: Any = SourceError(); _ = error as AnyObject }
+        func testArrayBridge() { let errors = [SourceError()]; _ = errors as NSArray }
+        func testDictionaryBridge() { let errors = ["error": SourceError()]; _ = errors as NSDictionary }
+        func testLiteralArrayBridge() { _ = [SourceError()] as NSArray }
+        func testLiteralDictionaryBridge() { _ = ["error": SourceError()] as NSDictionary }
+        func testNoncopyingArrayBridge() { _ = NSArray(array: [SourceError()]) }
+        func testNoncopyingMutableArrayBridge() { _ = NSMutableArray(array: [SourceError()]) }
+        func testPredicateBridge() { _ = XCTNSPredicateExpectation(predicate: NSPredicate(value: true), object: SourceError()) }
+        func testIndependent() {
+            discard(SourceError()); _ = "A".lowercased(); _ = ["a": 1].keys.sorted()
+            _ = 1 as AnyObject; _ = ["a": 1] as AnyObject
+            let array = [1]; _ = array as NSArray
+            let dictionary = ["a": 1]; _ = dictionary as NSDictionary
+        }
+    }
+    """
+    let methods = ["StringEquality", "StringComparison", "DataEquality", "DataProvider", "ErrorBridge", "RuntimeErrorBridge", "LocalizedErrorBridge", "GenericErrorBridge", "ErasedErrorBridge", "ErasedAnyBridge", "ArrayBridge", "DictionaryBridge", "LiteralArrayBridge", "LiteralDictionaryBridge", "NoncopyingArrayBridge", "NoncopyingMutableArrayBridge", "PredicateBridge", "Independent"]
+    let tests = methods.map { "UI/Cases/test" + $0 + "()" }
+    let captured = try boundaryGraph(["Cases.swift": source], tests: tests, root: root)
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let graph = try #require(current.dependencies)
+        let snapshot = try #require(current.sources["UI:Cases.swift"])
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: ["Cases.swift"], repositoryModules: ["UI"], formattingExtensions: [])
+        try #require(inputs.record(base: snapshot, head: snapshot, path: "Cases.swift") == nil)
+        let bridge = try #require(graph.functions.values.first { $0.name == "bridge(_:)" })
+        #expect(XCTestFoundationCallbacks.mayInvokeCallback(bridge, verifiedCodingSites: []))
+        for (method, test) in zip(methods, tests) {
+            let reason = XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph, fileInputs: inputs)
+            if method == "Independent" { #expect(reason == nil) }
+            else if method == "PredicateBridge" { #expect(reason != nil) }
+            else if ["GenericErrorBridge", "ErasedErrorBridge", "ErasedAnyBridge", "ArrayBridge", "DictionaryBridge"].contains(method) {
+                #expect(reason?.contains("unverified protocol witness") == true, "\(method): \(reason ?? "")")
+            }
+            else { #expect(reason?.contains("Foundation callback") == true, "\(method): \(reason ?? "")") }
+        }
+        var legacy = graph
+        for id in legacy.functions.keys { legacy.functions[id]?.compilerReferences = nil }
+        for test in tests.dropLast() {
+            #expect(XCTestSelectorDispatch.compilerBlocker(for: test, graph: legacy, fileInputs: inputs) != nil)
+        }
+        let blob = try #require(snapshot.sourceBlobIDs?.first)
+        let evidence = HeadOnlyRuntimeSourceEvidence(baseRevision: "base", headRevision: "head", changedPaths: ["Cases.swift"],
+            sourcePaths: ["Cases.swift"], regularSourcePaths: ["Cases.swift"], sourceBlobIDs: ["Cases.swift": blob],
+            structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
+        var retained: [String: String] = [:]
+        #expect(XCTestSelectorDispatch.blocker(module: "UI", current: current, base: current.sources, evidence: evidence,
+            names: ["oldHelper"], excluded: Set(tests), retainedByRuntime: &retained) == nil)
+        #expect(Set(retained.keys) == Set(tests.dropLast()))
+    }
+}
+
 @Test func hashConsumersRequireClosedCompilerOperands() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -597,6 +693,41 @@ import Testing
     let verified = modules(current.sources, current.sources)
     #expect(verified == ["UI"])
     #expect(XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph, noncopyingArrayModules: verified) == nil)
+    var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["UI"], formattingExtensions: [])
+    let snapshot = try #require(current.sources[key])
+    try #require(inputs.record(base: snapshot, head: snapshot, path: path) == nil)
+    for archived in [current, try GraphArchive.decode(GraphArchive.encode(current))] {
+        #expect(XCTestSelectorDispatch.compilerBlocker(for: test, graph: try #require(archived.dependencies),
+            noncopyingArrayModules: verified, fileInputs: inputs) == nil)
+    }
+    let missingOrigins: [Set<String>?] = [nil, [], ["UI", "Other"]]
+    for origins in missingOrigins {
+        var shared = graph
+        for id in shared.functions.keys where XCTestFoundationCallbacks.noncopyingArrayInitializers.contains(id) {
+            shared.functions[id]?.captureModules = origins
+        }
+        #expect(XCTestSelectorDispatch.compilerBlocker(for: test, graph: shared,
+            noncopyingArrayModules: verified, fileInputs: inputs) != nil)
+    }
+    var mixed = inputs
+    mixed.repositoryModules.insert("Other")
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph,
+        noncopyingArrayModules: verified, fileInputs: mixed) != nil)
+    let otherKey = "Other:Other.swift"
+    var revisions = current.sources
+    revisions[otherKey] = SwiftSourceSnapshot.parse("import XCTest\nstruct Payload: CustomNSError {}", path: "Other.swift", module: "Other")
+    var imports = try #require(graph.compilerImplicitImports)
+    imports["Other"] = imports["UI"]
+    #expect(XCTestFoundationCallbacks.noncopyingArrayModules(base: revisions, head: revisions,
+        keys: Set(revisions.keys), imports: imports).isEmpty)
+    var plain = revisions
+    plain[otherKey] = SwiftSourceSnapshot.parse("import XCTest\nstruct Payload {}", path: "Other.swift", module: "Other")
+    #expect(XCTestFoundationCallbacks.noncopyingArrayModules(base: plain, head: plain,
+        keys: Set(plain.keys), imports: imports) == ["UI", "Other"])
+    #expect(XCTestFoundationCallbacks.noncopyingArrayModules(base: revisions, head: plain,
+        keys: Set(plain.keys), imports: imports).isEmpty)
+    #expect(XCTestFoundationCallbacks.noncopyingArrayModules(base: plain, head: revisions,
+        keys: Set(plain.keys), imports: imports).isEmpty)
     #expect(XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph)?.contains("Foundation callback") == true)
     for declaration in ["typealias Bridge = Swift._ObjectiveCBridgeable", "protocol Bridge: Foundation.ReferenceConvertible {}",
                         "struct Bridge: CustomNSError {}"] {

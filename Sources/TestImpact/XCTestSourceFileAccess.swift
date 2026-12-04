@@ -551,9 +551,10 @@ enum XCTestSourceFileAccess {
             }
         }
 
-        func hasUnverifiedRuntimeWitness(_ node: FunctionNode, in graph: DependencyGraph) -> Bool {
+        func hasUnverifiedRuntimeWitness(_ node: FunctionNode, in graph: DependencyGraph, verifiedBridges: Set<String> = []) -> Bool {
             let consumers = (node.compilerReferences ?? node.dependencies).filter { symbol in
                 guard SDKReceiverContracts.consumesRuntimeWitness(symbol) else { return false }
+                if verifiedBridges.contains(symbol) { return false }
                 if symbol.hasPrefix("$sSo11NSPredicateC10FoundationE6format"),
                    comparisonShadows?.contains("NSPredicate") == false, !node.regions.isEmpty,
                    node.regions.allSatisfy({ region in

@@ -1983,6 +1983,14 @@ accessors and retains coverage too. NSCache, Core Foundation
 object collections and toll-free-bridged value operations retain coverage
 because they can invoke project methods, including primitive accessors such
 as an `NSString` subclass's `length` getter.
+Inherited Foundation value operations, Core Graphics data-provider consumers,
+and bridges between `Error` and `NSError` require the same callback coverage.
+Erased `AnyObject` and generic collection bridges retain coverage unless their
+generic operands have verified SDK bridging implementations. Objective-C
+collection literals also require callback coverage for their erased elements.
+Forwarding initializers with erased arguments require both complete runner
+revisions to rule out project bridges across every runner module. Missing
+capture origins retain coverage.
 Nested XCTest execution, such as calling another case’s `defaultTestSuite.run()`,
 retains fallback coverage because XCTest discovers the nested entries at runtime.
 Taking a reference to a key-value lookup such as `value(forKey:)` also retains

@@ -21,8 +21,24 @@ enum XCTestFoundationCallbacks {
         "encodeRootObject", "encodeConditionalObject", "encodeBycopyObject", "encodeByrefObject"]
     private static let codingOwners: Set<String> = ["NSCoder", "NSKeyedArchiver", "NSKeyedUnarchiver"]
     private static let arrayCollections: Set<String> = ["NSArray", "NSMutableArray"]
+    static let noncopyingArrayInitializers = Set(arrayCollections.flatMap { owner in
+        let prefix = "$sSo" + String(owner.count) + owner + "C5arrayABSayypG_"
+        return [prefix + "tcfC", prefix + "tcfcTO"]
+    })
     private static let objectCollections: Set<String> = ["NSArray", "NSMutableArray", "NSDictionary", "NSMutableDictionary",
         "NSSet", "NSMutableSet", "NSCountedSet", "NSOrderedSet", "NSMutableOrderedSet", "NSHashTable", "NSMapTable", "NSCache"]
+    // Inherited SDK implementations can call a subclass's primitive accessors
+    // without a caller edge to that override (for example NSString.isEqual(to:)
+    // calls length/character(at:)). A nominal Foundation receiver is not a
+    // closed implementation, including for constructors that copy another value.
+    private static let primitiveValueOwners: Set<String> = [
+        "NSString", "NSMutableString", "NSData", "NSMutableData", "NSDate", "NSNumber", "NSDecimalNumber", "NSValue",
+        "NSAttributedString", "NSMutableAttributedString", "NSCharacterSet", "NSMutableCharacterSet",
+        "NSCalendar", "NSLocale", "NSTimeZone", "NSURL", "NSError"
+    ]
+    private static let errorBridgeSymbols = [
+        "_convertErrorToNSError", "_convertNSErrorToError", "_bridgeNSErrorToError"
+    ].map { "$s10Foundation" + String($0.utf8.count) + $0 } + ["_swift_stdlib_bridgeErrorToNSError"]
     private static let collectionValueMethods: Set<String> = ["count", "class", "superclass", "capacity", "weakObjects",
         "strongToStrongObjects", "strongToWeakObjects", "weakToStrongObjects", "weakToWeakObjects"]
     private static let collectionInitializerSymbols = objectCollections.flatMap { owner in
@@ -32,7 +48,7 @@ enum XCTestFoundationCallbacks {
         let members = arrayCollections.contains(owner) ? ["5array9copyItems", "5coder"] :
             ["array", "objects", "object", "set", "dictionary", "orderedSet", "coder"].map { String($0.count) + $0 }
         return members.map { prefix + $0 }
-    }
+    } + ["$sSo12NSDictionaryC10FoundationE17dictionaryLiteral"]
     private static let codingOverlays: [String: [String]] = [
         "NSCoder": ["decodeObject", "decodeTopLevelObject", "decodeArrayOfObjects", "decodeDictionary"],
         "NSKeyedArchiver": ["encodeEncodable"],
@@ -157,7 +173,7 @@ enum XCTestFoundationCallbacks {
         let bridgingProtocols: Set<String> = ["_ObjectiveCBridgeable", "ReferenceConvertible", "Error", "LocalizedError",
             "CustomNSError", "RecoverableError", "_ObjectiveCBridgeableError", "_BridgedNSError", "_BridgedStoredNSError"]
         let modules = Dictionary(grouping: keys) { String($0.prefix { $0 != ":" }) }
-        return Set(modules.compactMap { module, files in
+        let verified = Set<String>(modules.compactMap { module, files in
             guard imports?[module]?.isSubset(of: SDKTestHelperSyntax.trustedCallerModules) == true,
                   files.allSatisfy({ key in
                       [base[key], head[key]].allSatisfy { source in
@@ -170,6 +186,9 @@ enum XCTestFoundationCallbacks {
                   }) else { return nil }
             return module
         })
+        // Erased arguments can arrive from another runner module, independently
+        // of the module that emitted a shared SDK forwarding thunk.
+        return verified.count == modules.count ? verified : []
     }
 
     static func mayInvokeCallback(_ node: FunctionNode, verifiedCodingSites sites: Set<String>, noncopyingArrays: Bool = false) -> Bool {
@@ -177,6 +196,7 @@ enum XCTestFoundationCallbacks {
         for decl in node.dynamicDeclarations {
             let parts = decl.split(separator: ".", maxSplits: 1).map(String.init)
             guard parts.count == 2 else { continue }
+            if primitiveValueOwners.contains(parts[0]) { return true }
             if codingOwners.contains(parts[0]), codingMethods.contains(parts[1]) { return true }
             if codingOwners.contains(parts[0]), parts[1] == "encode",
                mayUseArgument(" -> (Any", in: decl, node: node) { return true }
@@ -195,7 +215,7 @@ enum XCTestFoundationCallbacks {
             if coders[decl] != nil, !verifiedCoder(decl, node: node, sites: sites) { return true }
         }
         return (node.compilerReferences ?? node.dependencies).contains { symbol in
-            coreFoundationCallback(symbol) ||
+            coreFoundationCallback(symbol) || errorBridgeSymbols.contains(where: symbol.hasPrefix) ||
                 // Bridging NSString/NSData/etc. into Swift can enter a
                 // subclass's primitive getters inside Foundation. The result
                 // being a Swift value does not close the input object's type.
@@ -204,7 +224,8 @@ enum XCTestFoundationCallbacks {
                 symbol == "$ss5ErrorP10FoundationE20localizedDescriptionSSvg" ||
                 collectionInitializerSymbols.contains(where: symbol.hasPrefix) ||
                 (!noncopyingArrays && arrayCollections.contains { owner in
-                    symbol.hasPrefix("$sSo" + String(owner.count) + owner + "C5array")
+                    let prefix = "$sSo" + String(owner.count) + owner + "C"
+                    return symbol.hasPrefix(prefix + "5array") || symbol.hasPrefix(prefix + "10FoundationE12arrayLiteral")
                 })
         }
     }
@@ -214,6 +235,7 @@ enum XCTestFoundationCallbacks {
     /// Clang-imported calls are function_refs, so checking only
     /// dynamicDeclarations misses these callbacks, including CFStringGetLength.
     /// Foundation and XCTest can re-export these APIs without an explicit CF import.
+    /// Core Graphics consumers also dispatch through their CFData operand.
     private static func coreFoundationCallback(_ symbol: String) -> Bool {
         let name: Substring
         if symbol.hasPrefix("$sSo") {
@@ -226,7 +248,7 @@ enum XCTestFoundationCallbacks {
             ["CFArray", "CFBag", "CFBinaryHeap", "CFDictionary", "CFSet", "CFTree",
              "CFString", "CFAttributedString", "CFData", "CFDate", "CFNumber", "CFBoolean",
              "CFCharacterSet", "CFCalendar", "CFLocale", "CFTimeZone", "CFURL", "CFError",
-             "CFReadStream", "CFWriteStream", "CFRunLoopTimer"].contains(where: name.hasPrefix)
+             "CFReadStream", "CFWriteStream", "CFRunLoopTimer", "CGDataProvider"].contains(where: name.hasPrefix)
     }
 
     private static func signatures(for declaration: String, in node: FunctionNode) -> Set<String> {

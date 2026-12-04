@@ -358,6 +358,9 @@ enum XCTestSelectorDispatch {
                                 noncopyingArrayModules: Set<String> = [],
                                 expectationOwners: [String: Set<SourceRegion>] = [:],
                                 fileInputs: XCTestSourceFileAccess.RunnerInputs? = nil) -> String? {
+        let bridgeFreeModules = fileInputs.map {
+            !$0.repositoryModules.isEmpty && $0.repositoryModules.isSubset(of: noncopyingArrayModules) ? noncopyingArrayModules : []
+        } ?? noncopyingArrayModules
         var pending = (graph.tests[test] ?? []).sorted()
         var visited = Set<String>()
         var hasChangedCaller = false, hasFileConsumer = false
@@ -372,7 +375,18 @@ enum XCTestSelectorDispatch {
                 if fileInputs.observesSource(node) || XCTestSourceFileAccess.mayReadExternalFile(node, in: graph) {
                     return "Compiled exclusion can observe source files through " + node.name
                 }
-                if fileInputs.hasUnverifiedRuntimeWitness(node, in: graph) {
+                // Imported initializers bridge erased operands in forwarding
+                // thunks. Reuse the complete bridge-free revision proof for
+                // these exact noncopying bridges. A constant predicate alone
+                // cannot rule out a project Error supplied as its object.
+                var verifiedBridges = Set<String>()
+                if let origins = node.captureModules, !origins.isEmpty, origins.isSubset(of: bridgeFreeModules) {
+                    if expectationThunks.contains(node.id) { verifiedBridges.insert(SDKReceiverContracts.objectBridge) }
+                    if XCTestFoundationCallbacks.noncopyingArrayInitializers.contains(node.id) {
+                        verifiedBridges.insert(SDKReceiverContracts.arrayBridge)
+                    }
+                }
+                if fileInputs.hasUnverifiedRuntimeWitness(node, in: graph, verifiedBridges: verifiedBridges) {
                     return "Compiled exclusion can invoke an unverified protocol witness through " + node.name
                 }
                 if XCTestSourceFileAccess.hasUnverifiedFileArguments(node, in: graph) {
@@ -398,7 +412,7 @@ enum XCTestSelectorDispatch {
                 return "Compiled exclusion can invoke a selector through key-value coding in " + node.name
             }
             if XCTestFoundationCallbacks.mayInvokeCallback(node, verifiedCodingSites: codingSites[node.module] ?? [],
-                noncopyingArrays: noncopyingArrayModules.contains(node.module)) {
+                noncopyingArrays: bridgeFreeModules.contains(node.module)) {
                 return "Compiled exclusion can invoke a Foundation callback through " + node.name
             }
             if consumesExpectation(node), !node.regions.contains(where: { region in
