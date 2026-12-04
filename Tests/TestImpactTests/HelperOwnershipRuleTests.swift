@@ -229,7 +229,32 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     var assertion = legacy
     assertion.dependencies = ["$s6XCTest14XCTAssertEqual___4file4lineyxyKXK_xyKXKSSyXKs12StaticStringVSutSQRzlF"]
     assertion.compilerReferences = assertion.dependencies
-    #expect(try blocker(assertion) == nil)
+    #expect(try blocker(assertion)?.contains("unverified comparison witness") == true)
+}
+
+@Test func ownershipRequiresBoundComparisonWitnessesAtEverySpecialization() throws {
+    let path = "Tests.swift"
+    let equal = "$s6XCTest14XCTAssertEqual___4file4lineyxyKXK_xyKXKSSyXKs12StaticStringVSutSQRzlF"
+    func blocker(_ symbols: Set<String>, _ calls: Set<String>?, shadow: String = "", imports: Set<String>? = []) throws -> String? {
+        let source = SwiftSourceSnapshot.parse("import XCTest\nfunc test() {}\n" + shadow, path: path, module: "UI")
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["UI"])
+        try #require(inputs.record(base: source, head: source, path: path) == nil)
+        var node = FunctionNode(id: "caller", module: "UI", name: "test()", regions: [.init(path: path, startLine: 2, endLine: 2)])
+        node.dependencies = symbols; node.compilerReferences = symbols; node.receiverGenericCalls = calls
+        var graph = DependencyGraph(functions: [node.id: node], tests: ["test": [node.id]])
+        graph.compilerImplicitImports = imports.map { ["UI": $0] }
+        return XCTestSelectorDispatch.compilerBlocker(for: "test", graph: graph, fileInputs: inputs)
+    }
+    for symbol in SDKReceiverContracts.comparisonConsumers {
+        #expect(try blocker([symbol], [symbol + "\tInt"]) == nil)
+        #expect(try blocker([symbol], [symbol + "\tInt", symbol + "\tSourceProbe"])?.contains("comparison witness") == true)
+        #expect(try blocker([symbol], nil)?.contains("comparison witness") == true)
+        #expect(try blocker([symbol], [])?.contains("comparison witness") == true)
+    }
+    #expect(try blocker([equal], [equal + "\tArray<Optional<String>>"]) == nil)
+    #expect(try blocker([equal], [equal + "\tArray<Optional<SourceProbe>>"]) != nil)
+    #expect(try blocker([equal], [equal + "\tString"], shadow: "struct String {}") != nil)
+    #expect(try blocker([equal], [equal + "\tInt"], imports: ["OtherModule"]) != nil)
 }
 
 @Test func runtimeFileEvidenceRecordsDirectCPathInputs() throws {
@@ -299,6 +324,12 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     @_silgen_name("loadExternalRequest") func loadRequest(_ request: URLRequest)
     func forwardRequest(_ request: URLRequest) { loadRequest(request) }
     func request(_ url: URL) -> URLRequest { URLRequest(url: url) }
+    func prepareRequest(_ url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("fixture", forHTTPHeaderField: "X-Client")
+        return request
+    }
     func requestParts(_ r: URLRequest) -> (URL?, String?) { (r.url, r.httpMethod) }
     func urlPath(_ url: URL) -> String { url.path(percentEncoded: false) }
     func arrayOnly() { var a = [1]; a.append(contentsOf: [2]); a.append(contentsOf: [3]) }
@@ -348,9 +379,14 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     for (name, reads) in [("filenameProvider(", true), ("memoryProvider(", false), ("walkTree(", true), ("compareBytes(", false),
                           ("copyString(", false), ("dispatchPath(", true), ("mappedFile(", true), ("mutableFile(", true),
                           ("base64Data(", false), ("fetch(", true), ("forwardRequest(", true), ("request(", false),
-                          ("requestParts(", false), ("urlPath(", false)] {
+                          ("prepareRequest(", false), ("requestParts(", false), ("urlPath(", false)] {
         let node = try #require(compiled.functions.values.first { $0.name.hasPrefix(name) })
         #expect(XCTestSourceFileAccess.mayReadExternalFile(node, in: graph) == reads)
+        if name == "prepareRequest(" {
+            var legacy = node
+            legacy.fileOperandCallees = nil
+            #expect(!XCTestSourceFileAccess.hasUnverifiedFileArguments(legacy, in: graph))
+        }
     }
     let nested = try #require(compiled.functions.values.first { $0.name.hasPrefix("nestedArrays(") })
     #expect(nested.receiverGenericCalls?.filter { $0.hasPrefix(XCTestSourceFileAccess.arrayAppend + "\t") }.count == 3)

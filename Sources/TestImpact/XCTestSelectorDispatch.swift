@@ -287,6 +287,9 @@ enum XCTestSelectorDispatch {
                 if fileInputs.observesSource(node) || XCTestSourceFileAccess.mayReadExternalFile(node, in: graph) {
                     return "Compiled exclusion can observe source files through " + node.name
                 }
+                if fileInputs.hasUnverifiedComparison(node, in: graph) {
+                    return "Compiled exclusion can invoke an unverified comparison witness through " + node.name
+                }
                 if XCTestSourceFileAccess.hasUnverifiedFileArguments(node, in: graph) {
                     return "The capture cannot verify the file inputs of an external call in " + node.name
                 }

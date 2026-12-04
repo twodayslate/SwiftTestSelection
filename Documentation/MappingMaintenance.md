@@ -157,7 +157,10 @@ A test that launches another app through XCTest or a subprocess through
 Foundation `Process` keeps coverage because the launched process can read the
 checkout. When a predicate expectation asks its subject for a key, a custom
 getter can also read the changed source. The selector checks the subject
-before excluding the test. Primary and scoped reports record per-method
+before excluding the test. A comparison such as `XCTAssertEqual(lhs, rhs)`
+can call a project-defined `==` without a direct edge in the test's call
+graph. The selector keeps that test unless it can verify the comparison
+uses a standard-library conformance. Primary and scoped reports record per-method
 reasons in `retainedByRuntime`. Other methods in the group can still qualify
 for exclusion.
 For older graphs, replay uses the original sealed build manifest, build settings,

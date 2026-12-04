@@ -25,6 +25,11 @@ import Testing
         func testNil() {
             _ = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == nil"), object: nil)
         }
+        func testStore() {
+            let p = NSPredicate(format: "label == nil")
+            Record().record(predicate: p, object: self)
+            discard(predicate: p, object: self)
+        }
         func testIndependent() {}
     }
     """
@@ -33,6 +38,13 @@ import Testing
         SwiftSourceSnapshot.parse(text, path: path, module: "UI")
     }
     let head = parse(source)
+    let library = parse("struct Record { func record(predicate: NSPredicate, object: Any) {} }; func discard(predicate: NSPredicate, object: Any) {}")
+    let files = ["UI:Cases.swift": head, "UI:Record.swift": library]
+    let free = try #require(head.ownershipPredicateAudit?.namedFormats.first { $0.name == "discard" })
+    #expect(free.isOrdinaryFunction(module: "UI", in: files, runnerKeys: Set(files.keys)))
+    let method = XCTestPredicateDispatch.ValueMethod(receiver: "Record", signature: "record(predicate:object:)")
+    #expect(head.ownershipPredicateAudit?.requiredMethods.contains(method) == true)
+    #expect(XCTestPredicateDispatch.verifies(method, module: "UI", in: files, runnerKeys: Set(files.keys)))
     let current = parse(source.replacingOccurrences(of: #"NSPredicate(format: "label == nil")"#, with: "NSPredicate(value: true)"))
     func readers(_ snapshot: SwiftSourceSnapshot, base: SwiftSourceSnapshot) throws -> Set<String> {
         var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["UI"])
@@ -97,7 +109,7 @@ import Testing
         func testStandard() { standard(XCUIApplication()) }
         func testProject() { project(XCUIApplication()) }
         private func standard(_ subject: XCUIElement) {
-            let p = NSPredicate(format: "label == nil")
+            let p = NSPredicate(format: "label == nil OR enabled == true")
             _ = XCTNSPredicateExpectation(predicate: p, object: subject)
             _ = p.evaluate(with: subject)
         }
@@ -134,4 +146,13 @@ import Testing
     var archived = graph
     archived.sources[id]?.ownershipPredicateAudit?.unverifiedPredicateSubjectOffsets = nil
     #expect(check(archived).0 != nil)
+    archived.sources[id]?.ownershipExplicitPropertySelectors = nil
+    archived.mappings?.helperOwnershipRules = [.init(target: "UI", source: path, declaration: "Cases.oldHelper",
+        callers: [tests[0]], sharedState: [], excluding: [tests[1]], rationale: "Independent fixture")]
+    _ = try CommandRunner.run("git", ["init", "-q"], at: root)
+    _ = try CommandRunner.run("git", ["add", path], at: root)
+    _ = try CommandRunner.run("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "source"], at: root)
+    try archived.refreshLegacyComparisonSyntax(paths: [path], revision: "HEAD", root: root)
+    #expect(check(archived).0 == nil)
+    #expect(check(archived).1 == [tests[1]])
 }

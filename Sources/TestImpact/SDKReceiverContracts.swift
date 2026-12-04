@@ -217,6 +217,28 @@ enum SDKReceiverContracts {
         "$s6XCTest24XCTAssertLessThanOrEqual___4file4lineyxyKXK_xyKXKSSyXKs12StaticStringVSutSLRzlF",
         "$s6XCTest27XCTAssertGreaterThanOrEqual___4file4lineyxyKXK_xyKXKSSyXKs12StaticStringVSutSLRzlF"
     ]
+    private static let equalityAssertions = Set(["14XCTAssertEqual", "17XCTAssertNotEqual"].map {
+        "$s6XCTest" + $0 + "___4file4lineyxyKXK_xyKXKSSyXKs12StaticStringVSutSQRzlF"
+    })
+    private static let accuracyAssertions = Set(["14XCTAssertEqual", "17XCTAssertNotEqual"].flatMap { name in
+        ["SF", "Sj"].map { "$s6XCTest" + name + "__8accuracy_4file4lineyxyKXK_xyKXKxSSyXKs12StaticStringVSut" + $0 + "RzlF" }
+    } + ["$s6XCTest26XCTAssertEqualWithAccuracy__8accuracy_4file4lineyxyKXK_xyKXKxSSyXKs12StaticStringVSutSFRzlF",
+         "$s6XCTest29XCTAssertNotEqualWithAccuracy____4file4lineyxyKXK_xyKXKxSSyXKs12StaticStringVSutSFRzlF"])
+    static let comparisonConsumers = relationalAssertions.union(equalityAssertions).union(accuracyAssertions).union([
+        "$ss3minyxx_xtSLRzlF", "$ss3maxyxx_xtSLRzlF", "$ss3minyxx_xxxdtSLRzlF", "$ss3maxyxx_xxxdtSLRzlF"
+    ])
+
+    /// These SDK implementations call a conformance without a direct SIL edge
+    /// from the caller. Its printed substitution still requires a source binding.
+    static func comparisonTypeNames(_ arguments: String, for symbol: String, permitsProjectFormatting: Bool) -> Set<String>? {
+        guard let types = parsedTypes(arguments), types.parameters.count == 1, let type = types.parameters.first else { return nil }
+        // An assertion can print either value on failure. These scalar values
+        // already implement the standard text-output witness.
+        if permitsProjectFormatting && symbol.hasPrefix("$s6XCTest") && !type.scalar(in: textOutputScalars) { return nil }
+        if equalityAssertions.contains(symbol) { return closedEquality(type) ? types.names : nil }
+        if accuracyAssertions.contains(symbol) { return type.scalar(in: symbol.hasSuffix("SFRzlF") ? floating : numbers) ? types.names : nil }
+        return comparisonConsumers.contains(symbol) && type.scalar(in: comparableScalars) ? types.names : nil
+    }
 
     /// Keep nesting and argument roles: a flat set of builtin names cannot prove
     /// a conditional conformance (or distinguish Optional<Int> from Int).

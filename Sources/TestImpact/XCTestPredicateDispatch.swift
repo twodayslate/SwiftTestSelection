@@ -13,6 +13,12 @@ enum XCTestPredicateDispatch {
         #"(?:%@|%d|[0-9]+|true|false|nil|'[^'%\\]*')\s*\)*\s*"#,
         options: [.caseInsensitive])
     private static let conjunction = try! NSRegularExpression(pattern: #"(?:AND|OR)\b"#, options: [.caseInsensitive])
+    // XCTest publishes both the Boolean property name and its is-prefixed getter to KVC.
+    private static let elementAttributes: Set<String> = [
+        "identifier", "label", "title", "value", "placeholderValue", "elementType", "exists", "hasFocus",
+        "enabled", "isEnabled", "selected", "isSelected", "hittable", "isHittable",
+        "horizontalSizeClass", "verticalSizeClass", "normalizedSliderPosition"
+    ]
 
     struct Evidence: Codable, Equatable, Sendable {
         var keys: Set<String> = []
@@ -195,8 +201,7 @@ enum XCTestPredicateDispatch {
                     guard binding(of: subject, at: use)?.parent?.as(FunctionParameterSyntax.self)?.type.trimmedDescription == "XCUIElement" else { return false }
                 }
                 if formatSubject != nil || storedElement {
-                    guard let keys = literalKeys(first.expression, singleComponent: true),
-                          keys.isSubset(of: ["label", "value", "identifier", "title", "exists", "isEnabled", "isSelected", "isHittable"]) else { return false }
+                    guard let keys = literalKeys(first.expression, singleComponent: true), keys.isSubset(of: elementAttributes) else { return false }
                     evidence.elementAttributeKeys?.formUnion(keys)
                     if formatSubject != nil { evidence.requiredBindings.insert("XCUIElement") }
                 }
@@ -443,15 +448,14 @@ enum XCTestPredicateDispatch {
                 let object = call.arguments.dropFirst().first?.expression
                 let subject = object?.is(NilLiteralExprSyntax.self) == true ? nil : object
                 if isAuditedPredicate(first.expression, at: Syntax(call), evidence: &evidence, formatSubject: subject) { continue }
-                if isAuditedPredicate(first.expression, at: Syntax(call), evidence: &evidence) {
-                    evidence.unverifiedPredicateSubjectOffsets?.insert(token.positionAfterSkippingLeadingTrivia.utf8Offset)
-                    continue
-                }
                 if supportedImports, labels == ["predicate", "object"], let name, name != "init",
-                          let type = receiverType(member?.base, at: Syntax(call)) {
+                   let type = receiverType(member?.base, at: Syntax(call)) {
                     evidence.requiredMethods.insert(.init(receiver: type, signature: name + "(predicate:object:)"))
-                } else if supportedImports, labels == ["predicate", "object"], let named = namedCall(call, keys: nil, identifiers: identifiers) {
+                } else if supportedImports, labels == ["predicate", "object"], let named = namedCall(call, keys: nil, identifiers: identifiers),
+                          named.isUnqualified {
                     evidence.namedFormats.append(named)
+                } else if isAuditedPredicate(first.expression, at: Syntax(call), evidence: &evidence) {
+                    evidence.unverifiedPredicateSubjectOffsets?.insert(token.positionAfterSkippingLeadingTrivia.utf8Offset)
                 } else { return false }
             }
         }
