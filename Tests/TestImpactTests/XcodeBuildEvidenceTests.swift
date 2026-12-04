@@ -216,7 +216,7 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
     commands["processor"] = ["tool": "other-resource-processor", "inputs": ["Other.data/"]]
     try f.save(commands: commands)
     var proof = HeadOnlyBuildEvidence(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [],
-        resourceInputs: try f.evidence().resourceInputs(settings: resourceSettings)?.paths)
+        resourceInputs: try f.evidence().resourceInputs(settings: resourceSettings)?.paths, hasOnlySystemClangInputs: true)
     #expect(proof.resourceInputs == ["Core.swift", "Images.xcassets", "Other.data", "Resources"])
     for file in ["Core.swift", "resources/\u{0301}Fixture.swift", "Images.xcassets/Fixture.dataset/Helper.swift", "Other.data/Helper.swift"] {
         #expect(proof.resourceValidationFailure(for: [file])?.contains(file) == true)
@@ -277,6 +277,36 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
     #expect(try f.evidence().resourceInputs(settings: resourceSettings)?.paths == ["Core.swift"])
 }
 
+@Test func swiftClangImporterRequiresSystemModulesAndNoInjectedHeader() throws {
+    let developer = "/Xcode/Contents/Developer"
+    let compiler = developer + "/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc"
+    let sdk = developer + "/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk"
+    let map = sdk + "/System/Library/Frameworks/Foundation.framework/Modules/module.modulemap"
+    let clang: [String: Any] = ["moduleName": "Foundation", "clangModuleMapPath": map, "clangModulePath": "/build/Foundation.pcm"]
+    func allows(_ arguments: [String], _ entry: [String: Any]) -> Bool {
+        XcodeResourceInputs.hasOnlySystemClangInputs(compiler: compiler, arguments: ["-sdk", sdk] + arguments,
+            imports: [entry], derived: URL(fileURLWithPath: "/derived"))
+    }
+    #expect(allows([], clang))
+    #expect(allows([], ["moduleName": "SwiftProject", "modulePath": "/build/SwiftProject.swiftmodule"]))
+    #expect(!allows(["-import-objc-header", "/project/Bridge.h"], clang))
+    #expect(!allows(["-Xcc", "-include", "-Xcc", "/project/Forced.h"], clang))
+    #expect(!allows(["-vfsoverlay", "/project/overlay.yaml"], clang))
+    #expect(!allows(["-Xcc", "-isystem", "-Xcc", "/project/headers"], clang))
+    #expect(allows(["-I/derived/Build/Products/Debug/include"], clang))
+    #expect(!allows([], clang.merging(["isBridgingHeaderDependency": true]) { _, new in new }))
+    #expect(!allows([], clang.merging(["clangModuleMapPath": "/project/EmbeddedBytes/module.modulemap"]) { _, new in new }))
+    #expect(!allows([], ["moduleName": "Unverified", "clangModulePath": "/build/Unverified.pcm"]))
+
+    var proof = HeadOnlyBuildEvidence(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [], resourceInputs: [])
+    for evidence: Bool? in [false, nil, true] {
+        proof.hasOnlySystemClangInputs = evidence
+        let data = try JSONEncoder().encode(proof)
+        let saved = try JSONDecoder().decode(HeadOnlyBuildEvidence.self, from: data)
+        #expect((saved.resourceValidationFailure(for: ["Reviewed.swift"]) == nil) == (evidence == true))
+    }
+}
+
 @Test func nativeDependencyFilesProveInputsButCannotRuleOutAssemblyReads() throws {
     let f = try EvidenceFixture()
     let source = f.root.appendingPathComponent("Fixture.c")
@@ -290,7 +320,7 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
     let capture = try f.evidence()
     let inputs = try #require(capture.resourceInputs(settings: resourceSettings))
     let proof = HeadOnlyBuildEvidence(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [],
-        resourceInputs: inputs.paths, resourceCoverage: inputs.coverage)
+        resourceInputs: inputs.paths, resourceCoverage: inputs.coverage, hasOnlySystemClangInputs: true)
     #expect(proof.resourceValidationFailure(for: ["Core.swift"])?.contains("Core.swift") == true)
     // The assembler can read any other file with .incbin, outside the preprocessor depfile.
     #expect(proof.resourceValidationFailure(for: ["Other.swift"])?.contains("Native compilation") == true)

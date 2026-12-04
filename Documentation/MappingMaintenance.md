@@ -119,8 +119,11 @@ tasks, including copies and processed resources such as asset catalogs. A change
 anywhere inside a consumed directory keeps helper-ownership fallback coverage.
 Clang dependency files also identify embedded inputs. Native compilation keeps
 fallback coverage even for unlisted paths because an assembler can embed their
-bytes without recording them in the dependency file. Apple linker dependency
-records identify files embedded through linker response files. A declared link
+bytes without recording them in the dependency file. Swift targets can also
+embed source bytes through an Objective-C bridging header or an imported Clang
+module. The capture must account for those compiler inputs before applying an
+exclusion. Apple linker dependency records identify files embedded through
+linker response files. A declared link
 map and the `-ObjC` flag preserve ordinary selection. For a library such as
 `-lsqlite3` or an optional framework such as `-weak_framework StoreKit`, the
 capture checks that this link command opened the matching stub in its active SDK.
@@ -132,22 +135,29 @@ A test stays selected when it can read the changed source at runtime. For exampl
 a bundle setting can supply a file URL to a Core Foundation stream, a URLSession
 load, or a Core Graphics data provider. Both `CGDataProvider(url:)` and
 `CGDataProvider(filename:)` can open that file. A test can also observe a size
-change through a Darwin file-attribute query such as `getattrlist`. New captures
-record direct calls that accept a URL and C functions that accept a path as a
-C string. An unverified external call keeps the affected test selected when
-its saved graph lacks this evidence.
+change through a Darwin file-attribute query such as `getattrlist`. A
+configured path passed to `DispatchIO` or `NSData(contentsOfMappedFile:)`
+also keeps the reader selected. The compiler evidence follows URL requests
+into loaders such as `NSURLConnection.sendSynchronousRequest`. An unverified
+external call keeps the affected test selected when its saved graph lacks
+the required evidence.
 
-The compiler index can identify a value-only initializer such as
-`let request: URLRequest = .init(url: url)`. For a project initializer, the
-captured implementation can show that it only stores the supplied field.
+Constructing a request or asking a URL for its path can leave a test eligible
+for exclusion. The compiler index identifies the initializer in
+`let request: URLRequest = .init(url: url)`, and the compiled call identifies
+Foundation's `url.path(percentEncoded: false)` accessor. For a project
+initializer, the captured implementation can show that it only stores the
+supplied field.
 An omitted default argument can run additional code before the initializer.
 The compiler can also verify that
 `array.append(contentsOf: otherArray)` copies elements between Swift arrays,
 including arrays of tuples. An explicit `Array<Int>` annotation needs a compiler
 reference to `Swift.Array` because a project can declare its own `Array`.
-A test that can launch
-another app through XCTest keeps coverage because the app can read the changed
-source in its own process. Primary and scoped reports record per-method
+A test that launches another app through XCTest or a subprocess through
+Foundation `Process` keeps coverage because the launched process can read the
+checkout. When a predicate expectation asks its subject for a key, a custom
+getter can also read the changed source. The selector checks the subject
+before excluding the test. Primary and scoped reports record per-method
 reasons in `retainedByRuntime`. Other methods in the group can still qualify
 for exclusion.
 For older graphs, replay uses the original sealed build manifest, build settings,

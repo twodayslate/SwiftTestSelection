@@ -21,11 +21,12 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
             productsDigest == (try? XcodeGraphCache.key(artifact.products))
     }
 
-    static func capture(log: String, source: URL, sourceInputs: [String: String], artifact: XcodeBuildArtifact) throws -> Self {
+    static func capture(log: String, source: URL, sourceInputs: [String: String], artifact: XcodeBuildArtifact,
+                        inspectClangImports: ((String, [String], [[String: Any]]) -> Void)? = nil) throws -> Self {
         guard XcodeGraphCache.digest(Data(log.utf8)) == artifact.buildLogDigest else {
             throw ImpactError("Binding-review compiler log does not match the captured artifact")
         }
-        let (files, imported) = try compilerInputs(log: log, source: source)
+        let (files, imported) = try compilerInputs(log: log, source: source, inspectClangImports: inspectClangImports)
         guard try sourceInputs == ArtifactFiles.sourceInputs(log: log, directory: source) else {
             throw ImpactError("Compiler source input bytes changed during binding evidence capture")
         }
@@ -36,7 +37,8 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
 
     /// Exact inputs to this build, without cross-build normalization or a new
     /// dependency scan. Fresh extraction validates these independently of reuse.
-    static func compilerInputs(log: String, source: URL) throws -> ([String: String], [String: [String]]) {
+    static func compilerInputs(log: String, source: URL,
+                               inspectClangImports: ((String, [String], [[String: Any]]) -> Void)? = nil) throws -> ([String: String], [String: [String]]) {
         var files: [String: String] = [:], imported: [String: [String]] = [:], invocations: [String: [String]] = [:]
         func record(_ file: URL) throws {
             let path = file.standardizedFileURL.resolvingSymlinksInPath().path
@@ -147,6 +149,7 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
                     }
                 }
             }
+            inspectClangImports?(compiler, args, entries)
             imported[module] = names.sorted()
             let plugins = URL(fileURLWithPath: compiler).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib/swift/host/plugins")
             try directory(plugins)

@@ -16,7 +16,9 @@ enum XCTestSelectorDispatch {
     ]
     private static let mutableKVCProxies: Set<String> = ["mutableArrayValue", "mutableOrderedSetValue", "mutableSetValue"]
     private static let applicationLaunches: Set<String> = [
-        "XCUIApplication.launch", "XCUIApplication.activate", "XCUIApplication.open", "XCUISystem.open", "XCUISiriService.activate"
+        "XCUIApplication.launch", "XCUIApplication.activate", "XCUIApplication.open", "XCUISystem.open", "XCUISiriService.activate",
+        "Process.launch", "Process.run", "Process.launchedProcess",
+        "NSWorkspace.launchApplication", "NSWorkspace.open", "NSWorkspace.openFile", "NSWorkspace.openApplication"
     ]
     private static let compiledKVCProxies = Set(mutableKVCProxies.map { "NSObject." + $0 })
     private static let selectorLabels: Set<String> = ["selector", "forSelector", "aSelector", "onMainThread", "forAction"]
@@ -26,8 +28,9 @@ enum XCTestSelectorDispatch {
 
     // A Swift protocol witness can inherit the requirement's explicit Objective-C
     // selector, including when the witness itself has no @objc attribute.
-    static func explicitSelectorNames(_ tokens: [TokenSyntax]) -> [String: Set<String>] {
+    static func explicitSelectorNames(_ tokens: [TokenSyntax]) -> (methods: [String: Set<String>], properties: Set<String>) {
         var names: [String: Set<String>] = [:]
+        var properties = Set<String>()
         for token in tokens {
             guard let attribute = token.parent?.parent?.as(AttributeSyntax.self),
                   case .objCName(let pieces) = attribute.arguments, let selector = pieces.first?.name?.text else { continue }
@@ -35,26 +38,50 @@ enum XCTestSelectorDispatch {
             while let ancestor = node, !ancestor.isProtocol(DeclSyntaxProtocol.self) || ancestor.is(IfConfigDeclSyntax.self) {
                 node = ancestor.parent
             }
+            // An explicit property/getter selector can also participate in KVC,
+            // even without a Swift method sharing the selector's spelling.
             if let name = node?.as(FunctionDeclSyntax.self)?.name.identifier?.name {
                 names[name, default: []].insert(selector)
+            } else if node?.is(VariableDeclSyntax.self) == true || node?.is(AccessorDeclSyntax.self) == true || node?.is(SubscriptDeclSyntax.self) == true {
+                properties.insert(selector)
             }
         }
-        return names
+        return (names, properties)
     }
 
     // Foundation uses the first capitalized character of each key-path component
     // to form simple and to-many KVC accessors. Preserve the rest of the key.
+    private static func kvcAccessors(for key: String) -> Set<String> {
+        let capitalized = key.prefix(1).uppercased() + key.dropFirst()
+        return [
+            key, "get" + capitalized, "is" + capitalized, "_" + key, "_get" + capitalized,
+            "countOf" + capitalized, "enumeratorOf" + capitalized, "memberOf" + capitalized,
+            "objectIn" + capitalized + "AtIndex", "indexIn" + capitalized + "OfObject", key + "AtIndexes"
+        ]
+    }
+
     private static func safePredicateKeys(_ keys: Set<String>?, names: Set<String>) -> Bool {
-        guard let keys else { return false }
-        return keys.allSatisfy { key in
-            let capitalized = key.prefix(1).uppercased() + key.dropFirst()
-            let accessors: Set<String> = [
-                key, "get" + capitalized, "is" + capitalized, "_" + key, "_get" + capitalized,
-                "countOf" + capitalized, "enumeratorOf" + capitalized, "memberOf" + capitalized,
-                "objectIn" + capitalized + "AtIndex", "indexIn" + capitalized + "OfObject", key + "AtIndexes"
-            ]
-            return !key.hasPrefix("test") && names.isDisjoint(with: accessors)
+        keys?.allSatisfy { !$0.hasPrefix("test") && names.isDisjoint(with: kvcAccessors(for: $0)) } == true
+    }
+
+    private static func verifiedElementAccessors(for keys: Set<String>, in revisions: [[SwiftSourceSnapshot]]) -> Set<String>? {
+        guard !keys.isEmpty else { return [] }
+        let accessors = Set(keys.flatMap(kvcAccessors)).union(["value", "valueForKey", "valueForKeyPath", "valueForUndefinedKey"])
+        for revision in revisions {
+            let elementTypes = Set(revision.flatMap { $0.typeAliases ?? [] }.map { (alias: String) in
+                alias.components(separatedBy: ".").last ?? alias
+            }).union(["XCUIElement", "XCUIApplication"])
+            for file in revision {
+                // A static parameter type can also receive a project subclass,
+                // including one whose superclass is named through a type alias.
+                guard let superclasses = file.superclasses, let selectors = file.ownershipExplicitSelectors,
+                      file.identifierNames?.contains("objc") == false || file.ownershipExplicitPropertySelectors?.isDisjoint(with: accessors) == true,
+                      !superclasses.values.joined().contains(where: { (type: String) in
+                          type.split { !$0.isLetter && !$0.isNumber && $0 != "_" }.contains { elementTypes.contains(String($0)) }
+                      }), selectors.values.allSatisfy({ $0.isDisjoint(with: accessors) }) else { return nil }
+            }
         }
+        return accessors
     }
 
     static func needsSelectorLiterals(_ names: Set<String>?) -> Bool {
@@ -251,8 +278,8 @@ enum XCTestSelectorDispatch {
         var hasChangedCaller = false, hasFileConsumer = false
         while let id = pending.popLast() {
             guard visited.insert(id).inserted, let node = graph.functions[id] else { continue }
-            // The test's call graph ends at the XCTest process boundary. The app
-            // can observe the checkout even if no runner function opens a file.
+            // A launched app or subprocess can inspect the checkout outside
+            // the runner's compiled call graph.
             if !node.dynamicDeclarations.isDisjoint(with: applicationLaunches) {
                 return "Application launched through " + node.name + " has unverified runtime file inputs."
             }
@@ -358,6 +385,7 @@ enum XCTestSelectorDispatch {
         var predicateSites: [String: Set<String>] = [:]
         var expectationOwners: [String: Set<SourceRegion>] = [:]
         var requiredSDKMembers = Set<String>()
+        var elementAttributeKeys = Set<String>()
         var workItemModules = Set<String>()
         // The shared dependency graph also contains application-process witnesses.
         // Only a source compiled into this runner can supply its caller's path.
@@ -411,7 +439,10 @@ enum XCTestSelectorDispatch {
                     shadowedPredicateBindings.formUnion(snapshot.ownershipDeclaredNames?.intersection(newNames) ?? newNames)
                 }
                 if !identifiers.isDisjoint(with: XCTestPredicateDispatch.identifiers) {
-                    guard snapshot.predicateRecordInputs != nil, let proof = snapshot.ownershipPredicateAudit, safePredicateKeys(proof.keys, names: selectorNames),
+                    guard snapshot.predicateRecordInputs != nil, let proof = snapshot.ownershipPredicateAudit,
+                          (proof.unverifiedPredicateSubjectOffsets != nil && proof.elementAttributeKeys != nil) ||
+                              identifiers.isDisjoint(with: ["predicate", "evaluatedWith", "evaluate"]),
+                          safePredicateKeys(proof.keys, names: selectorNames),
                           proof.requiredMethods.allSatisfy({ XCTestPredicateDispatch.verifies($0, module: owner(key), in: revision, runnerKeys: keys) }),
                           proof.namedFormats.allSatisfy({ call in
                               if safePredicateKeys(call.keys, names: selectorNames) { return true }
@@ -432,6 +463,7 @@ enum XCTestSelectorDispatch {
                         }
                     }
                     requiredSDKMembers.formUnion(proof.requiredSDKMembers)
+                    elementAttributeKeys.formUnion(proof.elementAttributeKeys ?? [])
                     if !proof.requiredBindings.isEmpty || !proof.requiredMethods.isEmpty {
                         requiredPredicateBindings.formUnion(proof.requiredBindings)
                         predicateModules.insert(owner(key))
@@ -473,6 +505,10 @@ enum XCTestSelectorDispatch {
             return "Unverified initializer for a stored predicate in the XCTest runner."
         }
         let revisions = [base, current.sources].map { revision in keys.compactMap { revision[$0] } }
+        guard let accessors = verifiedElementAccessors(for: elementAttributeKeys, in: revisions) else {
+            return "Unverified KVC getter on an XCTest element."
+        }
+        requiredSDKMembers.formUnion(accessors)
         if !workItemModules.isEmpty {
             let names: Set<String> = ["Dispatch", "DispatchWorkItem"]
             let imports = SDKTestHelperSyntax.trustedCallerModules.union(["Dispatch"])

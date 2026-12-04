@@ -27,6 +27,10 @@ enum XCTestPredicateDispatch {
         // Named format calls and other labels shared by Swift functions and SDK constructors.
         var namedFormats: [NamedCall] = []
         var foundationEvaluationSites: Set<String> = []
+        // KVC happens inside Foundation or XCTest. The compiler does not
+        // connect the predicate caller to getters on its runtime subject.
+        var unverifiedPredicateSubjectOffsets: Set<Int>? = []
+        var elementAttributeKeys: Set<String>? = []
         var declaredMethods: Set<ValueMethod> = []
         var requiredMethods: Set<ValueMethod> = []
         var markerBindings: [String: String] = [:]
@@ -175,7 +179,7 @@ enum XCTestPredicateDispatch {
     }
 
     private static func isAuditedPredicate(_ predicate: ExprSyntax, at use: Syntax, evidence: inout Evidence,
-                                           formatSubject: ExprSyntax? = nil) -> Bool {
+                                           formatSubject: ExprSyntax? = nil, storedElement: Bool = false) -> Bool {
         guard let (call, constructorBindings) = predicateConstructor(predicate, at: use),
               call.additionalTrailingClosures.isEmpty else { return false }
         let supported: Bool
@@ -188,9 +192,13 @@ enum XCTestPredicateDispatch {
             case "format":
                 // A direct key lookup on an arbitrary object can execute a project getter.
                 if let subject = formatSubject {
-                    guard binding(of: subject, at: use)?.parent?.as(FunctionParameterSyntax.self)?.type.trimmedDescription == "XCUIElement"
-                    else { return false }
-                    evidence.requiredBindings.insert("XCUIElement")
+                    guard binding(of: subject, at: use)?.parent?.as(FunctionParameterSyntax.self)?.type.trimmedDescription == "XCUIElement" else { return false }
+                }
+                if formatSubject != nil || storedElement {
+                    guard let keys = literalKeys(first.expression, singleComponent: true),
+                          keys.isSubset(of: ["label", "value", "identifier", "title", "exists", "isEnabled", "isSelected", "isHittable"]) else { return false }
+                    evidence.elementAttributeKeys?.formUnion(keys)
+                    if formatSubject != nil { evidence.requiredBindings.insert("XCUIElement") }
                 }
                 supported = literalKeys(first.expression) != nil && scalarArguments(call, evidence: &evidence)
             default: supported = false
@@ -349,9 +357,13 @@ enum XCTestPredicateDispatch {
                 evidence.evaluatesRecords = (evidence.evaluatesRecords ?? []).union([record])
                 evidence.requiredBindings.formUnion(["NSPredicate", "XCUIElement", "map"])
             } else if !isAuditedPredicate(receiver, at: Syntax(call), evidence: &evidence, formatSubject: subject) {
-                guard let type = receiverType(member?.base, at: Syntax(call)), type != "NSPredicate" else { return true }
-                evidence.requiredMethods.insert(.init(receiver: type, signature: "evaluate(with:)"))
-                continue
+                if isAuditedPredicate(receiver, at: Syntax(call), evidence: &evidence) {
+                    evidence.unverifiedPredicateSubjectOffsets?.insert(token.positionAfterSkippingLeadingTrivia.utf8Offset)
+                } else {
+                    guard let type = receiverType(member?.base, at: Syntax(call)), type != "NSPredicate" else { return true }
+                    evidence.requiredMethods.insert(.init(receiver: type, signature: "evaluate(with:)"))
+                    continue
+                }
             }
             evidence.foundationEvaluationSites.insert(SDKReceiverCallSyntax.point(for: token, locations: locations, path: path))
         }
@@ -418,7 +430,7 @@ enum XCTestPredicateDispatch {
                 let member = call.calledExpression.as(MemberAccessExprSyntax.self)
                 let name = (member?.declName.baseName ?? call.calledExpression.as(DeclReferenceExprSyntax.self)?.baseName)?.identifier?.name
                 if label == "predicate", labels.contains("element"),
-                   !isAuditedPredicate(argument.expression, at: Syntax(call), evidence: &evidence) {
+                   !isAuditedPredicate(argument.expression, at: Syntax(call), evidence: &evidence, storedElement: true) {
                     if supportedImports, let named = namedCall(call, keys: nil, identifiers: identifiers), named.isUnqualified {
                         evidence.namedRecordInputs?.append(named)
                     } else if supportedImports, let name = constructorName(call) {
@@ -428,7 +440,13 @@ enum XCTestPredicateDispatch {
                     }
                 }
                 guard labels == ["predicate", "object"] || (name == "expectation" && labels.starts(with: ["for", "evaluatedWith"])) else { continue }
-                if isAuditedPredicate(first.expression, at: Syntax(call), evidence: &evidence) { continue }
+                let object = call.arguments.dropFirst().first?.expression
+                let subject = object?.is(NilLiteralExprSyntax.self) == true ? nil : object
+                if isAuditedPredicate(first.expression, at: Syntax(call), evidence: &evidence, formatSubject: subject) { continue }
+                if isAuditedPredicate(first.expression, at: Syntax(call), evidence: &evidence) {
+                    evidence.unverifiedPredicateSubjectOffsets?.insert(token.positionAfterSkippingLeadingTrivia.utf8Offset)
+                    continue
+                }
                 if supportedImports, labels == ["predicate", "object"], let name, name != "init",
                           let type = receiverType(member?.base, at: Syntax(call)) {
                     evidence.requiredMethods.insert(.init(receiver: type, signature: name + "(predicate:object:)"))
@@ -574,7 +592,7 @@ enum XCTestPredicateDispatch {
         return Set(parts)
     }
 
-    private static func literalKeys(_ expression: ExprSyntax) -> Set<String>? {
+    private static func literalKeys(_ expression: ExprSyntax, singleComponent: Bool = false) -> Set<String>? {
         guard let literal = expression.as(StringLiteralExprSyntax.self), literal.segments.count == 1,
               let segment = literal.segments.first?.as(StringSegmentSyntax.self) else { return nil }
         let format = segment.content.text
@@ -582,7 +600,9 @@ enum XCTestPredicateDispatch {
         var rest = NSRange(location: 0, length: length)
         var keys = Set<String>()
         while let match = comparison.firstMatch(in: format, options: .anchored, range: rest) {
-            keys.formUnion((format as NSString).substring(with: match.range(at: 1)).components(separatedBy: "."))
+            let components = (format as NSString).substring(with: match.range(at: 1)).components(separatedBy: ".")
+            if singleComponent && components.count != 1 { return nil }
+            keys.formUnion(components)
             let end = NSMaxRange(match.range)
             if end == length { return keys }
             rest = NSRange(location: end, length: length - end)

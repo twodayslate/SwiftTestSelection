@@ -72,22 +72,24 @@ enum XCTestSourceFileAccess {
 
     /// Nil means no observation. An empty observation represents an unconditional
     /// reader. Otherwise every candidate token needs its own compiler binding.
-    static func fileObservation(_ node: Syntax, values: [String], locations: SourceLocationConverter) -> FileObservation? {
+    static func fileObservation(_ node: Syntax, values: [String], locations: SourceLocationConverter,
+                                predicateSubjects: Set<Int>) -> FileObservation? {
         if values.contains(where: { $0.hasPrefix("filePath:") || $0.hasPrefix("file:") || $0.hasPrefix("fileID:") }) { return .init() }
         var candidates = FileObservation()
         func position(_ token: TokenSyntax) -> UInt64 {
             let point = locations.location(for: token.positionAfterSkippingLeadingTrivia)
             return UInt64(point.line) << 32 | UInt64(point.column)
         }
-        func isReader(_ callee: ExprSyntax) -> Bool {
+        func isReader(_ callee: ExprSyntax, types: Set<String>) -> Bool {
             if let member = callee.as(MemberAccessExprSyntax.self), member.base == nil, member.declName.baseName.text == "init" {
                 // The compiler indexes the chosen contextual initializer at the init token.
                 candidates.initializers.insert(position(member.declName.baseName))
                 return false
             }
-            return isDataProviderConstructor(callee)
+            return isConstructor(callee, of: types)
         }
         for token in node.tokens(viewMode: .sourceAccurate) {
+            if !predicateSubjects.isEmpty, predicateSubjects.contains(token.positionAfterSkippingLeadingTrivia.utf8Offset) { return .init() }
             if case .stringSegment = token.tokenKind, token.text.lowercased().contains(".swift") { return .init() }
             guard let name = token.identifier?.name, token.parent?.is(MacroExpansionExprSyntax.self) != true else { continue }
             if name == "url" || name == "fileURL" || name == "filename" {
@@ -95,15 +97,37 @@ enum XCTestSourceFileAccess {
                 if let argument = token.parent?.as(LabeledExprSyntax.self), argument.label?.id == token.id,
                    let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self) {
                     if name != "filename", call.arguments.map({ $0.label?.identifier?.name }) == labels { return .init() }
-                    if name != "fileURL", call.arguments.count == 1, isReader(call.calledExpression) { return .init() }
+                    if name != "fileURL", call.arguments.count == 1, isReader(call.calledExpression, types: ["CGDataProvider"]) { return .init() }
                 }
                 if let argument = token.parent?.as(DeclNameArgumentSyntax.self),
                    let reference = argument.parent?.parent?.as(DeclNameArgumentsSyntax.self) {
                     if name != "filename", reference.arguments.map({ $0.name.identifier?.name }) == labels { return .init() }
                     if name != "fileURL", reference.arguments.count == 1, let member = reference.parent?.parent?.as(MemberAccessExprSyntax.self),
-                       isReader(ExprSyntax(member)) { return .init() }
+                       isReader(ExprSyntax(member), types: ["CGDataProvider"]) { return .init() }
                 }
             }
+            // These native overlays erase the path to String or a C pointer.
+            // Preserve the historical reader even when its call was edited away.
+            if let owners = pathConstructors[name] {
+                func matchesLabels(_ labels: [String?]) -> Bool {
+                    switch name {
+                    case "path": labels.starts(with: ["type", "path", "oflag", "mode", "queue"])
+                    case "request": labels.starts(with: ["request", "delegate"])
+                    default: true
+                    }
+                }
+                if let argument = token.parent?.as(LabeledExprSyntax.self), argument.label?.id == token.id,
+                   let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self),
+                   matchesLabels(call.arguments.map { $0.label?.identifier?.name }),
+                   isReader(call.calledExpression, types: owners) { return .init() }
+                if let argument = token.parent?.as(DeclNameArgumentSyntax.self),
+                   let reference = argument.parent?.parent?.as(DeclNameArgumentsSyntax.self),
+                   matchesLabels(reference.arguments.map { $0.name.identifier?.name }),
+                   let member = reference.parent?.parent?.as(MemberAccessExprSyntax.self),
+                   isReader(ExprSyntax(member), types: owners) { return .init() }
+            }
+            if connectionMethods.contains(name), let member = token.parent?.parent?.as(MemberAccessExprSyntax.self),
+               let base = member.base, isConstructor(base, of: ["NSURLConnection"]) { return .init() }
             guard accessNames.contains(name) || metadataReads.contains(name) || cReaders.contains(name) || cfFileReaders.contains(name) else { continue }
             guard name == "contentsOf", let argument = token.parent?.as(LabeledExprSyntax.self), argument.label?.id == token.id,
                   let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self), call.arguments.count == 1,
@@ -114,12 +138,17 @@ enum XCTestSourceFileAccess {
         return candidates.appends.isEmpty && candidates.initializers.isEmpty ? nil : candidates
     }
 
-    private static func isDataProviderConstructor(_ expression: ExprSyntax) -> Bool {
+    private static let pathConstructors: [String: Set<String>] = [
+        "path": ["DispatchIO"], "contentsOfMappedFile": ["NSData", "NSMutableData"], "request": ["NSURLConnection"]
+    ]
+    private static let connectionMethods: Set<String> = ["sendSynchronousRequest", "sendAsynchronousRequest"]
+
+    private static func isConstructor(_ expression: ExprSyntax, of types: Set<String>) -> Bool {
         if let member = expression.as(MemberAccessExprSyntax.self) {
-            if member.declName.baseName.text == "init" { return member.base.map(isDataProviderConstructor) ?? false }
-            return member.declName.baseName.identifier?.name == "CGDataProvider"
+            if member.declName.baseName.text == "init" { return member.base.map { isConstructor($0, of: types) } ?? false }
+            return types.contains(member.declName.baseName.text)
         }
-        return expression.as(DeclReferenceExprSyntax.self)?.baseName.identifier?.name == "CGDataProvider"
+        return expression.as(DeclReferenceExprSyntax.self).map { types.contains($0.baseName.text) } == true
     }
 
     // The Foundation overlay calls these methods directly. Objective-C task
@@ -127,49 +156,72 @@ enum XCTestSourceFileAccess {
     // from configuration and never spelled as a file path in Swift.
     private static let sessionReads: Set<String> = ["data", "bytes", "download", "dataTask", "downloadTask", "uploadTask", "dataTaskPublisher"]
     private static let sessionSymbols = sessionReads.map { "$sSo12NSURLSessionC10FoundationE" + String($0.utf8.count) + $0 }
+    private static let dataPathInitializers = ["$sSo6NSDataC", "$sSo13NSMutableDataC"].flatMap { type in
+        ["14contentsOfFile", "20contentsOfMappedFile"].map { type + $0 }
+    }
 
-    private static let urlValue = try! NSRegularExpression(pattern: #"\b(?:URL|NSURL|CFURL)\b(?!\.(?:Type|Protocol)\b)"#)
-    // These Foundation operations inspect or pass through the URL value itself.
+    // These Foundation operations inspect or pass through the URL or request.
     private static let urlValueFunctions = Set([
         "06isFileB0Sbvg", "13pathExtensionSSvg", "14absoluteStringSSvg", "14relativeStringSSvg", "17lastPathComponentSSvg",
-        "19_bridgeToObjectiveCSo5NSURLCyF", "4hostSSSgvg", "4pathSSvg", "6schemeSSSgvg"
+        "19_bridgeToObjectiveCSo5NSURLCyF", "4hostSSSgvg", "4pathSSvg", "6schemeSSSgvg",
+        "4path14percentEncodedSSSb_tF", "4host14percentEncodedSSSgSb_tF", "4user14percentEncodedSSSgSb_tF",
+        "8password14percentEncodedSSSgSb_tF", "5query14percentEncodedSSSgSb_tF", "8fragment14percentEncodedSSSgSb_tF"
     ].map { "$s10Foundation3URLV" + $0 } + [
-        "$s10Foundation10URLRequestV3url11cachePolicy15timeoutIntervalAcA3URLV_So017NSURLRequestCacheE0VSdtcfC"
-    ])
+        "3url11cachePolicy15timeoutIntervalAcA3URLV_So017NSURLRequestCacheE0VSdtcfC", "3urlAA3URLVSgvg",
+        "10httpMethodSSSgvg", "11cachePolicySo017NSURLRequestCacheD0Vvg", "15timeoutIntervalSdvg",
+        "8httpBodyAA4DataVSgvg", "19allHTTPHeaderFieldsSDyS2SGSgvg", "5value18forHTTPHeaderFieldSSSgSS_tF",
+        "18networkServiceTypeSo019NSURLRequestNetworkdE0Vvg", "23httpShouldHandleCookiesSbvg", "23httpShouldUsePipeliningSbvg",
+        "19_bridgeToObjectiveCSo12NSURLRequestCyF"
+    ].map { "$s10Foundation10URLRequestV" + $0 })
 
-    private static func formalParameters(in signature: Substring) -> ClosedRange<String.Index>? {
-        var start = signature.startIndex, depth = 0
+    // Objective-C declaration types can spell effects before their result arrow.
+    private static func formalParameters(in signature: Substring) -> (inputs: Substring, result: Substring)? {
+        var start = signature.startIndex, depth = 0, genericDepth = 0
         for index in signature.indices {
+            // A generic constraint can itself contain a complete function type.
+            // Only a parenthesis outside that constraint can introduce formals.
+            if signature[index] == "<" { genericDepth += 1; continue }
+            if signature[index] == ">", index > signature.startIndex, signature[signature.index(before: index)] != "-" {
+                genericDepth -= 1
+                continue
+            }
+            guard genericDepth == 0 else { continue }
             if signature[index] == "(" {
                 if depth == 0 { start = index }
                 depth += 1
             } else if signature[index] == ")" {
                 depth -= 1
-                let tail = signature[signature.index(after: index)...]
-                if depth == 0, tail.hasPrefix(" -> ") { return start...index }
+                guard depth == 0 else { continue }
+                var tail = signature[signature.index(after: index)...]
+                for effect in [" async", " throws", " rethrows"] where tail.hasPrefix(effect) {
+                    tail = tail.dropFirst(effect.count)
+                    if tail.first == "(", let end = tail.firstIndex(of: ")") { tail = tail[tail.index(after: end)...] }
+                }
+                if tail.hasPrefix(" -> ") { return (signature[signature.index(after: start)..<index], tail.dropFirst(4)) }
             }
         }
         return nil
     }
 
-    static func takesURLArgument(_ signature: Substring, curried: Bool = false) -> Bool {
-        guard signature.contains("URL"), let parameters = formalParameters(in: signature) else { return false }
-        let inputs = String(signature[parameters])
-        if urlValue.firstMatch(in: inputs, range: NSRange(inputs.startIndex..., in: inputs)) != nil { return true }
-        // Objective-C SIL declarations present the receiver as the first parameter list.
-        let tail = signature[signature.index(after: parameters.upperBound)...]
-        return curried && takesURLArgument(tail.dropFirst(4))
-    }
-
+    private static let urlOperand = try! NSRegularExpression(pattern: #"\b(?:(?:URL|NSURL|CFURL)\b(?!\.(?:Type|Protocol)\b)|(?:URLRequest|NSURLRequest|NSMutableURLRequest)\b(?!\.))"#)
     private static let cStringPointer = try! NSRegularExpression(pattern: #"\A(?:Swift\.)?Unsafe(?:Mutable)?Pointer<(?:Swift\.)?(?:CChar|Int8)>\z"#)
 
-    /// A foreign function can open a C string that its caller passes directly as a path.
-    static func takesCPathArgument(_ signature: Substring) -> Bool? {
-        guard signature.contains("@convention(c)"), signature.contains("Pointer<") else { return false }
-        guard let parameters = formalParameters(in: signature) else { return nil }
-        guard signature[..<parameters.lowerBound].split(whereSeparator: \.isWhitespace)
-                .first(where: { $0.hasPrefix("@convention(") }) == "@convention(c)" else { return false }
-        let inputs = signature[parameters].dropFirst().dropLast()
+    /// A URL can arrive in a collection or through a provider closure.
+    /// For C strings, require the pointer itself as a direct operand.
+    static func takesFileOperand(_ signature: Substring, curried: Bool = false) -> Bool? {
+        guard signature.contains("URL") || signature.contains("Pointer<") else { return false }
+        guard let formals = formalParameters(in: signature) else { return nil }
+        if curried {
+            // Dynamic declarations separate the receiver from the argument list.
+            // Check both, while leaving a function-valued result unexamined.
+            guard let operands = formalParameters(in: formals.result), let receiver = containsFileOperand(formals.inputs),
+                  let arguments = containsFileOperand(operands.inputs) else { return nil }
+            return receiver || arguments
+        }
+        return containsFileOperand(formals.inputs)
+    }
+
+    private static func containsFileOperand(_ inputs: Substring) -> Bool? {
         var closers = [Character](), previous: Character?, balanced = true
         let arguments = inputs.split { c in
             defer { previous = c }
@@ -186,19 +238,26 @@ enum XCTestSourceFileAccess {
         guard balanced, closers.isEmpty else { return nil }
         return arguments.contains { argument in
             let words = argument.split(whereSeparator: \.isWhitespace)
-            guard var type = words.last, words.dropLast().allSatisfy({ $0.hasPrefix("@") && $0 != "@out" }) else { return false }
+            guard !words.prefix(while: { $0.hasPrefix("@") }).contains("@out") else { return false }
+            if argument.contains("URL") {
+                let input = String(argument)
+                if urlOperand.firstMatch(in: input, range: NSRange(input.startIndex..., in: input)) != nil { return true }
+            }
+            guard !argument.contains("->"), var type = words.last, words.dropLast().allSatisfy({ $0.hasPrefix("@") }) else { return false }
             if let wrapper = ["Optional<", "Swift.Optional<"].first(where: type.hasPrefix), type.last == ">" {
                 type = type.dropFirst(wrapper.count).dropLast()
+            } else if type.last == "?" {
+                type = type.dropLast()
             }
             let name = String(type)
             return cStringPointer.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
         }
     }
 
-    // These libc entry points inspect bytes already in memory. Use their exact
+    // These entry points inspect bytes already in memory. Use their exact
     // C identities and SDK thunks to keep similarly named callees opaque.
     private static let cStringValueFunctions: Set<String> = [
-        "strlen", "strnlen", "strcmp", "strncmp",
+        "strlen", "strnlen", "strcmp", "strncmp", "$sSS7cStringSSSPys4Int8VG_tcfC",
         "$sSo6strlenySiSPys4Int8VGFTo", "$sSo7strnlenySiSPys4Int8VGSg_SitFTo",
         "$sSo6strcmpys5Int32VSPys4Int8VGSg_AGtFTo", "$sSo7strncmpys5Int32VSPys4Int8VGSg_AGSitFTo"
     ]
@@ -209,7 +268,7 @@ enum XCTestSourceFileAccess {
     // file operand. Their caller's closures and other references are audited separately.
     private static let legacyValueReferences: Set<String> = [
         "$s6XCTest14XCTAssertEqual___4file4lineyxyKXK_xyKXKSSyXKs12StaticStringVSutSQRzlF",
-        "$s10Foundation3URLV6stringACSgSSh_tcfC", "$s10Foundation10URLRequestV10httpMethodSSSgvg",
+        "$s10Foundation3URLV6stringACSgSSh_tcfC", "$s10Foundation3URLV4path14percentEncodedSSSb_tFfA_",
         "$sSS21_builtinStringLiteral17utf8CodeUnitCount7isASCIISSBp_BwBi1_tcfC", "$sSa5countSivg",
         "$ss27_allocateUninitializedArrayySayxG_BptBwlF", "$sSa22_allocateUninitializedySayxG_SpyxGtSiFZ",
         "$sSaySayxGqd__c7ElementQyd__RszSTRd__lufC", "$ss10_expectEnd2of2isyx_5IndexQztSlRzlF",
@@ -219,7 +278,8 @@ enum XCTestSourceFileAccess {
     ]
 
     static func hasUnverifiedFileArguments(_ node: FunctionNode, in graph: DependencyGraph) -> Bool {
-        guard node.fileArgumentInventory == nil else { return false }
+        guard node.fileOperandCallees == nil else { return false }
+        if node.uncertainties.contains(SILParser.unparsedFunctionReference) { return true }
         return (node.compilerReferences ?? node.dependencies).contains {
             graph.functions[$0] == nil && !legacyValueReferences.contains($0) && !fileValueFunctions.contains($0)
         }
@@ -228,14 +288,26 @@ enum XCTestSourceFileAccess {
     static func mayReadExternalFile(_ node: FunctionNode, in graph: DependencyGraph) -> Bool {
         // Follow captured callees through the graph. An opaque callee may read
         // the input even when neither its name nor its caller mentions a file.
-        if node.fileArgumentInventory?.contains(where: {
+        if node.fileOperandCallees?.contains(where: {
             graph.functions[$0] == nil && !fileValueFunctions.contains($0)
         }) == true { return true }
         if node.dynamicCallSignatures?.contains(where: { call in
-            guard call.hasPrefix("objc_"), call.contains("URL"), let type = call.range(of: " : ") else { return false }
-            return takesURLArgument(call[type.upperBound...], curried: true)
+            guard let type = call.range(of: " : "), call[type.upperBound...].contains(" -> ") else { return true }
+            return takesFileOperand(call[type.upperBound...], curried: true) != false
         }) == true { return true }
         return node.dynamicDeclarations.contains { name in
+            if name.hasPrefix("NSURLConnection.") {
+                guard name == "NSURLConnection.start" || connectionMethods.contains(String(name.dropFirst("NSURLConnection.".count))) else { return false }
+                return node.dynamicCallSignatures?.contains { $0.hasPrefix("objc_") && $0.contains(" " + name + "!foreign : ") } ?? true
+            }
+            if name == "NSData.init" || name == "NSMutableData.init" {
+                // Both contentsOfFile and contentsOfMappedFile import as a single
+                // String. Base64 and other in-memory overloads have distinct inputs.
+                return node.dynamicCallSignatures?.contains {
+                    $0.hasPrefix("objc_") && $0.contains(" " + name + "!initializer.foreign : ") &&
+                        ($0.contains(" -> (String) ->") || $0.contains(" -> (String, NSData.ReadingOptions)"))
+                } ?? true
+            }
             if name.hasPrefix("URLSession.") {
                 return sessionReads.contains(String(name.dropFirst("URLSession.".count)))
             }
@@ -245,6 +317,7 @@ enum XCTestSourceFileAccess {
             }
             return metadataReads.contains(String(name.split(separator: ".").last ?? ""))
         } || (node.compilerReferences ?? node.dependencies).contains { symbol in
+            if dataPathInitializers.contains(where: symbol.hasPrefix) { return true }
             // The filename initializer accepts a C string. Its compiler identity survives URL-to-path conversion.
             if cfFileReaders.contains(symbol) || importedCFFileReaders.contains(where: symbol.hasPrefix) ||
                 symbol.hasPrefix("$sSo17CGDataProviderRefa3url") || symbol.hasPrefix("$sSo17CGDataProviderRefa8filename") { return true }
@@ -296,7 +369,7 @@ enum XCTestSourceFileAccess {
                     // allocator. The compiler's full name must account for
                     // every parameter of this single-argument source call.
                     guard let body = graph?.functions[allocator],
-                          body.name.hasSuffix(".init(url:)") || body.name.hasSuffix(".init(filename:)"),
+                          [".init(url:)", ".init(filename:)", ".init(contentsOfMappedFile:)"].contains(where: body.name.hasSuffix),
                           body.hasModeledDiscoveryInstructions == true, body.mayDestroyValue == false,
                           body.compilerReferences == [], body.dependencies.isEmpty, body.dynamicDeclarations.isEmpty,
                           body.stateAccesses == [], body.uncertainties.isEmpty else { return false }

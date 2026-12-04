@@ -6,6 +6,59 @@ import Foundation
 /// Use the same manifest interpretation at capture and replay. An arbitrary external operand
 /// can have pointed into the source export, even when its historical spelling no longer exists.
 enum XcodeResourceInputs {
+    final class ClangImporter {
+        let derived: URL
+        private(set) var onlySystemInputs = true
+
+        init(derived: URL) { self.derived = derived }
+
+        func record(_ compiler: String, _ arguments: [String], _ imports: [[String: Any]]) {
+            guard onlySystemInputs else { return }
+            onlySystemInputs = hasOnlySystemClangInputs(compiler: compiler, arguments: arguments, imports: imports, derived: derived)
+        }
+    }
+
+    /// A Swift driver job can also compile C headers. XCBuild does not declare
+    /// their transitive data operands (Clang's #embed is one example).
+    static func hasOnlySystemClangInputs(compiler: String, arguments: [String], imports: [[String: Any]], derived: URL) -> Bool {
+        let suffix = "/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc"
+        guard !imports.isEmpty, compiler.hasSuffix(suffix), let sdkIndex = arguments.lastIndex(of: "-sdk"),
+              sdkIndex + 1 < arguments.count else { return false }
+        let developer = URL(fileURLWithPath: String(compiler.dropLast(suffix.count))).resolvingSymlinksInPath().path
+        let sdk = URL(fileURLWithPath: arguments[sdkIndex + 1]).resolvingSymlinksInPath().path
+        guard sdk.hasPrefix(developer + "/Platforms/"), let end = sdk.range(of: ".platform/Developer/SDKs/"),
+              sdk.hasSuffix(".sdk") else { return false }
+        let platform = String(sdk[..<end.lowerBound]) + ".platform/Developer/"
+        let systemRoots = [platform, developer + "/Toolchains/XcodeDefault.xctoolchain/"]
+        // An explicit include, precompiled header or filesystem overlay can
+        // inject a project input even when every module map belongs to the SDK.
+        let fileFlags = ["-import-objc-header", "-include", "-imacros", "-ivfsoverlay", "-vfsoverlay",
+                         "-fmodule-map-file", "-fmodule-file", "-Xclang", "--config"]
+        guard !arguments.contains(where: { arg in fileFlags.contains(where: arg.hasPrefix) }) else { return false }
+        // Even an SDK module map can pick up a project header through a
+        // nonstandard Clang search path. Ordinary Xcode searches its products,
+        // generated header maps and the platform SDK.
+        let build = derived.resolvingSymlinksInPath().path + "/Build/"
+        let searchRoots = systemRoots + [build + "Products/", build + "Intermediates.noindex/"]
+        let searchFlags = ["-iframework", "-isystem", "-idirafter", "-iquote", "-Fsystem", "-Isystem", "-I", "-F"]
+        let operands = arguments.filter { $0 != "-Xcc" && $0 != "-Xfrontend" }
+        for (index, argument) in operands.enumerated() {
+            guard let flag = searchFlags.first(where: argument.hasPrefix) else { continue }
+            let value = argument == flag ? operands.dropFirst(index + 1).first : String(argument.dropFirst(flag.count))
+            guard let value, value.hasPrefix("/") else { return false }
+            let path = URL(fileURLWithPath: value).resolvingSymlinksInPath().path + "/"
+            guard searchRoots.contains(where: path.hasPrefix) else { return false }
+        }
+        return imports.allSatisfy { entry in
+            if entry["isBridgingHeaderDependency"] as? Bool == true { return false }
+            guard entry["clangModulePath"] != nil || entry["clangModuleMapPath"] != nil else { return entry["modulePath"] is String }
+            guard entry["clangModulePath"] is String, entry["modulePath"] == nil,
+                  let map = entry["clangModuleMapPath"] as? String, map.hasPrefix("/") else { return false }
+            let path = URL(fileURLWithPath: map).resolvingSymlinksInPath().path
+            return systemRoots.contains(where: path.hasPrefix)
+        }
+    }
+
     struct Inventory {
         var paths: [String]
         var coverage: Coverage

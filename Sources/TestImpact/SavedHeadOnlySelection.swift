@@ -5,7 +5,7 @@ import Foundation
 /// Persist the original head-only build audit so saved selection cannot discard
 /// script/generated-input uncertainty or invent documentation exemptions.
 public struct HeadOnlyBuildEvidence: Codable, Sendable {
-    public var version = 4
+    public var version = 5
     public var buildLogDigest: String
     public var buildSettingsDigest: String
     public var documentation: [String]
@@ -20,18 +20,19 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
     var resourceInputs: [String]?
     /// A missing field on replay cannot establish complete input coverage.
     var resourceCoverage: XcodeResourceInputs.Coverage? = .complete
+    /// Recorded from the expanded Swift driver arguments and explicit import maps.
+    var hasOnlySystemClangInputs: Bool?
 
     func matches(_ artifact: XcodeBuildArtifact) -> Bool {
-        (1...4).contains(version) && !buildLogDigest.isEmpty && !buildSettingsDigest.isEmpty &&
+        (1...5).contains(version) && !buildLogDigest.isEmpty && !buildSettingsDigest.isEmpty &&
             buildLogDigest == artifact.buildLogDigest && buildSettingsDigest == artifact.buildSettingsDigest
     }
 
     func resourceValidationFailure(for changedPaths: Set<String>) -> String? {
-        guard version == 4, let resourceInputs, let resourceCoverage else { return "Xcode resource inputs could not be verified for this build." }
+        guard (4...5).contains(version), let resourceInputs, let resourceCoverage else { return "Xcode resource inputs could not be verified for this build." }
 
         // Xcode may address the same file with different case on macOS.
         let consumed = Set(resourceInputs.map(XcodeResourceInputs.folded))
-        guard !consumed.isEmpty else { return resourceCoverage.uncertainty }
         for path in changedPaths.sorted() {
             var component: String? = path
             while let candidate = component {
@@ -41,7 +42,21 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
                 component = GitSourceTree.parent(of: candidate)
             }
         }
-        return resourceCoverage.uncertainty
+        if let uncertainty = resourceCoverage.uncertainty { return uncertainty }
+        return hasOnlySystemClangInputs == true ? nil : "The Swift Clang importer may consume project files outside the recorded build inputs."
+    }
+
+    /// Recheck an older graph against its original import maps and driver
+    /// commands. A different checkout's SDK or build settings cannot supply them.
+    static func recoverClangInputs(_ artifact: XcodeBuildArtifact) throws -> Bool? {
+        guard let workspace = artifact.retainedWorkspace, let binding = artifact.helperBindingBuild,
+              binding.matches(artifact), binding.fingerprint == artifact.helperBindingInputs else { return nil }
+        let data = try Data(contentsOf: workspace.appendingPathComponent("build.log"))
+        guard XcodeGraphCache.digest(data) == artifact.buildLogDigest, let log = String(data: data, encoding: .utf8) else { return nil }
+        let clang = XcodeResourceInputs.ClangImporter(derived: workspace.appendingPathComponent("DerivedData"))
+        let (files, imports) = try HelperBindingBuildEvidence.compilerInputs(log: log, source: workspace.appendingPathComponent("source"),
+            inspectClangImports: clang.record)
+        return files == binding.inputFiles && imports == binding.importedModules ? clang.onlySystemInputs : nil
     }
 
     /// Older retained captures sealed the active Xcode manifest as part of
@@ -101,7 +116,7 @@ extension XcodeAnalysis {
         if current.mappings?.helperOwnershipRules?.isEmpty == false,
            proof.version < 4 || proof.resourceCoverage == .unverifiedLinkCommand {
             var upgraded = proof
-            upgraded.version = 4
+            upgraded.version = max(4, proof.version)
             // Version 4 already recorded positive linker dependencies. Keep them
             // even when its retained recipe is unavailable or still opaque.
             if proof.version < 4 { upgraded.resourceInputs = nil }
@@ -111,6 +126,11 @@ extension XcodeAnalysis {
                 upgraded.resourceCoverage = proof.resourceCoverage == .nativeCompilation ? .nativeCompilation : recovered.coverage
             }
             current.buildArtifact?.headOnlyBuildEvidence = upgraded
+        }
+        if current.mappings?.helperOwnershipRules?.isEmpty == false, proof.hasOnlySystemClangInputs == nil,
+           let build = current.buildArtifact?.headOnlyBuildEvidence, build.uncertainty == nil,
+           build.resourceInputs != nil, build.resourceCoverage == .complete {
+            current.buildArtifact?.headOnlyBuildEvidence?.hasOnlySystemClangInputs = try? HeadOnlyBuildEvidence.recoverClangInputs(artifact)
         }
         if let bindingReviews {
             guard current.mappings != nil else { throw ImpactError("Binding reviews require the captured mapping policy") }
@@ -176,16 +196,19 @@ extension XcodeTestGraph {
         let reviewedModules = Set((mappings?.helperOwnershipRules ?? []).compactMap { modules[$0.target] })
         let runnerModules = runtimeInventory?.importedModules(from: reviewedModules)
         for (key, var archived) in sources {
+            let incompletePredicateAudit = archived.ownershipPredicateAudit.map {
+                $0.unverifiedPredicateSubjectOffsets == nil || $0.elementAttributeKeys == nil
+            } == true || (archived.identifierNames?.contains("objc") == true && archived.ownershipExplicitPropertySelectors == nil)
             guard let version = archived.parserVersion, version <= SwiftSourceSnapshot.currentParserVersion,
-                  version < SwiftSourceSnapshot.currentParserVersion || archived.macroInputVersion != AttachedMacroInputs.version || archived.attachedAttributeInputs == nil || archived.units.contains(where: { $0.builderLocations == nil }),
+                  version < SwiftSourceSnapshot.currentParserVersion || incompletePredicateAudit || archived.macroInputVersion != AttachedMacroInputs.version || archived.attachedAttributeInputs == nil || archived.units.contains(where: { $0.builderLocations == nil }),
                   let blobs = archived.sourceBlobIDs, !blobs.isEmpty,
                   let id = archived.sourceIdentity(storedAs: key) else { continue }
             let touched = paths.contains(id.path)
             let refreshOwnership = version < 69 && reviewedFiles.contains(id.path)
             // A file that only takes an initializer reference can supply an opaque
             // predicate to another file. Refresh the complete reviewed runner.
-            let refreshDispatch = version < 76 && comparingSwift && !reviewedFiles.isEmpty && (runnerModules?.contains(id.module) ?? true)
-            let refreshAppends = refreshDispatch && archived.indexedArrayAppendSites?.isEmpty == false
+            let refreshDispatch = (version < 77 || incompletePredicateAudit) && comparingSwift && !reviewedFiles.isEmpty && (runnerModules?.contains(id.module) ?? true)
+            let refreshFileBindings = refreshDispatch && (archived.indexedArrayAppendSites?.isEmpty == false || archived.indexedFileInitializers?.isEmpty == false)
             // An unchanged declaration can supply a default to a changed builder
             // body elsewhere. Authenticate the defining file before narrowing its scope.
             if !touched && !refreshOwnership && !refreshDispatch {
@@ -203,6 +226,7 @@ extension XcodeTestGraph {
                 archived.ownershipPerformUse = parsed.ownershipPerformUse
                 archived.ownershipMayLookupMethod = parsed.ownershipMayLookupMethod
                 archived.ownershipExplicitSelectors = parsed.ownershipExplicitSelectors
+                archived.ownershipExplicitPropertySelectors = parsed.ownershipExplicitPropertySelectors
                 archived.predicateRecordInputs = parsed.predicateRecordInputs
                 archived.ownershipReferencesDispatchMethod = parsed.ownershipReferencesDispatchMethod
                 archived.ownershipPredicateAudit = parsed.ownershipPredicateAudit
@@ -211,7 +235,7 @@ extension XcodeTestGraph {
                 archived.ownershipMayRunTests = parsed.ownershipMayRunTests
                 archived.ownershipSelectorLiterals = parsed.ownershipSelectorLiterals
                 sources[key] = archived
-                if !touched && !refreshOwnership && !refreshAppends && version >= 38 { continue }
+                if !touched && !refreshOwnership && !refreshFileBindings && version >= 38 { continue }
             }
             let regions = Dictionary(grouping: parsed.units.indices, by: { parsed.units[$0].region })
             if touched {
@@ -234,14 +258,18 @@ extension XcodeTestGraph {
                 let refreshCalls = unit.needsCallerLocationRefresh(version: version, verifiedInterpolation: archived.hasVerifiedInterpolationLocations == true)
                 let matches = regions[unit.region]?.filter { parsed.units[$0].key == unit.key && parsed.units[$0].scope == unit.scope }
                 guard let matches, matches.count == 1, let match = matches.first else {
-                    if refreshAppends { archived.units[index].fileObservationAppendSites = nil }
+                    if refreshFileBindings {
+                        archived.units[index].fileObservationAppendSites = nil
+                        archived.units[index].fileObservationArrayTypeSites = nil
+                        archived.units[index].fileObservationInitializerSites = nil
+                    }
                     if refreshCalls { restoredInvocations = false }
                     continue
                 }
                 let native = parsed.units[match]
                 // Reuse only sealed index references. A newly recognized file reader
                 // in the same unit invalidates its previous append-only classification.
-                if refreshAppends {
+                if refreshFileBindings {
                     archived.units[index].fileObservationAppendSites = native.fileObservationAppendSites
                     archived.units[index].fileObservationArrayTypeSites = native.fileObservationArrayTypeSites
                     archived.units[index].fileObservationInitializerSites = native.fileObservationInitializerSites
@@ -278,7 +306,10 @@ extension XcodeTestGraph {
             // A missing or differently grouped consumer could use a scoped
             // default from outside the archive's recorded lexical boundary.
             if unitMatches.count != parsed.units.count || unitMatches.count != archived.units.count {
-                if refreshAppends { archived.indexedArrayAppendSites = nil }
+                if refreshFileBindings {
+                    archived.indexedArrayAppendSites = nil
+                    archived.indexedFileInitializers = nil
+                }
                 for index in archived.units.indices {
                     archived.units[index].privateLocationDefaultScope = nil
                     if touched { archived.units[index].builderLocations = nil }

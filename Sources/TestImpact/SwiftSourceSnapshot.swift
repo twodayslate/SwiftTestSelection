@@ -280,7 +280,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Bump when parsing or supplemental syntax evidence changes; nil archives
     /// must be reparsed from Git rather than substituted for historical syntax.
     var indexedActor: IndexedActorLocations?
-    static let currentParserVersion = 76
+    static let currentParserVersion = 77
     /// Older snapshots can recover this inventory from Git while retaining their original parser version.
     var macroInputVersion: Int? = nil
     /// Ordinary module imports can only look up publicly visible Swift macros.
@@ -425,6 +425,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     var ownershipMayLookupMethod: Bool? = nil
     var ownershipPerformUse: XCTestSelectorDispatch.PerformUse? = nil
     var ownershipExplicitSelectors: [String: Set<String>]? = nil
+    var ownershipExplicitPropertySelectors: Set<String>? = nil
     var ownershipReferencesDispatchMethod: Bool? = nil
     // Older snapshots lack authenticated receiver and predicate expectation evidence.
     var ownershipPredicateAudit: XCTestPredicateDispatch.Evidence? = nil
@@ -537,7 +538,9 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
         result.superclasses = [:]
         let identifiers = Dictionary(grouping: tree.tokens(viewMode: .sourceAccurate).filter { $0.identifier != nil }, by: { $0.identifier!.name })
         result.identifierNames = Set(identifiers.keys)
-        result.ownershipExplicitSelectors = XCTestSelectorDispatch.explicitSelectorNames(identifiers["objc"] ?? [])
+        let selectors = XCTestSelectorDispatch.explicitSelectorNames(identifiers["objc"] ?? [])
+        result.ownershipExplicitSelectors = selectors.methods
+        if identifiers["objc"] != nil { result.ownershipExplicitPropertySelectors = selectors.properties }
         if result.identifierNames?.isDisjoint(with: XCTestSelectorDispatch.dispatchReferenceLabels) == false {
             result.ownershipReferencesDispatchMethod = XCTestSelectorDispatch.referencesDispatchMethod(identifiers)
         }
@@ -1165,7 +1168,8 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
                       }) else { return nil }
                 return body.statements.map { fingerprint(Syntax($0.item)) }
             }
-            if let observation = XCTestSourceFileAccess.fileObservation(node, values: unit.fileLocationValues ?? [], locations: locations) {
+            if let observation = XCTestSourceFileAccess.fileObservation(node, values: unit.fileLocationValues ?? [], locations: locations,
+                    predicateSubjects: result.ownershipPredicateAudit?.unverifiedPredicateSubjectOffsets ?? []) {
                 result.ownershipFileObservations?.append(unit.region)
                 if physicalLocations {
                     if !observation.appends.isEmpty { unit.fileObservationAppendSites = observation.appends }

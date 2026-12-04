@@ -487,7 +487,8 @@ extension XcodeAnalysis {
                     let resources = evidence.resourceInputs(settings: settings)
                     headOnlyEvidence = .init(buildLogDigest: XcodeGraphCache.digest(Data(buildText.utf8)),
                         buildSettingsDigest: XcodeGraphCache.digest(settings), documentation: proof.allowed, uncertainty: headBuildUncertainty,
-                        gitExport: gitExport, resourceInputs: resources?.paths, resourceCoverage: resources?.coverage)
+                        gitExport: gitExport, resourceInputs: resources?.paths, resourceCoverage: resources?.coverage,
+                        hasOnlySystemClangInputs: nil)
                 }
             }
             if keepBuild, let captured {
