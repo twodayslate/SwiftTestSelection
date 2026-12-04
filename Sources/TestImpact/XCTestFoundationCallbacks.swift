@@ -22,7 +22,7 @@ enum XCTestFoundationCallbacks {
     private static let codingOwners: Set<String> = ["NSCoder", "NSKeyedArchiver", "NSKeyedUnarchiver"]
     private static let arrayCollections: Set<String> = ["NSArray", "NSMutableArray"]
     private static let objectCollections: Set<String> = ["NSArray", "NSMutableArray", "NSDictionary", "NSMutableDictionary",
-        "NSSet", "NSMutableSet", "NSCountedSet", "NSOrderedSet", "NSMutableOrderedSet", "NSHashTable", "NSMapTable"]
+        "NSSet", "NSMutableSet", "NSCountedSet", "NSOrderedSet", "NSMutableOrderedSet", "NSHashTable", "NSMapTable", "NSCache"]
     private static let collectionValueMethods: Set<String> = ["count", "class", "superclass", "capacity", "weakObjects",
         "strongToStrongObjects", "strongToWeakObjects", "weakToStrongObjects", "weakToWeakObjects"]
     private static let collectionInitializerSymbols = objectCollections.flatMap { owner in
@@ -195,13 +195,30 @@ enum XCTestFoundationCallbacks {
             if coders[decl] != nil, !verifiedCoder(decl, node: node, sites: sites) { return true }
         }
         return (node.compilerReferences ?? node.dependencies).contains { symbol in
-            coderMethodSymbols.contains(where: symbol.hasPrefix) || codingOverlaySymbols.contains(where: symbol.hasPrefix) ||
+            coreFoundationCallback(symbol) ||
+                coderMethodSymbols.contains(where: symbol.hasPrefix) || codingOverlaySymbols.contains(where: symbol.hasPrefix) ||
                 symbol == "$ss5ErrorP10FoundationE20localizedDescriptionSSvg" ||
                 collectionInitializerSymbols.contains(where: symbol.hasPrefix) ||
                 (!noncopyingArrays && arrayCollections.contains { owner in
                     symbol.hasPrefix("$sSo" + String(owner.count) + owner + "C5array")
                 })
         }
+    }
+
+    /// Core Foundation's stock object callbacks dispatch Objective-C hashing,
+    /// equality, description and lifetime methods. Clang-imported calls are
+    /// function_refs, so checking only dynamicDeclarations misses this family.
+    /// Foundation and XCTest can re-export these APIs without an explicit CF import.
+    private static func coreFoundationCallback(_ symbol: String) -> Bool {
+        let name: Substring
+        if symbol.hasPrefix("$sSo") {
+            let encoded = symbol.dropFirst(4)
+            let digits = encoded.prefix(while: \.isNumber)
+            guard let count = Int(digits), count > 0, encoded.count >= digits.count + count else { return false }
+            name = encoded.dropFirst(digits.count).prefix(count)
+        } else { name = symbol[...] }
+        return ["CFHash", "CFEqual", "CFCopyDescription", "CFCopyFormattingDescription", "CFShow", "CFShowStr"].contains(String(name)) ||
+            ["CFArray", "CFBag", "CFBinaryHeap", "CFDictionary", "CFSet", "CFTree"].contains(where: name.hasPrefix)
     }
 
     private static func signatures(for declaration: String, in node: FunctionNode) -> Set<String> {

@@ -402,6 +402,28 @@ enum XCTestSourceFileAccess {
             return shadows
         }
 
+        static func valueLifetimeBlocker(in source: SwiftSourceSnapshot, path: String) -> String? {
+            // A release inside an SDK collection, an erased value or a closure
+            // can run a deinitializer without a captured call edge. The SIL
+            // lifetime flag is not a complete typed destruction proof. Until
+            // such a proof exists, authenticate absence in *both* complete
+            // runner revisions before applying an ownership exclusion.
+            // @retroactive is a compiler conformance modifier. Older
+            // inventories label it as an unresolved attribute, but it
+            // cannot synthesize a destructor or any other declaration.
+            let onlyConformanceModifiers = source.helperDeclarationsComplete == false &&
+                source.helperDeclarationIssues?.isEmpty == false &&
+                source.helperDeclarationIssues?.allSatisfy({ $0.kind == "unresolved-attribute" && $0.spelling == "@retroactive" }) == true
+            guard source.helperDeclarationsComplete == true || onlyConformanceModifiers,
+                  let members = source.dispatchMembers else {
+                return "Missing runner value-lifetime evidence in " + path
+            }
+            if members.contains(where: { $0.hasSuffix(".deinit") }) {
+                return "Runner value destruction can invoke a project deinitializer in " + path
+            }
+            return nil
+        }
+
         /// Source coordinates in the compiled graph are head coordinates. Pair
         /// historical readers by declaration identity, never by their old lines.
         mutating func record(base: SwiftSourceSnapshot?, head: SwiftSourceSnapshot, path: String, reuseFileBindings: Bool = false, graph: DependencyGraph? = nil, module: String? = nil) -> String? {
@@ -501,9 +523,9 @@ enum XCTestSourceFileAccess {
             }
         }
 
-        func hasUnverifiedComparison(_ node: FunctionNode, in graph: DependencyGraph) -> Bool {
-            let comparisons = (node.compilerReferences ?? node.dependencies).filter(SDKReceiverContracts.consumesComparisonWitness)
-            guard !comparisons.isEmpty else { return false }
+        func hasUnverifiedRuntimeWitness(_ node: FunctionNode, in graph: DependencyGraph) -> Bool {
+            let consumers = (node.compilerReferences ?? node.dependencies).filter(SDKReceiverContracts.consumesRuntimeWitness)
+            guard !consumers.isEmpty else { return false }
             guard let calls = node.receiverGenericCalls else { return true }
             let shadows: Set<String>
             if SDKReceiverContracts.collections.contains(node.id), node.regions.isEmpty {
@@ -516,7 +538,7 @@ enum XCTestSourceFileAccess {
                       node.regions.allSatisfy({ comparisonSources.contains($0.path) }) else { return true }
                 shadows = comparisonShadows
             }
-            return comparisons.contains { symbol in
+            return consumers.contains { symbol in
                 let prefix = symbol + "\t"
                 let uses = Set(calls.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) })
                 // Diagnostic sites are sparse but can corroborate another
@@ -527,7 +549,7 @@ enum XCTestSourceFileAccess {
                     return fields.count == 2 && uses.contains(String(fields[0]))
                 }) else { return true }
                 return uses.contains { arguments in
-                    guard let names = SDKReceiverContracts.comparisonTypeNames(arguments, for: symbol, formattingExtensions: formattingExtensions) else { return true }
+                    guard let names = SDKReceiverContracts.runtimeWitnessTypeNames(arguments, for: symbol, formattingExtensions: formattingExtensions) else { return true }
                     return names.contains { name in
                         name.split(separator: ".").contains { shadows.contains(String($0)) }
                     }

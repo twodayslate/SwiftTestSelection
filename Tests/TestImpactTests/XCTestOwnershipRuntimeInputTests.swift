@@ -5,6 +5,203 @@ import Foundation
 import Testing
 @testable import TestImpact
 
+@Test func ownershipExclusionsRequireDeinitializerFreeRunnerRevisions() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = "Cases.swift"
+    let source = """
+    import XCTest
+    final class Released {
+        deinit { _ = try? String(contentsOfFile: #filePath, encoding: .utf8) }
+    }
+    final class Cases: XCTestCase {
+        func testRemoveLast() { var values = [Released()]; values.removeLast() }
+        func testRemoveAll() { var values = [Released()]; values.removeAll() }
+        func testErased() { let value: Any = Released(); withExtendedLifetime(value) {} }
+        func testScalar() { var values = [1, 2]; values.removeLast() }
+    }
+    """
+    let tests = ["RemoveLast", "RemoveAll", "Erased", "Scalar"].map { "UI/Cases/test" + $0 + "()" }
+    let current = try boundaryGraph([path: source], tests: tests, root: root)
+    let snapshot = try #require(current.sources["UI:" + path])
+    let plain = SwiftSourceSnapshot.parse(source.replacingOccurrences(
+        of: "deinit { _ = try? String(contentsOfFile: #filePath, encoding: .utf8) }", with: ""), path: path, module: "UI")
+    func audit(_ base: SwiftSourceSnapshot, _ head: SwiftSourceSnapshot) -> String? {
+        XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: base, path: path) ??
+            XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: head, path: path)
+    }
+    #expect(audit(snapshot, snapshot)?.contains("project deinitializer") == true)
+    #expect(audit(snapshot, plain)?.contains("project deinitializer") == true)
+    #expect(audit(plain, snapshot)?.contains("project deinitializer") == true)
+    #expect(audit(plain, plain) == nil)
+    var legacy = plain
+    legacy.dispatchMembers = nil
+    #expect(audit(legacy, plain)?.contains("value-lifetime evidence") == true)
+    legacy = plain; legacy.helperDeclarationsComplete = nil
+    #expect(audit(plain, legacy)?.contains("value-lifetime evidence") == true)
+    let archived = try GraphArchive.decode(GraphArchive.encode(current))
+    #expect(audit(try #require(archived.sources["UI:" + path]), plain)?.contains("project deinitializer") == true)
+    // This deliberately falls back even for the scalar test in a runner that
+    // contains a destructor: mayDestroyValue does not close SDK-internal ARC.
+    let graph = try #require(current.dependencies)
+    #expect(graph.functions.values.contains { $0.name == "Cases.testRemoveLast()" && $0.mayDestroyValue == true })
+}
+
+@Test func formattingCallbacksRequireClosedCompilerOperands() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = "Cases.swift"
+    let source = """
+    import XCTest
+    func observeSource() { _ = try? String(contentsOfFile: #filePath, encoding: .utf8) }
+    struct Output: TextOutputStreamable {
+        func write<Target: TextOutputStream>(to target: inout Target) { observeSource() }
+    }
+    struct Description: CustomStringConvertible {
+        var description: String { observeSource(); return "value" }
+    }
+    struct Reflection: CustomReflectable {
+        var customMirror: Mirror { observeSource(); return Mirror(reflecting: 1) }
+    }
+    final class Cases: XCTestCase {
+        func testPrint() { print(Output()) }
+        func testDebugPrint() { debugPrint(Output()) }
+        func testDescribe() { let value: Any = Description(); _ = String(describing: value) }
+        func testReflect() { let value: Any = Description(); _ = String(reflecting: value) }
+        func testInterpolation() { let value: Any = Description(); _ = "value: \\(value)" }
+        func testDump() { let value: Any = Reflection(); dump(value) }
+        func testMirror() { let value: Any = Reflection(); _ = Mirror(reflecting: value) }
+        func testConstrained() { _ = String(describing: Description()) }
+        func testArrayDescription() { _ = [Description()].description }
+        func testOptionalDescription() { let value: Description? = Description(); _ = value.debugDescription }
+        func testScalar() {
+            _ = String(describing: "value"); _ = "value: \\(1)"; _ = Int("1")
+            _ = [1, 2].description; let value: Int? = 1; _ = value.debugDescription
+        }
+        func testIndependent() { _ = ["a": 1].keys.sorted() }
+    }
+    """
+    let methods = ["Print", "DebugPrint", "Describe", "Reflect", "Interpolation", "Dump", "Mirror", "Constrained", "ArrayDescription", "OptionalDescription", "Scalar", "Independent"]
+    let tests = methods.map { "UI/Cases/test" + $0 + "()" }
+    let captured = try boundaryGraph([path: source], tests: tests, root: root)
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let graph = try #require(current.dependencies)
+        let snapshot = try #require(current.sources["UI:" + path])
+        let extensions = XCTestSourceFileAccess.RunnerInputs.formattingExtensionTypes(in: [current.sources], runnerKeys: ["UI:" + path])
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["UI"], formattingExtensions: extensions)
+        try #require(inputs.record(base: snapshot, head: snapshot, path: path) == nil)
+        for (method, test) in zip(methods, tests) {
+            let reason = XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph, fileInputs: inputs)
+            #expect((reason == nil) == ["Scalar", "Independent"].contains(method), "\(method): \(reason ?? "")")
+        }
+        var legacy = graph
+        for id in legacy.functions.keys { legacy.functions[id]?.receiverGenericCalls = nil }
+        #expect(XCTestSelectorDispatch.compilerBlocker(for: tests[2], graph: legacy, fileInputs: inputs) != nil)
+    }
+}
+
+@Test func hashConsumersRequireClosedCompilerOperands() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = "Cases.swift"
+    let source = """
+    import XCTest
+    struct Key: Hashable {
+        let value: Int
+        func hash(into hasher: inout Hasher) {
+            _ = try? String(contentsOfFile: #filePath, encoding: .utf8)
+            hasher.combine(value)
+        }
+    }
+    final class Cases: XCTestCase {
+        func testHasher() { var hasher = Hasher(); hasher.combine(Key(value: 1)); _ = hasher.finalize() }
+        func testErased() { let value = AnyHashable(Key(value: 1)); _ = value.hashValue }
+        func testScalar() { var hasher = Hasher(); hasher.combine([1, 2]); _ = hasher.finalize() }
+    }
+    """
+    let tests = ["Hasher", "Erased", "Scalar"].map { "UI/Cases/test" + $0 + "()" }
+    let captured = try boundaryGraph([path: source], tests: tests, root: root)
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let graph = try #require(current.dependencies)
+        let snapshot = try #require(current.sources["UI:" + path])
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["UI"], formattingExtensions: [])
+        try #require(inputs.record(base: snapshot, head: snapshot, path: path) == nil)
+        for (index, test) in tests.enumerated() {
+            let reason = XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph, fileInputs: inputs)
+            #expect((reason == nil) == (index == 2), "\(test): \(reason ?? "")")
+        }
+    }
+}
+
+@Test func cacheAndCoreFoundationCollectionsRetainTheirCallbackCallers() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = """
+    import XCTest
+    final class Key: NSObject {
+        override var hash: Int { _ = try? String(contentsOfFile: #filePath, encoding: .utf8); return 1 }
+        override func isEqual(_ other: Any?) -> Bool { other is Key }
+    }
+    final class Cases: XCTestCase {
+        func testCache() { let cache = NSCache<Key, NSString>(); cache.setObject("value", forKey: Key()); _ = cache.object(forKey: Key()) }
+        func testSet() {
+            var callbacks = kCFTypeSetCallBacks
+            let set = CFSetCreateMutable(nil, 0, &callbacks)!
+            let key = Key(); CFSetAddValue(set, Unmanaged.passUnretained(key).toOpaque())
+            _ = CFSetContainsValue(set, Unmanaged.passUnretained(key).toOpaque())
+        }
+        func testDictionary() {
+            var keys = kCFTypeDictionaryKeyCallBacks, values = kCFTypeDictionaryValueCallBacks
+            let dictionary = CFDictionaryCreateMutable(nil, 0, &keys, &values)!
+            let key = Key(), value = Key()
+            CFDictionarySetValue(dictionary, Unmanaged.passUnretained(key).toOpaque(), Unmanaged.passUnretained(value).toOpaque())
+        }
+        func testArray() {
+            var callbacks = kCFTypeArrayCallBacks
+            let array = CFArrayCreateMutable(nil, 0, &callbacks)!
+            let key = Key(); CFArrayAppendValue(array, Unmanaged.passUnretained(key).toOpaque())
+        }
+        func testBag() {
+            var callbacks = kCFTypeBagCallBacks
+            let bag = CFBagCreateMutable(nil, 0, &callbacks)!
+            let key = Key(); CFBagAddValue(bag, Unmanaged.passUnretained(key).toOpaque())
+        }
+        func testHash() { _ = CFHash(Key()) }
+        func testEquality() { _ = CFEqual(Key(), Key()) }
+        func testDescription() { _ = CFCopyDescription(Key()) }
+        func testIndependent() { _ = NSArray().count; _ = ["a": 1].keys.sorted() }
+    }
+    """
+    let methods = ["Cache", "Set", "Dictionary", "Array", "Bag", "Hash", "Equality", "Description", "Independent"]
+    let tests = methods.map { "UI/Cases/test" + $0 + "()" }
+    let captured = try boundaryGraph(["Cases.swift": source], tests: tests, root: root)
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let graph = try #require(current.dependencies)
+        for (method, test) in zip(methods, tests) {
+            let reason = XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph)
+            #expect((reason == nil) == (method == "Independent"), "\(method): \(reason ?? "")")
+        }
+    }
+    for name in ["CFArrayAppendValue", "CFBagAddValue", "CFBinaryHeapAddValue", "CFDictionaryGetValue", "CFSetContainsValue", "CFTreeRemove",
+                 "CFHash", "CFEqual", "CFCopyDescription", "CFShow"] {
+        for symbol in [name, "$sSo" + String(name.utf8.count) + name + "yFTo"] {
+            var node = FunctionNode(id: "call", module: "UI", name: "call")
+            node.compilerReferences = [symbol]
+            #expect(XCTestFoundationCallbacks.mayInvokeCallback(node, verifiedCodingSites: []), "\(symbol)")
+            node.compilerReferences = nil; node.dependencies = [symbol]
+            #expect(XCTestFoundationCallbacks.mayInvokeCallback(node, verifiedCodingSites: []), "\(symbol)")
+        }
+    }
+    var value = FunctionNode(id: "value", module: "UI", name: "value")
+    let clock = "CFAbsoluteTimeGetCurrent"
+    value.compilerReferences = [clock, "$sSo" + String(clock.utf8.count) + clock + "yFTo"]
+    #expect(!XCTestFoundationCallbacks.mayInvokeCallback(value, verifiedCodingSites: []))
+}
+
 @Test func predicateExpectationKeepsOnlyCallersThatCanEnterAnObjectGetter() throws {
     let source = """
     import XCTest

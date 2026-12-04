@@ -1968,6 +1968,15 @@ verified keeps fallback coverage.
 Implicit Swift calls such as `callAsFunction` and unresolved Objective-C
 selector dispatch in the UI runner retain fallback coverage. The audit checks
 both source revisions and the compiled paths from the proposed exclusions.
+Runner revisions with a project deinitializer retain fallback coverage. A
+collection operation or an erased value can run that code without a captured
+call edge; the current capture does not prove typed destruction effects.
+Missing declaration inventories also prevent this lifetime proof. Erased
+printing, descriptions and reflection retain coverage unless every runtime
+witness has a closed compiler operand. Hashing, erased AnyHashable operations,
+and container descriptions require the same witness checks. NSCache and Core
+Foundation object collections also retain coverage because their stock callbacks can invoke
+project hashing, equality, description or lifetime methods.
 Nested XCTest execution, such as calling another case’s `defaultTestSuite.run()`,
 retains fallback coverage because XCTest discovers the nested entries at runtime.
 Taking a reference to a key-value lookup such as `value(forKey:)` also retains

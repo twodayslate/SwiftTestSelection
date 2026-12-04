@@ -372,7 +372,7 @@ enum XCTestSelectorDispatch {
                 if fileInputs.observesSource(node) || XCTestSourceFileAccess.mayReadExternalFile(node, in: graph) {
                     return "Compiled exclusion can observe source files through " + node.name
                 }
-                if fileInputs.hasUnverifiedComparison(node, in: graph) {
+                if fileInputs.hasUnverifiedRuntimeWitness(node, in: graph) {
                     return "Compiled exclusion can invoke an unverified protocol witness through " + node.name
                 }
                 if XCTestSourceFileAccess.hasUnverifiedFileArguments(node, in: graph) {
@@ -514,6 +514,9 @@ enum XCTestSelectorDispatch {
                 guard snapshot.diagnostics.isEmpty, let identifiers = snapshot.identifierNames,
                       let references = snapshot.helperReferences else {
                     return "Missing XCTest selector evidence in " + key
+                }
+                if !excluded.isEmpty, let reason = XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: snapshot, path: key) {
+                    return reason
                 }
                 if identifiers.contains("defaultTestSuite") || identifiers.contains("XCTestSuite") ||
                     (identifiers.contains("run") && snapshot.ownershipMayRunTests != false) {

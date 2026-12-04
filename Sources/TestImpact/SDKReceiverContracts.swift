@@ -154,6 +154,7 @@ enum SDKReceiverContracts {
         // These operations invoke protocols; custom substituted conformances remain unproven.
         "$sSSySSxcs25LosslessStringConvertibleRzlufC", "$sSS10describingSSx_tclufC",
         "$sSS10describingSSx_tcs23CustomStringConvertibleRzlufC",
+        "$sSS10describingSSx_tcs23CustomStringConvertibleRzs20TextOutputStreamableRzlufC",
         "$sSy10FoundationE8containsySbqd__SyRd__lF",
         "$sSy10FoundationE32localizedCaseInsensitiveContainsySbqd__SyRd__lF",
         "$sSlsSQ7ElementRpzrlE5split9separator9maxSplits25omittingEmptySubsequencesSay11SubSequenceQzGAB_SiSbtF",
@@ -288,9 +289,31 @@ enum SDKReceiverContracts {
         $0 + "7ElementQyd__RszSTRd__lufC"
     })
     private static let stringSequenceInitializer = "$sSSySSxcSTRzSJ7ElementRtzlufC"
+    private static let hasherCombine = "$ss6HasherV7combineyyxSHRzlF"
+    private static let containerDescriptions: [String: String] = [
+        "$sSa11descriptionSSvg": "Array", "$sSa16debugDescriptionSSvg": "Array",
+        "$ss10ArraySliceV11descriptionSSvg": "ArraySlice", "$ss10ArraySliceV16debugDescriptionSSvg": "ArraySlice",
+        "$ss15ContiguousArrayV11descriptionSSvg": "ContiguousArray", "$ss15ContiguousArrayV16debugDescriptionSSvg": "ContiguousArray",
+        "$sSq16debugDescriptionSSvg": "Optional"
+    ]
 
     static func consumesComparisonWitness(_ symbol: String) -> Bool {
         comparisonConsumers.contains(symbol) || sequenceInitializers.contains(symbol) || symbol == stringSequenceInitializer || collectionWitness(symbol) != nil
+    }
+
+    /// Formatting can dynamically open Any and choose a runtime conformance.
+    /// A direct function reference to print is not an edge to the printed
+    /// value's TextOutputStreamable/description/reflection implementation.
+    static func consumesRuntimeWitness(_ symbol: String) -> Bool {
+        consumesComparisonWitness(symbol) || consumesFormattingWitness(symbol) || symbol == hasherCombine ||
+            symbol.hasPrefix("$ss11AnyHashableV")
+    }
+
+    private static func consumesFormattingWitness(_ symbol: String) -> Bool {
+        containerDescriptions[symbol] != nil ||
+            ["$sSS10describing", "$sSS10reflecting", "$sSSySSxcs25LosslessStringConvertible",
+             "$ss26DefaultStringInterpolationV06appendC0", "$ss5print", "$ss10debugPrint",
+             "$ss4dump", "$ss6MirrorV10reflecting"].contains(where: symbol.hasPrefix)
     }
 
     static let comparisonBindingNames = bindingNames.union(nestedBindingNames).union(["ArraySlice", "ContiguousArray", "SystemRandomNumberGenerator", "Swift"])
@@ -358,7 +381,22 @@ enum SDKReceiverContracts {
 
     /// These SDK implementations call a conformance without a direct SIL edge
     /// from the caller. Its printed substitution still requires a source binding.
-    static func comparisonTypeNames(_ arguments: String, for symbol: String, formattingExtensions: Set<String>?) -> Set<String>? {
+    static func runtimeWitnessTypeNames(_ arguments: String, for symbol: String, formattingExtensions: Set<String>?) -> Set<String>? {
+        if symbol == hasherCombine || containerDescriptions[symbol] != nil {
+            guard let types = parsedTypes(arguments), types.parameters.count == 1,
+                  closedEquality(types.parameters[0]) else { return nil }
+            let names = types.names.union(containerDescriptions[symbol].map { [$0] } ?? [])
+            guard containerDescriptions[symbol] == nil || formattingExtensions?.isDisjoint(with: names) == true else { return nil }
+            return names
+        }
+        if consumesFormattingWitness(symbol) {
+            // Erased/variadic print, debugPrint, dump and reflection have no
+            // closed generic value operand. Do not authenticate them using a
+            // stream's specialization or a type name printed as Any.
+            guard values.contains(symbol), let types = parsedTypes(arguments),
+                  valueWitnesses(types.parameters, symbol: symbol) else { return nil }
+            return types.names
+        }
         if symbol == stringSequenceInitializer {
             guard let operands = typeComponents(arguments[...]), operands.count == 1,
                   let names = traversalTypes(operands[0])?.names else { return nil }
@@ -470,6 +508,7 @@ enum SDKReceiverContracts {
         func one(_ names: Set<String>) -> Bool { types.count == 1 && types[0].scalar(in: names) }
         switch symbol {
         case "$sSS10describingSSx_tclufC", "$ss26DefaultStringInterpolationV06appendC0yyxlF",
+             "$sSS10describingSSx_tcs23CustomStringConvertibleRzs20TextOutputStreamableRzlufC",
              "$ss26DefaultStringInterpolationV06appendC0yyxs06CustomB11ConvertibleRzs20TextOutputStreamableRzlF":
             return one(textOutputScalars)
         case "$sSS10describingSSx_tcs23CustomStringConvertibleRzlufC",

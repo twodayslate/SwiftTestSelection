@@ -421,7 +421,7 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
                 let operand = "Dictionary<Int, Int>." + (name.hasSuffix("Keys") ? "Keys" : "Values")
                 let call = name.hasPrefix("copy") ? "$sSaySayxGqd__c7ElementQyd__RszSTRd__lufC\tInt, " : "$sSTsSL7ElementRpzrlE6sortedSayABGyF\t"
                 #expect(caller.receiverGenericCalls?.contains(call + operand) == true)
-                #expect(inputs.hasUnverifiedComparison(caller, in: graph) == (hasShadow && name.hasSuffix(view)), "\(name) / \(view)")
+                #expect(inputs.hasUnverifiedRuntimeWitness(caller, in: graph) == (hasShadow && name.hasSuffix(view)), "\(name) / \(view)")
             }
         }
     }
