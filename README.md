@@ -1974,9 +1974,15 @@ call edge; the current capture does not prove typed destruction effects.
 Missing declaration inventories also prevent this lifetime proof. Erased
 printing, descriptions and reflection retain coverage unless every runtime
 witness has a closed compiler operand. Hashing, erased AnyHashable operations,
-and container descriptions require the same witness checks. NSCache and Core
-Foundation object collections also retain coverage because their stock callbacks can invoke
-project hashing, equality, description or lifetime methods.
+and container descriptions require the same witness checks. Erased sequence,
+iterator and collection wrappers retain coverage because their element type
+does not identify the stored implementation. Unlocked printing and SDK
+`CVarArg`, `FormatStyle` and `ParseStrategy` consumers also require callback
+coverage. Bridging Foundation objects into Swift values can invoke subclass
+accessors and retains coverage too. NSCache, Core Foundation
+object collections and toll-free-bridged value operations retain coverage
+because they can invoke project methods, including primitive accessors such
+as an `NSString` subclass's `length` getter.
 Nested XCTest execution, such as calling another case’s `defaultTestSuite.run()`,
 retains fallback coverage because XCTest discovers the nested entries at runtime.
 Taking a reference to a key-value lookup such as `value(forKey:)` also retains

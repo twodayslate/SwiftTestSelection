@@ -290,6 +290,16 @@ enum SDKReceiverContracts {
     })
     private static let stringSequenceInitializer = "$sSSySSxcSTRzSJ7ElementRtzlufC"
     private static let hasherCombine = "$ss6HasherV7combineyyxSHRzlF"
+    // The element substitution does not identify the stored iterator or
+    // collection implementation. Even AnyIterator<Int>.next() can enter a
+    // project witness hidden behind the standard library's erasure box.
+    private static let erasedWitnessConsumers = [
+        "AnyHashable", "AnySequence", "AnyIterator", "AnyCollection",
+        "AnyBidirectionalCollection", "AnyRandomAccessCollection"
+    ].map { "$ss" + String($0.utf8.count) + $0 + "V" }
+    private static let unlockedFormattingConsumers = ["_print_unlocked", "_debugPrint_unlocked"].map {
+        "$ss" + String($0.utf8.count) + $0
+    }
     private static let containerDescriptions: [String: String] = [
         "$sSa11descriptionSSvg": "Array", "$sSa16debugDescriptionSSvg": "Array",
         "$ss10ArraySliceV11descriptionSSvg": "ArraySlice", "$ss10ArraySliceV16debugDescriptionSSvg": "ArraySlice",
@@ -306,11 +316,22 @@ enum SDKReceiverContracts {
     /// value's TextOutputStreamable/description/reflection implementation.
     static func consumesRuntimeWitness(_ symbol: String) -> Bool {
         consumesComparisonWitness(symbol) || consumesFormattingWitness(symbol) || symbol == hasherCombine ||
-            symbol.hasPrefix("$ss11AnyHashableV")
+            erasedWitnessConsumers.contains(where: symbol.hasPrefix) ||
+            // SDK varargs APIs erase the encoding witness into [any CVarArg].
+            // Constructing a project argument is not an edge to its encoding
+            // witness. The protocol in the ABI does not close that operand.
+            (symbol.contains("s7CVarArg") &&
+             ["$ss", "$sSS10FoundationE", "$sSo", "$s10Foundation"].contains(where: symbol.hasPrefix)) ||
+            // Foundation invokes the supplied FormatStyle/ParseStrategy inside
+            // its generic body. The value being formatted is not the callback.
+            ((symbol.hasPrefix("$s10Foundation") || symbol.contains("10FoundationE")) &&
+             (symbol.contains("9formatted") || symbol.contains("8strategy") ||
+              symbol.hasPrefix("$s10Foundation11FormatStyleP") || symbol.hasPrefix("$s10Foundation13ParseStrategyP")))
     }
 
     private static func consumesFormattingWitness(_ symbol: String) -> Bool {
         containerDescriptions[symbol] != nil ||
+            unlockedFormattingConsumers.contains(where: symbol.hasPrefix) ||
             ["$sSS10describing", "$sSS10reflecting", "$sSSySSxcs25LosslessStringConvertible",
              "$ss26DefaultStringInterpolationV06appendC0", "$ss5print", "$ss10debugPrint",
              "$ss4dump", "$ss6MirrorV10reflecting"].contains(where: symbol.hasPrefix)

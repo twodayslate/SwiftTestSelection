@@ -65,9 +65,23 @@ import Testing
     struct Reflection: CustomReflectable {
         var customMirror: Mirror { observeSource(); return Mirror(reflecting: 1) }
     }
+    struct Style: FormatStyle {
+        func format(_ value: Int) -> String { observeSource(); return "value" }
+    }
+    struct Strategy: ParseStrategy {
+        func parse(_ value: String) throws -> Int { observeSource(); return 1 }
+    }
+    final class SourceString: NSString {
+        override var length: Int { observeSource(); return 1 }
+        override func character(at index: Int) -> unichar { observeSource(); return 65 }
+    }
     final class Cases: XCTestCase {
         func testPrint() { print(Output()) }
         func testDebugPrint() { debugPrint(Output()) }
+        func testUnlockedDebugPrint() { var stream = ""; Swift._debugPrint_unlocked(Description(), &stream) }
+        func testStyle() { _ = 1.formatted(Style()) }
+        func testStrategy() { _ = try? Int("1", strategy: Strategy()) }
+        func testBridge() { let value: NSString = SourceString(); _ = value as String }
         func testDescribe() { let value: Any = Description(); _ = String(describing: value) }
         func testReflect() { let value: Any = Description(); _ = String(reflecting: value) }
         func testInterpolation() { let value: Any = Description(); _ = "value: \\(value)" }
@@ -83,7 +97,7 @@ import Testing
         func testIndependent() { _ = ["a": 1].keys.sorted() }
     }
     """
-    let methods = ["Print", "DebugPrint", "Describe", "Reflect", "Interpolation", "Dump", "Mirror", "Constrained", "ArrayDescription", "OptionalDescription", "Scalar", "Independent"]
+    let methods = ["Print", "DebugPrint", "UnlockedDebugPrint", "Style", "Strategy", "Bridge", "Describe", "Reflect", "Interpolation", "Dump", "Mirror", "Constrained", "ArrayDescription", "OptionalDescription", "Scalar", "Independent"]
     let tests = methods.map { "UI/Cases/test" + $0 + "()" }
     let captured = try boundaryGraph([path: source], tests: tests, root: root)
     for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
@@ -98,7 +112,151 @@ import Testing
         }
         var legacy = graph
         for id in legacy.functions.keys { legacy.functions[id]?.receiverGenericCalls = nil }
-        #expect(XCTestSelectorDispatch.compilerBlocker(for: tests[2], graph: legacy, fileInputs: inputs) != nil)
+        for method in ["UnlockedDebugPrint", "Describe", "Style", "Strategy"] {
+            #expect(XCTestSelectorDispatch.compilerBlocker(for: "UI/Cases/test" + method + "()", graph: legacy, fileInputs: inputs) != nil)
+        }
+    }
+}
+
+@Test func erasedIterationRetainsHiddenProjectWitnesses() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = "Cases.swift"
+    let source = """
+    import XCTest
+    func observeSource() { _ = try? String(contentsOfFile: #filePath, encoding: .utf8) }
+    struct Values: Sequence {
+        struct Iterator: IteratorProtocol {
+            mutating func next() -> Int? { observeSource(); return nil }
+        }
+        func makeIterator() -> Iterator { Iterator() }
+    }
+    struct Items: RandomAccessCollection {
+        var startIndex: Int { 0 }
+        var endIndex: Int { 1 }
+        subscript(index: Int) -> Int { observeSource(); return 1 }
+    }
+    final class Cases: XCTestCase {
+        func testSequence() { let iterator = AnySequence(Values()).makeIterator(); _ = iterator.next() }
+        func testIterator() { let iterator = AnyIterator(Values.Iterator()); _ = iterator.next() }
+        func testCollection() { _ = AnyCollection(Items()).first }
+        func testBidirectional() { _ = AnyBidirectionalCollection(Items()).last }
+        func testRandomAccess() { let values = AnyRandomAccessCollection(Items()); _ = values[values.startIndex] }
+        func testIndependent() { _ = ["a": 1].keys.sorted() }
+    }
+    """
+    let methods = ["Sequence", "Iterator", "Collection", "Bidirectional", "RandomAccess", "Independent"]
+    let tests = methods.map { "UI/Cases/test" + $0 + "()" }
+    let captured = try boundaryGraph([path: source], tests: tests, root: root)
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let snapshot = try #require(current.sources["UI:" + path])
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["UI"], formattingExtensions: [])
+        try #require(inputs.record(base: snapshot, head: snapshot, path: path) == nil)
+        let graph = try #require(current.dependencies)
+        for (method, test) in zip(methods, tests) {
+            let reason = XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph, fileInputs: inputs)
+            #expect((reason == nil) == (method == "Independent"), "\(method): \(reason ?? "")")
+        }
+        var legacy = graph
+        for id in legacy.functions.keys { legacy.functions[id]?.receiverGenericCalls = nil }
+        #expect(XCTestSelectorDispatch.compilerBlocker(for: tests[0], graph: legacy, fileInputs: inputs) != nil)
+    }
+}
+
+@Test func variadicFormattingRetainsProjectArgumentEncoding() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = "Cases.swift"
+    let source = """
+    import XCTest
+    struct Argument: CVarArg {
+        var _cVarArgEncoding: [Int] {
+            _ = try? String(contentsOfFile: #filePath, encoding: .utf8)
+            return [1]
+        }
+    }
+    func discard(_ arguments: [any CVarArg]) {}
+    final class Cases: XCTestCase {
+        func testString() { _ = String(format: "%d", Argument()) }
+        func testLocale() { _ = String(format: "%d", locale: nil, Argument()) }
+        func testArguments() { _ = String(format: "%d", arguments: [Argument()]) }
+        func testLocalized() { _ = String.localizedStringWithFormat("%d", Argument()) }
+        func testNSString() { _ = NSString(format: "%d", Argument()) }
+        func testAppending() { _ = NSString(string: "").appendingFormat("%d", Argument()) }
+        func testMutable() { let value = NSMutableString(); value.appendFormat("%d", Argument()) }
+        func testLog() { NSLog("%d", Argument()) }
+        func testVaList() { withVaList([Argument()]) { _ in } }
+        func testPredicate() { _ = NSPredicate(format: "label == %d", Argument()) }
+        func testMixedPredicate() {
+            _ = NSPredicate(format: "label == nil")
+            _ = NSPredicate(format: "label == %d", Argument())
+        }
+        func testIndependent() { _ = ["a": 1].keys.sorted(); discard([Argument()]) }
+    }
+    """
+    let methods = ["String", "Locale", "Arguments", "Localized", "NSString", "Appending", "Mutable", "Log", "VaList", "Predicate", "MixedPredicate", "Independent"]
+    let tests = methods.map { "UI/Cases/test" + $0 + "()" }
+    let captured = try boundaryGraph([path: source], tests: tests, root: root)
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let snapshot = try #require(current.sources["UI:" + path])
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["UI"], formattingExtensions: [])
+        try #require(inputs.record(base: snapshot, head: snapshot, path: path) == nil)
+        let graph = try #require(current.dependencies)
+        for (method, test) in zip(methods, tests) {
+            let reason = XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph, fileInputs: inputs)
+            #expect((reason == nil) == (method == "Independent"), "\(method): \(reason ?? "")")
+        }
+        var legacy = graph
+        for id in legacy.functions.keys { legacy.functions[id]?.receiverGenericCalls = nil }
+        #expect(XCTestSelectorDispatch.compilerBlocker(for: tests[0], graph: legacy, fileInputs: inputs) != nil)
+    }
+}
+
+@Test func coreFoundationValuesRetainTollFreeSubclassAccessors() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = """
+    import XCTest
+    final class SourceString: NSString {
+        override var length: Int { _ = try? String(contentsOfFile: #filePath, encoding: .utf8); return 1 }
+        override func character(at index: Int) -> unichar {
+            _ = try? String(contentsOfFile: #filePath, encoding: .utf8); return 65
+        }
+    }
+    final class SourceData: NSData {
+        override var length: Int { _ = try? String(contentsOfFile: #filePath, encoding: .utf8); return 0 }
+    }
+    final class SourceStream: InputStream {
+        override func open() { _ = try? String(contentsOfFile: #filePath, encoding: .utf8) }
+        override func read(_ buffer: UnsafeMutablePointer<UInt8>, maxLength len: Int) -> Int {
+            _ = try? String(contentsOfFile: #filePath, encoding: .utf8); return 0
+        }
+    }
+    final class Cases: XCTestCase {
+        func testString() { _ = CFStringGetLength(unsafeBitCast(SourceString(), to: CFString.self)) }
+        func testCharacters() { _ = CFStringGetCharacterAtIndex(unsafeBitCast(SourceString(), to: CFString.self), 0) }
+        func testData() { _ = CFDataGetLength(unsafeBitCast(SourceData(), to: CFData.self)) }
+        func testStream() {
+            let value = unsafeBitCast(SourceStream(data: Data([1])), to: CFReadStream.self)
+            _ = CFReadStreamOpen(value)
+            var byte: UInt8 = 0
+            _ = CFReadStreamRead(value, &byte, 1)
+        }
+        func testIndependent() { _ = CFAbsoluteTimeGetCurrent(); _ = ["a": 1].keys.sorted() }
+    }
+    """
+    let methods = ["String", "Characters", "Data", "Stream", "Independent"]
+    let tests = methods.map { "UI/Cases/test" + $0 + "()" }
+    let captured = try boundaryGraph(["Cases.swift": source], tests: tests, root: root)
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let graph = try #require(current.dependencies)
+        for (method, test) in zip(methods, tests) {
+            let reason = XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph)
+            #expect((reason == nil) == (method == "Independent"), "\(method): \(reason ?? "")")
+        }
     }
 }
 

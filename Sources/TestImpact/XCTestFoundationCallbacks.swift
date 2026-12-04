@@ -196,6 +196,10 @@ enum XCTestFoundationCallbacks {
         }
         return (node.compilerReferences ?? node.dependencies).contains { symbol in
             coreFoundationCallback(symbol) ||
+                // Bridging NSString/NSData/etc. into Swift can enter a
+                // subclass's primitive getters inside Foundation. The result
+                // being a Swift value does not close the input object's type.
+                ((symbol.hasPrefix("$s10Foundation") || symbol.contains("10FoundationE")) && symbol.contains("BridgeFromObjectiveC")) ||
                 coderMethodSymbols.contains(where: symbol.hasPrefix) || codingOverlaySymbols.contains(where: symbol.hasPrefix) ||
                 symbol == "$ss5ErrorP10FoundationE20localizedDescriptionSSvg" ||
                 collectionInitializerSymbols.contains(where: symbol.hasPrefix) ||
@@ -205,9 +209,10 @@ enum XCTestFoundationCallbacks {
         }
     }
 
-    /// Core Foundation's stock object callbacks dispatch Objective-C hashing,
-    /// equality, description and lifetime methods. Clang-imported calls are
-    /// function_refs, so checking only dynamicDeclarations misses this family.
+    /// Core Foundation can dispatch Objective-C hashing, equality, description
+    /// and primitive accessors on toll-free-bridged Foundation subclasses.
+    /// Clang-imported calls are function_refs, so checking only
+    /// dynamicDeclarations misses these callbacks, including CFStringGetLength.
     /// Foundation and XCTest can re-export these APIs without an explicit CF import.
     private static func coreFoundationCallback(_ symbol: String) -> Bool {
         let name: Substring
@@ -218,7 +223,10 @@ enum XCTestFoundationCallbacks {
             name = encoded.dropFirst(digits.count).prefix(count)
         } else { name = symbol[...] }
         return ["CFHash", "CFEqual", "CFCopyDescription", "CFCopyFormattingDescription", "CFShow", "CFShowStr"].contains(String(name)) ||
-            ["CFArray", "CFBag", "CFBinaryHeap", "CFDictionary", "CFSet", "CFTree"].contains(where: name.hasPrefix)
+            ["CFArray", "CFBag", "CFBinaryHeap", "CFDictionary", "CFSet", "CFTree",
+             "CFString", "CFAttributedString", "CFData", "CFDate", "CFNumber", "CFBoolean",
+             "CFCharacterSet", "CFCalendar", "CFLocale", "CFTimeZone", "CFURL", "CFError",
+             "CFReadStream", "CFWriteStream", "CFRunLoopTimer"].contains(where: name.hasPrefix)
     }
 
     private static func signatures(for declaration: String, in node: FunctionNode) -> Set<String> {

@@ -84,8 +84,15 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
         separate.functions["package"] = external
         #expect(blocker(separate) == nil)
     }
-    for symbol in ["CFReadStreamCreateWithBytesNoCopy", "CFReadStreamOpen", "CFReadStreamRead",
-                   "$sSo17CGDataProviderRefa4dataABSgSo06CFDataC0a_tcfCTo"] {
+    // Memory-backed streams are not themselves file readers, but an opaque
+    // stream can dispatch to an InputStream subclass's open/read overrides.
+    for symbol in ["CFReadStreamCreateWithBytesNoCopy", "CFReadStreamOpen", "CFReadStreamRead"] {
+        external.compilerReferences = [symbol]
+        graph.functions["package"] = external
+        #expect(!XCTestSourceFileAccess.mayReadExternalFile(external, in: graph))
+        #expect(blocker(graph)?.contains("Foundation callback") == true)
+    }
+    for symbol in ["$sSo17CGDataProviderRefa4dataABSgSo06CFDataC0a_tcfCTo"] {
         external.compilerReferences = [symbol]
         graph.functions["package"] = external
         #expect(blocker(graph) == nil)

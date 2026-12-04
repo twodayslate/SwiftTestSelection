@@ -345,6 +345,7 @@ enum XCTestSourceFileAccess {
         private var arrayAppends: [String: Set<SourceRegion>] = [:]
         private var callerFileDefaults: [String: Set<SourceRegion>] = [:]
         private var comparisonSources = Set<String>()
+        private var emptyPredicateFormats: [String: Set<SourceRegion>] = [:]
         private var comparisonShadows: Set<String>? = []
         private let formattingExtensions: Set<String>?
         private let typeRevisions: [[String: OwnershipTypeIndex]]
@@ -446,6 +447,15 @@ enum XCTestSourceFileAccess {
             }
             if snapshots.allSatisfy({ $0.units.allSatisfy { $0.receiverUnsupportedImports?.isEmpty == true } }) {
                 comparisonSources.insert(path)
+                if let base, head.receiverPhysicalLocations == true, base.receiverPhysicalLocations == true {
+                    let historical = Dictionary(grouping: base.units, by: \.key)
+                    for unit in head.units where unit.kind == "function" {
+                        guard let peers = historical[unit.key], peers.count == 1, let old = peers.first,
+                              Self.hasOnlyEmptyPredicateFormats(unit, in: head),
+                              Self.hasOnlyEmptyPredicateFormats(old, in: base) else { continue }
+                        emptyPredicateFormats[path, default: []].insert(unit.region)
+                    }
+                }
             }
             var observed = Set(current)
             let appends = head.indexedArrayAppendSites ?? []
@@ -523,8 +533,36 @@ enum XCTestSourceFileAccess {
             }
         }
 
+        private static func hasOnlyEmptyPredicateFormats(_ unit: SourceUnit, in source: SwiftSourceSnapshot) -> Bool {
+            // Reuse the authenticated call-arity inventory. A bare initializer
+            // reference or another format call cannot authenticate an SDK
+            // varargs invocation merely because one empty constructor exists.
+            guard source.helperImportsLocal == true, source.ownershipPredicateAudit != nil,
+                  let references = source.helperReferences else { return false }
+            let calls = references.filter { signature, uses in
+                signature.contains("(format:") && (uses.callers.contains(unit.region.startLine) ||
+                    uses.unsupportedLines.contains { unit.region.startLine <= $0 && $0 <= unit.region.endLine })
+            }
+            return !calls.isEmpty && calls.allSatisfy { signature, uses in
+                signature == "NSPredicate(format:)" && uses.declarations.isEmpty &&
+                    uses.callers.contains(unit.region.startLine) &&
+                    (!uses.unsupported || !uses.unsupportedLines.isEmpty) &&
+                    !uses.unsupportedLines.contains { unit.region.startLine <= $0 && $0 <= unit.region.endLine }
+            }
+        }
+
         func hasUnverifiedRuntimeWitness(_ node: FunctionNode, in graph: DependencyGraph) -> Bool {
-            let consumers = (node.compilerReferences ?? node.dependencies).filter(SDKReceiverContracts.consumesRuntimeWitness)
+            let consumers = (node.compilerReferences ?? node.dependencies).filter { symbol in
+                guard SDKReceiverContracts.consumesRuntimeWitness(symbol) else { return false }
+                if symbol.hasPrefix("$sSo11NSPredicateC10FoundationE6format"),
+                   comparisonShadows?.contains("NSPredicate") == false, !node.regions.isEmpty,
+                   node.regions.allSatisfy({ region in
+                       emptyPredicateFormats[region.path]?.contains { owner in
+                           owner.startLine <= region.startLine && region.endLine <= owner.endLine
+                       } == true
+                   }) { return false }
+                return true
+            }
             guard !consumers.isEmpty else { return false }
             guard let calls = node.receiverGenericCalls else { return true }
             let shadows: Set<String>
