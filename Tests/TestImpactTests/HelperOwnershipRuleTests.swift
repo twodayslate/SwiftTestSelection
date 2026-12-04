@@ -323,6 +323,58 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     #expect(try blocker([equal], [equal + "\tString"], sites: [equal + "\tSourceProbe\tTests.swift:2"]) != nil)
 }
 
+@Test func dictionaryViewWitnessesBindTheNestedTypeAcrossRevisions() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = "Views.swift", file = root.appendingPathComponent(path)
+    let compiler = try CommandRunner.run("xcrun", ["--find", "swiftc"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    func compile(shadowing view: String? = nil) throws -> (SwiftSourceSnapshot, DependencyGraph) {
+        let keys = view == "Keys" ? "Dictionary<Int, Int>.Keys()" : "dictionary.keys"
+        let values = view == "Values" ? "Dictionary<Int, Int>.Values()" : "dictionary.values"
+        var source = """
+        enum Keys {}
+        struct Other {}
+        extension Other { enum Values {} }
+        func copyKeys(_ dictionary: [Int: Int]) -> [Int] { Array(\(keys)) }
+        func sortKeys(_ dictionary: [Int: Int]) -> [Int] { \(keys).sorted() }
+        func copyValues(_ dictionary: [Int: Int]) -> [Int] { Array(\(values)) }
+        func sortValues(_ dictionary: [Int: Int]) -> [Int] { \(values).sorted() }
+        """
+        if let view {
+            source += """
+
+            typealias Table<Key: Hashable, Value> = Dictionary<Key, Value>
+            extension \(view == "Keys" ? "Dictionary" : "Table") {
+                struct \(view): Sequence {
+                    func makeIterator() -> IndexingIterator<[Int]> { [42].makeIterator() }
+                }
+            }
+            """
+        }
+        try Data(source.utf8).write(to: file)
+        let sil = try CommandRunner.run(compiler, ["-module-name", "UI", "-emit-silgen", "-g", file.path], at: root).text
+        var graph = DependencyGraph(functions: SILParser.parse(sil, module: "UI", sourceRoot: root).functions)
+        graph.compilerImplicitImports = ["UI": []]
+        return (SwiftSourceSnapshot.parse(source, path: path, module: "UI"), graph)
+    }
+    let (stock, stockGraph) = try compile()
+    for view in ["Keys", "Values"] {
+        let (custom, customGraph) = try compile(shadowing: view)
+        for (base, head, graph, hasShadow) in [(stock, stock, stockGraph, false), (stock, custom, customGraph, true), (custom, stock, stockGraph, true)] {
+            var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["UI"])
+            try #require(inputs.record(base: base, head: head, path: path) == nil)
+            for name in ["copyKeys", "sortKeys", "copyValues", "sortValues"] {
+                let caller = try #require(graph.functions.values.first { $0.name.hasPrefix(name + "(") })
+                let operand = "Dictionary<Int, Int>." + (name.hasSuffix("Keys") ? "Keys" : "Values")
+                let call = name.hasPrefix("copy") ? "$sSaySayxGqd__c7ElementQyd__RszSTRd__lufC\tInt, " : "$sSTsSL7ElementRpzrlE6sortedSayABGyF\t"
+                #expect(caller.receiverGenericCalls?.contains(call + operand) == true)
+                #expect(inputs.hasUnverifiedComparison(caller, in: graph) == (hasShadow && name.hasSuffix(view)), "\(name) / \(view)")
+            }
+        }
+    }
+}
+
 @Test func runtimeFileEvidenceRecordsDirectCPathInputs() throws {
     let signatures = [
         "@convention(c) (UnsafePointer<Int8>) -> Int32",

@@ -304,6 +304,7 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
     #expect(!allows(["-Xcc", "-include-pch", "-Xcc", "/project/Forced.pch"], clang))
     #expect(!allows(["-Xcc", "-fmodule-map-file=/project/module.modulemap"], clang))
     #expect(!allows(["-Xcc", "-Wp,-include,/project/Forced.h"], clang))
+    #expect(!allows(["-Xcc", "-Wp,@/project/preprocessor.rsp"], clang))
     #expect(!allows(["-Xfrontend", "-Xcc", "-Xfrontend", "-include/project/Forced.h"], clang))
     #expect(!allows(["-vfsoverlay", "/project/overlay.yaml"], clang))
     #expect(!allows(["-Xcc", "-isystem", "-Xcc", "/project/headers"], clang))
@@ -319,7 +320,7 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
         let saved = try JSONDecoder().decode(HeadOnlyBuildEvidence.self, from: data)
         #expect((saved.resourceValidationFailure(for: ["Reviewed.swift"]) == nil) == (evidence == true))
     }
-    for version in 5...6 {
+    for version in 5...7 {
         proof.version = version
         proof.hasOnlySystemClangInputs = true
         #expect(proof.resourceValidationFailure(for: ["Reviewed.swift"]) != nil)
@@ -344,9 +345,9 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
         _ = try CommandRunner.run("/usr/bin/xcrun", command + options + ["-o", module.path, map.path], at: f.root)
         return module
     }
-    func verified(_ module: URL, dependencies: [[String: Any]] = []) -> Bool {
+    func verified(_ module: URL, driverOptions: [String] = [], dependencies: [[String: Any]] = []) -> Bool {
         let importer = XcodeResourceInputs.ClangImporter(derived: f.derived)
-        importer.record(compiler.path, ["-sdk", sdk.path], [
+        importer.record(compiler.path, ["-sdk", sdk.path] + driverOptions, [
             ["moduleName": "Reviewed", "clangModulePath": module.path, "clangModuleMapPath": map.path]
         ] + dependencies)
         return importer.onlySystemInputs
@@ -362,6 +363,11 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
     #expect(verified(stock))
     #expect(!verified(configured))
     #expect(!verified(redirected))
+    let mapping = header.path + ";" + projectHeader.path
+    let remapped = try compile("remapped", options: ["-remap-file", mapping])
+    #expect(!verified(remapped, driverOptions: ["-Xcc", "-Wp,-remap-file," + mapping]))
+    #expect(!verified(remapped, driverOptions: ["-Xcc", "-Xpreprocessor", "-Xcc", "-remap-file",
+                                               "-Xcc", "-Xpreprocessor", "-Xcc", mapping]))
     let otherMap = sdk.appendingPathComponent("other.modulemap")
     let other = f.derived.appendingPathComponent("Other.pcm")
     try f.write("module Other { header \"Other.h\" }", to: otherMap)

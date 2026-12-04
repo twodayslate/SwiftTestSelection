@@ -376,6 +376,24 @@ enum XCTestSourceFileAccess {
             return owners
         }
 
+        private static func dictionaryViewShadows(_ names: Set<String>, in source: SwiftSourceSnapshot) -> Set<String> {
+            let views = names.intersection(SDKReceiverContracts.dictionaryViewNames)
+            guard !views.isEmpty, let members = source.dispatchMembers else { return views }
+            // An extension can introduce a nested type through a dictionary alias in another file.
+            let nested = Set(members.map(SDKTestHelperSyntax.canonicalName)).union(source.units.filter { $0.kind == "type" }
+                .map { SDKTestHelperSyntax.canonicalName($0.scope) })
+            var shadows = Set<String>()
+            for unit in source.units where unit.kind == "extension" {
+                let owner = SDKTestHelperSyntax.canonicalName(unit.scope)
+                let declarations = views.filter { nested.contains(owner + "." + $0) }
+                guard !declarations.isEmpty else { continue }
+                if let type = SwiftSourceSnapshot.nominalTypeName(owner),
+                   case .nominal? = source.ownershipTypeBindings?[type]?.kind { continue }
+                shadows.formUnion(declarations)
+            }
+            return shadows
+        }
+
         /// Source coordinates in the compiled graph are head coordinates. Pair
         /// historical readers by declaration identity, never by their old lines.
         mutating func record(base: SwiftSourceSnapshot?, head: SwiftSourceSnapshot, path: String, reuseFileBindings: Bool = false, graph: DependencyGraph? = nil) -> String? {
@@ -386,6 +404,7 @@ enum XCTestSourceFileAccess {
             for source in snapshots {
                 if let names = source.ownershipDeclaredNames, source.helperImportsLocal == true {
                     comparisonShadows?.formUnion(names.intersection(SDKReceiverContracts.comparisonBindingNames))
+                    comparisonShadows?.formUnion(Self.dictionaryViewShadows(names, in: source))
                 } else { comparisonShadows = nil }
             }
             if snapshots.allSatisfy({ $0.units.allSatisfy { $0.receiverUnsupportedImports?.isEmpty == true } }) {

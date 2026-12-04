@@ -169,11 +169,13 @@ enum XcodeResourceInputs {
             guard let name = parts.first, let flag = directories[name] else { return option }
             return parts.count == 1 ? flag : flag + parts[1]
         }
+        // With -remap-file the PCM can name an SDK header even though Clang
+        // read project bytes. An unexpanded response file can supply the same option.
         let clangInputs: Set<Substring> = ["-fmodule-map-file", "-fmodule-file", "-fmodule-map-file-home-is-cwd",
-            "-fmodule-file-home-is-cwd", "--config", "--config-system-dir", "--config-user-dir", "-Xclang", "-chain-include"]
+            "-fmodule-file-home-is-cwd", "--config", "--config-system-dir", "--config-user-dir", "-Xclang", "-chain-include", "-remap-file"]
         let joinedClangInputs = ["-include", "--include", "-imacros", "--imacros", "-ivfsoverlay", "-vfsoverlay", "--vfsoverlay"]
         guard !clang.contains(where: { option in
-            clangInputs.contains(option.prefix { $0 != "=" }) || joinedClangInputs.contains(where: option.hasPrefix)
+            option.hasPrefix("@") || clangInputs.contains(option.prefix { $0 != "=" }) || joinedClangInputs.contains(where: option.hasPrefix)
         }) else { return nil }
         // Even an SDK module map can pick up a project header through a
         // nonstandard Clang search path. Ordinary Xcode searches its products,

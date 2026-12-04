@@ -276,6 +276,7 @@ enum SDKReceiverContracts {
     }
 
     static let comparisonBindingNames = bindingNames.union(nestedBindingNames).union(["ArraySlice", "ContiguousArray"])
+    static let dictionaryViewNames: Set<String> = ["Keys", "Values"]
 
     private static func collectionTypeNames(_ arguments: String, for symbol: String, witness: CollectionWitness,
                                             formattingExtensions: Set<String>?) -> Set<String>? {
@@ -515,7 +516,9 @@ enum SDKReceiverContracts {
         }
         guard view == nil || root == "Dictionary" else { return nil }
         let receiver = root + (view ?? "")
-        var names: Set<String> = [root]
+        // A project extension can introduce its own Dictionary.Keys or Values.
+        // SIL prints the same qualified name as the standard library view.
+        var names: Set<String> = [receiver]
         if witness == .elementOrdering || witness == .elementEquality {
             guard root != "Dictionary" || view != nil,
                   let element = parsedTypes(String(arguments[view == ".Values" ? 1 : 0])), element.parameters.count == 1,

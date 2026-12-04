@@ -5,7 +5,7 @@ import Foundation
 /// Persist the original head-only build audit so saved selection cannot discard
 /// script/generated-input uncertainty or invent documentation exemptions.
 public struct HeadOnlyBuildEvidence: Codable, Sendable {
-    static let currentVersion = 7
+    static let currentVersion = 8
     public var version = Self.currentVersion
     public var buildLogDigest: String
     public var buildSettingsDigest: String
@@ -21,7 +21,7 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
     var resourceInputs: [String]?
     /// A missing field on replay cannot establish complete input coverage.
     var resourceCoverage: XcodeResourceInputs.Coverage? = .complete
-    /// Version 7 verifies the expanded Swift driver arguments, explicit import maps and PCM header inventories.
+    /// Version 8 verifies the expanded driver arguments, header remapping, import maps and PCM header inventories.
     var hasOnlySystemClangInputs: Bool?
 
     func matches(_ artifact: XcodeBuildArtifact) -> Bool {
@@ -44,8 +44,8 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
             }
         }
         if let uncertainty = resourceCoverage.uncertainty { return uncertainty }
-        // Earlier audits inferred Clang inputs from driver flags and module maps
-        // without inspecting the headers that the preprocessor actually opened.
+        // Earlier audits did not verify both transitive PCM inputs and the
+        // driver options that can redirect those inputs to different files.
         return version == Self.currentVersion && hasOnlySystemClangInputs == true ? nil : "The Swift Clang importer may consume project files outside the recorded build inputs."
     }
 

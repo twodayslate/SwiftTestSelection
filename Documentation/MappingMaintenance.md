@@ -171,10 +171,11 @@ Primary and scoped reports record per-method reasons in `retainedByRuntime`.
 Other methods in the group can still qualify for exclusion.
 
 For older graphs, replay uses the original sealed build manifest, build settings,
-and source export. When a capture did not record transitive Clang header inputs,
-replay needs the original compiler commands, import maps, and precompiled
-modules to verify which headers Swift imported. An SDK module can include a
-project header. Package resources also need their pinned Git objects.
+and source export. For captures through build-evidence version 7, replay needs
+the original compiler commands, import maps, and precompiled modules to verify
+which headers Swift imported. An SDK module can include a project header, and
+Clang can read a project file in place of an SDK header. Package resources also
+need their pinned Git objects.
 Missing evidence or an unverifiable external operand keeps coverage even if
 a symlink has since been removed or retargeted.
 
