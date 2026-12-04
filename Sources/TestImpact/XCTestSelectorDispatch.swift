@@ -20,6 +20,12 @@ enum XCTestSelectorDispatch {
         "Process.launch", "Process.run", "Process.launchedProcess",
         "NSWorkspace.launchApplication", "NSWorkspace.open", "NSWorkspace.openFile", "NSWorkspace.openApplication"
     ]
+    // These operations dispatch to an object’s accessors or observer inside
+    // Foundation. A .initial observation delivers the callback during registration.
+    private static let kvcCallbacks: Set<String> = [
+        "NSObject.setValue", "NSObject.setValuesForKeys", "NSObject.addObserver", "NSObject.willChangeValue", "NSObject.didChangeValue",
+        "XCTKVOExpectation.init", "XCTestCase.keyValueObservingExpectation"
+    ]
     private static let compiledKVCProxies = Set(mutableKVCProxies.map { "NSObject." + $0 })
     private static let selectorLabels: Set<String> = ["selector", "forSelector", "aSelector", "onMainThread", "forAction"]
     private static let selectorCalls: Set<String> = ["value(forKey:)", "value(forKeyPath:)", "addTarget(_:action:for:)"]
@@ -28,9 +34,9 @@ enum XCTestSelectorDispatch {
 
     // A Swift protocol witness can inherit the requirement's explicit Objective-C
     // selector, including when the witness itself has no @objc attribute.
-    static func explicitSelectorNames(_ tokens: [TokenSyntax]) -> (methods: [String: Set<String>], properties: Set<String>) {
+    static func explicitSelectorNames(_ tokens: [TokenSyntax]) -> (methods: [String: Set<String>], members: Set<String>) {
         var names: [String: Set<String>] = [:]
-        var properties = Set<String>()
+        var members = Set<String>()
         for token in tokens {
             guard let attribute = token.parent?.parent?.as(AttributeSyntax.self),
                   case .objCName(let pieces) = attribute.arguments, let selector = pieces.first?.name?.text else { continue }
@@ -42,11 +48,44 @@ enum XCTestSelectorDispatch {
             // even without a Swift method sharing the selector's spelling.
             if let name = node?.as(FunctionDeclSyntax.self)?.name.identifier?.name {
                 names[name, default: []].insert(selector)
-            } else if node?.is(VariableDeclSyntax.self) == true || node?.is(AccessorDeclSyntax.self) == true || node?.is(SubscriptDeclSyntax.self) == true {
-                properties.insert(selector)
+            } else if node?.is(VariableDeclSyntax.self) != true && node?.is(AccessorDeclSyntax.self) != true && node?.is(SubscriptDeclSyntax.self) != true {
+                continue
             }
+            var owner: [String] = []
+            var ancestor = node?.parent
+            while let current = ancestor {
+                if let ext = current.as(ExtensionDeclSyntax.self) { owner.append(ext.extendedType.trimmedDescription) }
+                else if current.isProtocol(DeclGroupSyntax.self), let type = current.asProtocol(NamedDeclSyntax.self) { owner.append(type.name.text) }
+                ancestor = current.parent
+            }
+            members.insert((owner.reversed() + [selector]).joined(separator: "."))
         }
-        return (names, properties)
+        return (names, members)
+    }
+
+    /// KVC can receive instances of local classes even though those classes
+    /// have no file-scope declaration or test-discovery entry.
+    final class ElementDispatch: Codable, Sendable {
+        let selectors: Set<String>
+        let superclassNames: Set<String>
+        let scopedAliases: Set<String>
+
+        init(selectors: Set<String>, identifiers: [String: [TokenSyntax]]) {
+            self.selectors = selectors
+            var bases = Set<String>(), aliases = Set<String>()
+            for (name, tokens) in identifiers {
+                for token in tokens {
+                    if let type = token.parent?.as(ClassDeclSyntax.self), token.id == type.name.id,
+                       let base = type.inheritanceClause?.inheritedTypes.first {
+                        bases.formUnion(base.type.tokens(viewMode: .sourceAccurate).compactMap { $0.identifier?.name })
+                    }
+                    if let alias = token.parent?.as(TypeAliasDeclSyntax.self), token.id == alias.name.id,
+                       alias.parent?.parent?.parent?.is(SourceFileSyntax.self) != true { aliases.insert(name) }
+                }
+            }
+            superclassNames = bases
+            scopedAliases = aliases
+        }
     }
 
     // Foundation uses the first capitalized character of each key-path component
@@ -68,20 +107,55 @@ enum XCTestSelectorDispatch {
         guard !keys.isEmpty else { return [] }
         let accessors = Set(keys.flatMap(kvcAccessors)).union(["value", "valueForKey", "valueForKeyPath", "valueForUndefinedKey"])
         for revision in revisions {
-            let elementTypes = Set(revision.flatMap { $0.typeAliases ?? [] }.map { (alias: String) in
-                alias.components(separatedBy: ".").last ?? alias
-            }).union(["XCUIElement", "XCUIApplication"])
+            guard let opaque = possibleElementAliases(in: revision) else { return nil }
+            let possible = opaque.union(["XCUIElement", "XCUIApplication"])
             for file in revision {
-                // A static parameter type can also receive a project subclass,
-                // including one whose superclass is named through a type alias.
-                guard let superclasses = file.superclasses, let selectors = file.ownershipExplicitSelectors,
-                      file.identifierNames?.contains("objc") == false || file.ownershipExplicitPropertySelectors?.isDisjoint(with: accessors) == true,
-                      !superclasses.values.joined().contains(where: { (type: String) in
-                          type.split { !$0.isLetter && !$0.isNumber && $0 != "_" }.contains { elementTypes.contains(String($0)) }
-                      }), selectors.values.allSatisfy({ $0.isDisjoint(with: accessors) }) else { return nil }
+                guard file.ownershipElementDispatch?.superclassNames.isDisjoint(with: possible) == true else { return nil }
             }
         }
+        guard SDKTestHelperIsolation.memberBindingBlocker(revisions: revisions, members: accessors,
+            sdkOwners: ["XCUIElement", "XCUIApplication", "NSObject", "XCUIElementAttributes"], explicitSelectorsOnly: true) == nil else { return nil }
         return accessors
+    }
+
+    /// Resolve class and alias chains to known non-element roots in each revision.
+    /// A namesake in another source can only make the proof more conservative.
+    private static func possibleElementAliases(in revision: [SwiftSourceSnapshot]) -> Set<String>? {
+        let canonicalName = SDKTestHelperSyntax.canonicalName
+        var aliases = Set<String>(), opaque: Set<String> = ["XCUIElement", "XCUIApplication"], declarations = Set<String>()
+        var parents: [String: Set<String>] = [:]
+        for file in revision {
+            guard let names = file.ownershipDeclaredNames, let types = file.typeAliases,
+                  let classes = file.superclasses, let bindings = file.ownershipTypeBindings, let dispatch = file.ownershipElementDispatch else { return nil }
+            aliases.formUnion(dispatch.scopedAliases)
+            opaque.formUnion(dispatch.scopedAliases)
+            declarations.formUnion(names)
+            let knownImports = file.helperImportsLocal == true && file.units.allSatisfy { $0.receiverUnsupportedImports?.isEmpty == true }
+            for type in types {
+                let parts = canonicalName(type).split(separator: ".")
+                guard let last = parts.last else { return nil }
+                let name = String(last)
+                aliases.insert(name)
+                if knownImports, parts.count == 2, case let .alias(target) = bindings[name]?.kind {
+                    parents[name, default: []].insert(target)
+                } else { opaque.insert(name) }
+            }
+            for (type, bases) in classes {
+                guard let name = canonicalName(type).split(separator: ".").last.map(String.init) else { return nil }
+                if knownImports { parents[name, default: []].formUnion(bases.map(canonicalName)) }
+                else { opaque.insert(name) }
+            }
+        }
+        var unrelated = Set<String>()
+        if !declarations.contains("NSObject") { unrelated.insert("NSObject") }
+        if !declarations.contains("Foundation") { unrelated.insert("Foundation.NSObject") }
+        while true {
+            let resolved = parents.compactMap { name, bases in
+                !opaque.contains(name) && !unrelated.contains(name) && bases.isSubset(of: unrelated) ? name : nil
+            }
+            if resolved.isEmpty { return aliases.subtracting(unrelated) }
+            unrelated.formUnion(resolved)
+        }
     }
 
     static func needsSelectorLiterals(_ names: Set<String>?) -> Bool {
@@ -267,6 +341,15 @@ enum XCTestSelectorDispatch {
         return false
     }
 
+    // Foundation and XCTest can register an observer through an imported Swift
+    // initializer or an overlay function with no dynamic call in the test.
+    private static func registersObservation(_ symbol: String) -> Bool {
+        symbol.hasPrefix("$sSo17XCTKVOExpectationC7keyPath6object") ||
+            symbol.hasPrefix("$s10Foundation27_KeyValueCodingAndObservingPAAE7observe_7options13changeHandler") ||
+            symbol.hasPrefix("$sSo10XCTestCaseC0A0E11expectation4that2on7options") ||
+            (symbol.hasPrefix("$s6XCTest21XCTKeyPathExpectationC") && symbol.contains("14observedObject7options"))
+    }
+
     /// Compiled adapters and dependency modules may send messages without a
     /// corresponding project source call. Inspect the closure of each exclusion.
     static func compilerBlocker(for test: String, graph: DependencyGraph,
@@ -302,7 +385,8 @@ enum XCTestSelectorDispatch {
                 if fileInputs.receivesCallerFile(node) { hasFileConsumer = true }
                 if node.regions.contains(where: { fileInputs.changedPaths.contains($0.path) }) { hasChangedCaller = true }
             }
-            if !node.dynamicDeclarations.isDisjoint(with: compiledKVCProxies) ||
+            if !node.dynamicDeclarations.isDisjoint(with: kvcCallbacks) || !node.dynamicDeclarations.isDisjoint(with: compiledKVCProxies) ||
+                (node.compilerReferences ?? node.dependencies).contains(where: registersObservation) ||
                 !node.dynamicDeclarations.isDisjoint(with: ["NSObject.value", "NSObject.dictionaryWithValues",
                                                           "NSExpression.expressionValue", "NSArray.filtered", "NSSet.filtered",
                                                           "NSMutableArray.filter", "NSMutableSet.filter", "NSOrderedSet.filtered",
@@ -394,7 +478,8 @@ enum XCTestSelectorDispatch {
         // Only a source compiled into this runner can supply its caller's path.
         let runnerPaths = Set(keys.map { String($0.dropFirst(owner($0).count + 1)) })
         var fileInputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: evidence.changedPaths.intersection(runnerPaths),
-                                                             repositoryModules: Set(keys.map(owner)))
+            repositoryModules: Set(keys.map(owner)), formattingExtensions: XCTestSourceFileAccess.RunnerInputs.formattingExtensionTypes(
+                in: [base, current.sources], runnerKeys: keys))
         // The base has no compiler index. Reuse an overload binding only when
         // the audited member is the sole change to the runner's source declarations.
         lazy var reuseFileBindings: Bool = {

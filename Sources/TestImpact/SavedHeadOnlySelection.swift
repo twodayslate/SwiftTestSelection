@@ -5,7 +5,8 @@ import Foundation
 /// Persist the original head-only build audit so saved selection cannot discard
 /// script/generated-input uncertainty or invent documentation exemptions.
 public struct HeadOnlyBuildEvidence: Codable, Sendable {
-    public var version = 5
+    static let currentVersion = 6
+    public var version = Self.currentVersion
     public var buildLogDigest: String
     public var buildSettingsDigest: String
     public var documentation: [String]
@@ -24,12 +25,12 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
     var hasOnlySystemClangInputs: Bool?
 
     func matches(_ artifact: XcodeBuildArtifact) -> Bool {
-        (1...5).contains(version) && !buildLogDigest.isEmpty && !buildSettingsDigest.isEmpty &&
+        (1...Self.currentVersion).contains(version) && !buildLogDigest.isEmpty && !buildSettingsDigest.isEmpty &&
             buildLogDigest == artifact.buildLogDigest && buildSettingsDigest == artifact.buildSettingsDigest
     }
 
     func resourceValidationFailure(for changedPaths: Set<String>) -> String? {
-        guard (4...5).contains(version), let resourceInputs, let resourceCoverage else { return "Xcode resource inputs could not be verified for this build." }
+        guard (4...Self.currentVersion).contains(version), let resourceInputs, let resourceCoverage else { return "Xcode resource inputs could not be verified for this build." }
 
         // Xcode may address the same file with different case on macOS.
         let consumed = Set(resourceInputs.map(XcodeResourceInputs.folded))
@@ -43,7 +44,9 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
             }
         }
         if let uncertainty = resourceCoverage.uncertainty { return uncertainty }
-        return hasOnlySystemClangInputs == true ? nil : "The Swift Clang importer may consume project files outside the recorded build inputs."
+        // Earlier driver audits missed bridging-header aliases and mistook
+        // certain Swift options for Clang includes. Neither outcome is reusable.
+        return version == Self.currentVersion && hasOnlySystemClangInputs == true ? nil : "The Swift Clang importer may consume project files outside the recorded build inputs."
     }
 
     /// Recheck an older graph against its original import maps and driver
@@ -127,10 +130,13 @@ extension XcodeAnalysis {
             }
             current.buildArtifact?.headOnlyBuildEvidence = upgraded
         }
-        if current.mappings?.helperOwnershipRules?.isEmpty == false, proof.hasOnlySystemClangInputs == nil,
-           let build = current.buildArtifact?.headOnlyBuildEvidence, build.uncertainty == nil,
-           build.resourceInputs != nil, build.resourceCoverage == .complete {
-            current.buildArtifact?.headOnlyBuildEvidence?.hasOnlySystemClangInputs = try? HeadOnlyBuildEvidence.recoverClangInputs(artifact)
+        if current.mappings?.helperOwnershipRules?.isEmpty == false,
+           var build = current.buildArtifact?.headOnlyBuildEvidence, build.uncertainty == nil,
+           build.resourceInputs != nil, build.resourceCoverage == .complete,
+           build.version < HeadOnlyBuildEvidence.currentVersion || build.hasOnlySystemClangInputs == nil {
+            build.hasOnlySystemClangInputs = try? HeadOnlyBuildEvidence.recoverClangInputs(artifact)
+            build.version = HeadOnlyBuildEvidence.currentVersion
+            current.buildArtifact?.headOnlyBuildEvidence = build
         }
         if let bindingReviews {
             guard current.mappings != nil else { throw ImpactError("Binding reviews require the captured mapping policy") }
@@ -198,7 +204,7 @@ extension XcodeTestGraph {
         for (key, var archived) in sources {
             let incompletePredicateAudit = archived.ownershipPredicateAudit.map {
                 $0.unverifiedPredicateSubjectOffsets == nil || $0.elementAttributeKeys == nil
-            } == true || (archived.identifierNames?.contains("objc") == true && archived.ownershipExplicitPropertySelectors == nil)
+            } == true || archived.ownershipElementDispatch == nil
             guard let version = archived.parserVersion, version <= SwiftSourceSnapshot.currentParserVersion,
                   version < SwiftSourceSnapshot.currentParserVersion || incompletePredicateAudit || archived.macroInputVersion != AttachedMacroInputs.version || archived.attachedAttributeInputs == nil || archived.units.contains(where: { $0.builderLocations == nil }),
                   let blobs = archived.sourceBlobIDs, !blobs.isEmpty,
@@ -207,7 +213,7 @@ extension XcodeTestGraph {
             let refreshOwnership = version < 69 && reviewedFiles.contains(id.path)
             // A file that only takes an initializer reference can supply an opaque
             // predicate to another file. Refresh the complete reviewed runner.
-            let refreshDispatch = (version < 77 || incompletePredicateAudit) && comparingSwift && !reviewedFiles.isEmpty && (runnerModules?.contains(id.module) ?? true)
+            let refreshDispatch = (version < 78 || incompletePredicateAudit) && comparingSwift && !reviewedFiles.isEmpty && (runnerModules?.contains(id.module) ?? true)
             let refreshFileBindings = refreshDispatch && (archived.indexedArrayAppendSites?.isEmpty == false || archived.indexedFileInitializers?.isEmpty == false)
             // An unchanged declaration can supply a default to a changed builder
             // body elsewhere. Authenticate the defining file before narrowing its scope.
@@ -226,7 +232,7 @@ extension XcodeTestGraph {
                 archived.ownershipPerformUse = parsed.ownershipPerformUse
                 archived.ownershipMayLookupMethod = parsed.ownershipMayLookupMethod
                 archived.ownershipExplicitSelectors = parsed.ownershipExplicitSelectors
-                archived.ownershipExplicitPropertySelectors = parsed.ownershipExplicitPropertySelectors
+                archived.ownershipElementDispatch = parsed.ownershipElementDispatch
                 archived.predicateRecordInputs = parsed.predicateRecordInputs
                 archived.ownershipReferencesDispatchMethod = parsed.ownershipReferencesDispatchMethod
                 archived.ownershipPredicateAudit = parsed.ownershipPredicateAudit

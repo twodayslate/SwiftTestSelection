@@ -238,19 +238,22 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     func blocker(_ symbols: Set<String>, _ calls: Set<String>?, shadow: String = "", imports: Set<String>? = [],
                  sites: Set<String>? = nil) throws -> String? {
         let source = SwiftSourceSnapshot.parse("import XCTest\nfunc test() {}\n" + shadow, path: path, module: "UI")
-        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["UI"])
+        let key = "UI:" + path
+        let extensions = XCTestSourceFileAccess.RunnerInputs.formattingExtensionTypes(in: [[key: source]], runnerKeys: [key])
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["UI"], formattingExtensions: extensions)
         try #require(inputs.record(base: source, head: source, path: path) == nil)
         var node = FunctionNode(id: "caller", module: "UI", name: "test()", regions: [.init(path: path, startLine: 2, endLine: 2)])
         node.dependencies = symbols; node.compilerReferences = symbols; node.receiverGenericCalls = calls
         node.assertionFormattingSites = sites
+        node.fileOperandCallees = []
         var graph = DependencyGraph(functions: [node.id: node], tests: ["test": [node.id]])
         graph.compilerImplicitImports = imports.map { ["UI": $0] }
         return XCTestSelectorDispatch.compilerBlocker(for: "test", graph: graph, fileInputs: inputs)
     }
     for symbol in SDKReceiverContracts.comparisonConsumers {
-        let scalar = symbol.hasSuffix("SFRzlF") ? "Double" : "Int"
-        #expect(try blocker([symbol], [symbol + "\t" + scalar]) == nil)
-        #expect(try blocker([symbol], [symbol + "\t" + scalar, symbol + "\tSourceProbe"])?.contains("comparison witness") == true)
+        let arguments = symbol.hasSuffix("SFRzlF") ? "Double" : "Int"
+        #expect(try blocker([symbol], [symbol + "\t" + arguments]) == nil)
+        #expect(try blocker([symbol], [symbol + "\t" + arguments, symbol + "\tSourceProbe"])?.contains("comparison witness") == true)
         #expect(try blocker([symbol], nil)?.contains("comparison witness") == true)
         #expect(try blocker([symbol], [])?.contains("comparison witness") == true)
     }
@@ -259,6 +262,43 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     #expect(try blocker([equal], [equal + "\tString"], shadow: "struct String {}") != nil)
     #expect(try blocker([equal], [equal + "\tInt"], imports: ["OtherModule"]) != nil)
     #expect(try blocker([equal], [equal + "\tOptional<String>"], shadow: "extension Optional: @retroactive TextOutputStreamable {}") != nil)
+    #expect(try blocker([equal], [equal + "\tInt"], shadow: "struct Label: CustomStringConvertible {}") == nil)
+    #expect(try blocker([equal], [equal + "\tInt"], shadow: "extension Optional: @retroactive TextOutputStreamable {}") == nil)
+    #expect(try blocker([equal], [equal + "\tArray<Optional<Int>>"], shadow: "extension Optional: @retroactive TextOutputStreamable {}") != nil)
+    #expect(try blocker([equal], [equal + "\tInt"], shadow: "extension Swift.Int: @retroactive TextOutputStreamable {}") != nil)
+    #expect(try blocker([equal], [equal + "\tInt8"], shadow: "extension Swift.CChar: @retroactive TextOutputStreamable {}") != nil)
+    let contains = "$sSTsSQ7ElementRpzrlE8containsySbABF"
+    #expect(try blocker([contains], [contains + "\tArray<Optional<String>>"]) == nil)
+    let collectionUses = [
+        (contains, "ArraySlice<String>", "Array<SourceProbe>"),
+        ("$sSlsSQ7ElementRpzrlE10firstIndex2of0C0QzSgAB_tF", "Array<Int>", "Array<SourceProbe>"),
+        ("$sSTsSQ7ElementRpzrlE13elementsEqualySbqd__STRd__AAQyd__ABRSlF", "Array<Int>, Set<Int>", "Array<Int>, ProjectSequence<Int>"),
+        ("$sSTsSL7ElementRpzrlE6sortedSayABGyF", "Array<Int>", "Array<Array<Int>>"),
+        ("$sSTsE8contains5whereS2b7ElementQzKXE_tKF", "Array<SourceProbe>", "ProjectSequence<Int>"),
+        ("$sSh8containsySbxF", "Int", "SourceProbe"),
+        ("$sShyShyxGqd__nc7ElementQyd__RszSTRd__lufC", "Int, Array<Int>", "Int, ProjectSequence<Int>"),
+        ("$sSDyq_Sgxcig", "Int, SourceProbe", "SourceProbe, Int"),
+        ("$sSDsSQR_rlE2eeoiySbSDyxq_G_ABtFZ", "Int, String", "Int, SourceProbe"),
+        ("$sSN8containsySbxF", "Int", "SourceProbe"),
+        ("$sSasSQRzlE2eeoiySbSayxG_ABtFZ", "String", "SourceProbe")
+    ]
+    for (symbol, closed, custom) in collectionUses {
+        #expect(try blocker([symbol], [symbol + "\t" + closed]) == nil)
+        #expect(try blocker([symbol], [symbol + "\t" + closed, symbol + "\t" + custom]) != nil)
+        #expect(try blocker([symbol], []) != nil)
+    }
+    for owner in ["$sSh", "$sSD"] {
+        for accessor in ["5countSivg", "7isEmptySbvg", "8capacitySivg"] {
+            let symbol = owner + accessor
+            let arguments = owner == "$sSh" ? "SourceProbe" : "SourceProbe, Int"
+            #expect(try blocker([symbol], [symbol + "\t" + arguments]) == nil)
+        }
+    }
+    let describe = "$sSD11descriptionSSvg"
+    #expect(try blocker([describe], [describe + "\tString, SourceProbe"]) != nil)
+    #expect(try blocker([describe], [describe + "\tString, Int"], shadow: "extension Swift.Int: @retroactive TextOutputStreamable {}") != nil)
+    #expect(try blocker([contains], [contains + "\tSourceSequence<Int>"]) != nil)
+    #expect(try blocker([contains], [contains + "\tArray<Int>"], shadow: "struct Array<T> {}") != nil)
     #expect(try blocker([equal], [equal + "\tString"], sites: [equal + "\tSourceProbe\tTests.swift:2"]) != nil)
 }
 
@@ -337,6 +377,10 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     }
     func requestParts(_ r: URLRequest) -> (URL?, String?) { (r.url, r.httpMethod) }
     func urlPath(_ url: URL) -> String { url.path(percentEncoded: false) }
+    func urlComponents(_ url: URL) {
+        _ = (url.path, url.host, url.user, url.password, url.query, url.fragment)
+        _ = (url.path(), url.host(), url.user(), url.password(), url.query(), url.fragment())
+    }
     func arrayOnly() { var a = [1]; a.append(contentsOf: [2]); a.append(contentsOf: [3]) }
     func arrays(_ parameter: [Int]) { var a = [1]; let b = [2]; a.append(contentsOf: b); a.append(contentsOf: parameter) }
     func mutated() { var a = [1]; var b = [2]; b.append(3); a.append(contentsOf: b) }
@@ -384,10 +428,10 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     for (name, reads) in [("filenameProvider(", true), ("memoryProvider(", false), ("walkTree(", true), ("compareBytes(", false),
                           ("copyString(", false), ("dispatchPath(", true), ("mappedFile(", true), ("mutableFile(", true),
                           ("base64Data(", false), ("fetch(", true), ("forwardRequest(", true), ("request(", false),
-                          ("prepareRequest(", false), ("requestParts(", false), ("urlPath(", false)] {
+                          ("prepareRequest(", false), ("requestParts(", false), ("urlPath(", false), ("urlComponents(", false)] {
         let node = try #require(compiled.functions.values.first { $0.name.hasPrefix(name) })
         #expect(XCTestSourceFileAccess.mayReadExternalFile(node, in: graph) == reads)
-        if name == "prepareRequest(" {
+        if name == "prepareRequest(" || name == "urlComponents(" {
             var legacy = node
             legacy.fileOperandCallees = nil
             #expect(!XCTestSourceFileAccess.hasUnverifiedFileArguments(legacy, in: graph))

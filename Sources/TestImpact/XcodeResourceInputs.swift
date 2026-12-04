@@ -6,6 +6,10 @@ import Foundation
 /// Use the same manifest interpretation at capture and replay. An arbitrary external operand
 /// can have pointed into the source export, even when its historical spelling no longer exists.
 enum XcodeResourceInputs {
+    // Swift's driver and frontend accept both current and legacy names.
+    static let swiftHeaderInputs: Set<String> = ["-import-bridging-header", "-import-objc-header",
+        "-internal-import-bridging-header", "-import-pch", "-internal-import-pch"]
+
     final class ClangImporter {
         let derived: URL
         private(set) var onlySystemInputs = true
@@ -32,22 +36,47 @@ enum XcodeResourceInputs {
         let systemRoots = [platform, developer + "/Toolchains/XcodeDefault.xctoolchain/"]
         // An explicit include, precompiled header or filesystem overlay can
         // inject a project input even when every module map belongs to the SDK.
-        let fileFlags = ["-import-objc-header", "-include", "-imacros", "-ivfsoverlay", "-vfsoverlay",
-                         "-fmodule-map-file", "-fmodule-file", "-Xclang", "--config"]
-        guard !arguments.contains(where: { arg in fileFlags.contains(where: arg.hasPrefix) }) else { return false }
+        // Clang accepts joined operands such as -includeHeader.h. Applying that
+        // grammar to Swift options would misread Swift's -include-spi-symbols.
+        var swift: [String] = [], clang: [String] = []
+        var options = arguments.filter { $0 != "-Xfrontend" }.makeIterator()
+        while let option = options.next() {
+            if option == "-Xcc" {
+                guard let forwarded = options.next() else { return false }
+                if forwarded.hasPrefix("-Wp,") {
+                    clang += forwarded.dropFirst(4).components(separatedBy: ",")
+                } else { clang.append(forwarded) }
+            } else { swift.append(option) }
+        }
+        guard swiftHeaderInputs.isDisjoint(with: swift), !swift.contains(where: { $0.hasPrefix("-vfsoverlay") }) else { return false }
+        // Clang's long directory options use a separate or '=' operand. Other
+        // joined --include spellings are forced headers (e.g. --includeFoo).
+        let directories: [Substring: String] = ["--include-directory": "-I", "--include-directory-after": "-idirafter"]
+        clang = clang.map { option in
+            let parts = option.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard let name = parts.first, let flag = directories[name] else { return option }
+            return parts.count == 1 ? flag : flag + parts[1]
+        }
+        let clangInputs: Set<Substring> = ["-fmodule-map-file", "-fmodule-file", "-fmodule-map-file-home-is-cwd",
+            "-fmodule-file-home-is-cwd", "--config", "--config-system-dir", "--config-user-dir", "-Xclang", "-chain-include"]
+        let joinedClangInputs = ["-include", "--include", "-imacros", "--imacros", "-ivfsoverlay", "-vfsoverlay", "--vfsoverlay"]
+        guard !clang.contains(where: { option in
+            clangInputs.contains(option.prefix { $0 != "=" }) || joinedClangInputs.contains(where: option.hasPrefix)
+        }) else { return false }
         // Even an SDK module map can pick up a project header through a
         // nonstandard Clang search path. Ordinary Xcode searches its products,
         // generated header maps and the platform SDK.
         let build = derived.resolvingSymlinksInPath().path + "/Build/"
         let searchRoots = systemRoots + [build + "Products/", build + "Intermediates.noindex/"]
         let searchFlags = ["-iframework", "-isystem", "-idirafter", "-iquote", "-Fsystem", "-Isystem", "-I", "-F"]
-        let operands = arguments.filter { $0 != "-Xcc" && $0 != "-Xfrontend" }
-        for (index, argument) in operands.enumerated() {
-            guard let flag = searchFlags.first(where: argument.hasPrefix) else { continue }
-            let value = argument == flag ? operands.dropFirst(index + 1).first : String(argument.dropFirst(flag.count))
-            guard let value, value.hasPrefix("/") else { return false }
-            let path = URL(fileURLWithPath: value).resolvingSymlinksInPath().path + "/"
-            guard searchRoots.contains(where: path.hasPrefix) else { return false }
+        for operands in [swift, clang] {
+            for (index, argument) in operands.enumerated() {
+                guard let flag = searchFlags.first(where: argument.hasPrefix) else { continue }
+                let value = argument == flag ? operands.dropFirst(index + 1).first : String(argument.dropFirst(flag.count))
+                guard let value, value.hasPrefix("/") else { return false }
+                let path = URL(fileURLWithPath: value).resolvingSymlinksInPath().path + "/"
+                guard searchRoots.contains(where: path.hasPrefix) else { return false }
+            }
         }
         return imports.allSatisfy { entry in
             if entry["isBridgingHeaderDependency"] as? Bool == true { return false }

@@ -280,7 +280,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Bump when parsing or supplemental syntax evidence changes; nil archives
     /// must be reparsed from Git rather than substituted for historical syntax.
     var indexedActor: IndexedActorLocations?
-    static let currentParserVersion = 77
+    static let currentParserVersion = 78
     /// Older snapshots can recover this inventory from Git while retaining their original parser version.
     var macroInputVersion: Int? = nil
     /// Ordinary module imports can only look up publicly visible Swift macros.
@@ -407,10 +407,14 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
         let fileOnly: Bool
 
         static func alias(_ declaration: TypeAliasDeclSyntax) -> Kind {
-            guard declaration.genericParameterClause == nil, declaration.attributes.isEmpty,
-                  let type = declaration.initializer.value.as(IdentifierTypeSyntax.self),
-                  type.genericArgumentClause == nil, let name = type.name.identifier?.name else { return .unresolved }
-            return .alias(name)
+            guard declaration.genericParameterClause == nil, declaration.attributes.isEmpty else { return .unresolved }
+            let type = declaration.initializer.value
+            if let simple = type.as(IdentifierTypeSyntax.self), simple.genericArgumentClause == nil,
+               let name = simple.name.identifier?.name { return .alias(name) }
+            if let member = type.as(MemberTypeSyntax.self), member.genericArgumentClause == nil,
+               let name = member.name.identifier?.name, let base = member.baseType.as(IdentifierTypeSyntax.self),
+               base.genericArgumentClause == nil, let qualifier = base.name.identifier?.name { return .alias(qualifier + "." + name) }
+            return .unresolved
         }
     }
     var ownershipTypeBindings: [String: OwnershipTypeBinding]? = nil
@@ -425,7 +429,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     var ownershipMayLookupMethod: Bool? = nil
     var ownershipPerformUse: XCTestSelectorDispatch.PerformUse? = nil
     var ownershipExplicitSelectors: [String: Set<String>]? = nil
-    var ownershipExplicitPropertySelectors: Set<String>? = nil
+    var ownershipElementDispatch: XCTestSelectorDispatch.ElementDispatch? = nil
     var ownershipReferencesDispatchMethod: Bool? = nil
     // Older snapshots lack authenticated receiver and predicate expectation evidence.
     var ownershipPredicateAudit: XCTestPredicateDispatch.Evidence? = nil
@@ -540,7 +544,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
         result.identifierNames = Set(identifiers.keys)
         let selectors = XCTestSelectorDispatch.explicitSelectorNames(identifiers["objc"] ?? [])
         result.ownershipExplicitSelectors = selectors.methods
-        if identifiers["objc"] != nil { result.ownershipExplicitPropertySelectors = selectors.properties }
+        result.ownershipElementDispatch = .init(selectors: selectors.members, identifiers: identifiers)
         if result.identifierNames?.isDisjoint(with: XCTestSelectorDispatch.dispatchReferenceLabels) == false {
             result.ownershipReferencesDispatchMethod = XCTestSelectorDispatch.referencesDispatchMethod(identifiers)
         }

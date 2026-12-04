@@ -289,8 +289,22 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
     }
     #expect(allows([], clang))
     #expect(allows([], ["moduleName": "SwiftProject", "modulePath": "/build/SwiftProject.swiftmodule"]))
-    #expect(!allows(["-import-objc-header", "/project/Bridge.h"], clang))
+    for flag in ["-import-objc-header", "-import-bridging-header", "-internal-import-bridging-header", "-import-pch", "-internal-import-pch"] {
+        #expect(!allows([flag, "/project/Bridge"], clang))
+    }
+    #expect(allows(["-include-spi-symbols"], clang))
+    #expect(allows(["-Xfrontend", "-include-spi-symbols"], clang))
+    #expect(!allows(["-Xfrontend", "-import-objc-header", "-Xfrontend", "/project/Bridge.h"], clang))
     #expect(!allows(["-Xcc", "-include", "-Xcc", "/project/Forced.h"], clang))
+    #expect(!allows(["-Xcc", "-include/project/Forced.h"], clang))
+    #expect(!allows(["-Xcc", "--include=/project/Forced.h"], clang))
+    #expect(!allows(["-Xcc", "--include/project/Forced.h"], clang))
+    #expect(!allows(["-Xcc", "--include-directory=/project/Headers"], clang))
+    #expect(allows(["-Xcc", "--include-directory=" + sdk + "/usr/include"], clang))
+    #expect(!allows(["-Xcc", "-include-pch", "-Xcc", "/project/Forced.pch"], clang))
+    #expect(!allows(["-Xcc", "-fmodule-map-file=/project/module.modulemap"], clang))
+    #expect(!allows(["-Xcc", "-Wp,-include,/project/Forced.h"], clang))
+    #expect(!allows(["-Xfrontend", "-Xcc", "-Xfrontend", "-include/project/Forced.h"], clang))
     #expect(!allows(["-vfsoverlay", "/project/overlay.yaml"], clang))
     #expect(!allows(["-Xcc", "-isystem", "-Xcc", "/project/headers"], clang))
     #expect(allows(["-I/derived/Build/Products/Debug/include"], clang))
@@ -305,6 +319,9 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
         let saved = try JSONDecoder().decode(HeadOnlyBuildEvidence.self, from: data)
         #expect((saved.resourceValidationFailure(for: ["Reviewed.swift"]) == nil) == (evidence == true))
     }
+    proof.version = 5
+    proof.hasOnlySystemClangInputs = true
+    #expect(proof.resourceValidationFailure(for: ["Reviewed.swift"]) != nil)
 }
 
 @Test func nativeDependencyFilesProveInputsButCannotRuleOutAssemblyReads() throws {

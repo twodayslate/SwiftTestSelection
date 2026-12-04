@@ -165,16 +165,23 @@ enum XCTestSourceFileAccess {
         "23httpShouldHandleCookiesSb", "23httpShouldUsePipeliningSb"
     ].flatMap { property in ["vg", "vs"].map { "$s10Foundation10URLRequestV" + property + $0 } }
 
+    // Foundation exposes these URL components as both properties and methods.
+    // Omitting percentEncoded emits a separate default-argument function.
+    private static let urlComponentAccessors = ["4path", "4host", "4user", "8password", "5query", "8fragment"].flatMap { name in
+        let result = name == "4path" ? "SS" : "SSSg"
+        let component = "$s10Foundation3URLV" + name
+        let method = component + "14percentEncoded" + result + "Sb_tF"
+        return [component + result + "vg", method, method + "fA_"]
+    }
+
     // These Foundation operations inspect or pass through the URL or request.
     private static let urlValueFunctions = Set([
         "06isFileB0Sbvg", "13pathExtensionSSvg", "14absoluteStringSSvg", "14relativeStringSSvg", "17lastPathComponentSSvg",
-        "19_bridgeToObjectiveCSo5NSURLCyF", "4hostSSSgvg", "4pathSSvg", "6schemeSSSgvg",
-        "4path14percentEncodedSSSb_tF", "4host14percentEncodedSSSgSb_tF", "4user14percentEncodedSSSgSb_tF",
-        "8password14percentEncodedSSSgSb_tF", "5query14percentEncodedSSSgSb_tF", "8fragment14percentEncodedSSSgSb_tF"
+        "19_bridgeToObjectiveCSo5NSURLCyF", "6schemeSSSgvg"
     ].map { "$s10Foundation3URLV" + $0 } + [
         "3url11cachePolicy15timeoutIntervalAcA3URLV_So017NSURLRequestCacheE0VSdtcfC", "19_bridgeToObjectiveCSo12NSURLRequestCyF",
         "5value18forHTTPHeaderFieldSSSgSS_tF", "8setValue_18forHTTPHeaderFieldySSSg_SStF", "8addValue_18forHTTPHeaderFieldySS_SStF"
-    ].map { "$s10Foundation10URLRequestV" + $0 } + requestValueProperties +
+    ].map { "$s10Foundation10URLRequestV" + $0 } + urlComponentAccessors + requestValueProperties +
         ["fA0_", "fA1_"].map { "$s" + urlRequestInitializerUSR.dropFirst(2) + $0 })
 
     // Objective-C declaration types can spell effects before their result arrow.
@@ -270,7 +277,7 @@ enum XCTestSourceFileAccess {
     // inventories. These exact SDK and standard-library entry points take no
     // file operand. Their caller's closures and other references are audited separately.
     private static let legacyValueReferences: Set<String> = [
-        "$s10Foundation3URLV6stringACSgSSh_tcfC", "$s10Foundation3URLV4path14percentEncodedSSSb_tFfA_",
+        "$s10Foundation3URLV6stringACSgSSh_tcfC",
         "$sSS21_builtinStringLiteral17utf8CodeUnitCount7isASCIISSBp_BwBi1_tcfC", "$sSa5countSivg",
         "$ss27_allocateUninitializedArrayySayxG_BptBwlF", "$sSa22_allocateUninitializedySayxG_SpyxGtSiFZ",
         "$sSaySayxGqd__c7ElementQyd__RszSTRd__lufC", "$ss10_expectEnd2of2isyx_5IndexQztSlRzlF",
@@ -339,7 +346,7 @@ enum XCTestSourceFileAccess {
         private var callerFileDefaults: [String: Set<SourceRegion>] = [:]
         private var comparisonSources = Set<String>()
         private var comparisonShadows: Set<String>? = []
-        private var permitsProjectFormatting = false
+        private let formattingExtensions: Set<String>?
         private static let formattingProtocols: Set<String> = [
             "TextOutputStreamable", "CustomStringConvertible", "CustomDebugStringConvertible", "CustomReflectable"
         ]
@@ -347,9 +354,26 @@ enum XCTestSourceFileAccess {
         var changedPaths: Set<String>
         var repositoryModules: Set<String>
 
-        init(changedPaths: Set<String>, repositoryModules: Set<String>) {
+        init(changedPaths: Set<String>, repositoryModules: Set<String>, formattingExtensions: Set<String>? = nil) {
             self.changedPaths = changedPaths
             self.repositoryModules = repositoryModules
+            self.formattingExtensions = formattingExtensions
+        }
+
+        static func formattingExtensionTypes(in revisions: [[String: SwiftSourceSnapshot]], runnerKeys: Set<String>) -> Set<String>? {
+            var owners = Set<String>()
+            for revision in revisions {
+                let runner = revision.filter { runnerKeys.contains($0.key) }
+                guard runner.values.allSatisfy({ $0.units.allSatisfy { $0.receiverUnsupportedImports?.isEmpty == true } }) else { return nil }
+                guard runner.values.contains(where: { $0.identifierNames?.isDisjoint(with: formattingProtocols) != true }) else { continue }
+                let modules = Dictionary(grouping: runner.keys) { String($0.prefix { $0 != ":" }) }
+                for (module, keys) in modules {
+                    let index = OwnershipTypeIndex(keys.compactMap { runner[$0] }, module: module)
+                    guard let extensions = index.extendedSDKTypes() else { return nil }
+                    owners.formUnion(extensions)
+                }
+            }
+            return owners
         }
 
         /// Source coordinates in the compiled graph are head coordinates. Pair
@@ -361,13 +385,12 @@ enum XCTestSourceFileAccess {
             let snapshots = [base, head].compactMap { $0 }
             for source in snapshots {
                 if let names = source.ownershipDeclaredNames, source.helperImportsLocal == true {
-                    comparisonShadows?.formUnion(names.intersection(SDKReceiverContracts.bindingNames.union(SDKReceiverContracts.nestedBindingNames)))
+                    comparisonShadows?.formUnion(names.intersection(SDKReceiverContracts.comparisonBindingNames))
                 } else { comparisonShadows = nil }
-                if source.identifierNames?.isDisjoint(with: Self.formattingProtocols) != true { permitsProjectFormatting = true }
             }
             if snapshots.allSatisfy({ $0.units.allSatisfy { $0.receiverUnsupportedImports?.isEmpty == true } }) {
                 comparisonSources.insert(path)
-            } else { permitsProjectFormatting = true }
+            }
             var observed = Set(current)
             let appends = head.indexedArrayAppendSites ?? []
             let arrayTypes = head.indexedArrayTypeSites ?? []
@@ -445,7 +468,7 @@ enum XCTestSourceFileAccess {
         }
 
         func hasUnverifiedComparison(_ node: FunctionNode, in graph: DependencyGraph) -> Bool {
-            let comparisons = (node.compilerReferences ?? node.dependencies).intersection(SDKReceiverContracts.comparisonConsumers)
+            let comparisons = (node.compilerReferences ?? node.dependencies).filter(SDKReceiverContracts.consumesComparisonWitness)
             guard !comparisons.isEmpty else { return false }
             guard let calls = node.receiverGenericCalls, let comparisonShadows,
                   let imports = graph.compilerImplicitImports?[node.module], imports.isSubset(of: SDKTestHelperSyntax.trustedCallerModules),
@@ -461,7 +484,7 @@ enum XCTestSourceFileAccess {
                     return fields.count == 2 && uses.contains(String(fields[0]))
                 }) else { return true }
                 return uses.contains { arguments in
-                    guard let names = SDKReceiverContracts.comparisonTypeNames(arguments, for: symbol, permitsProjectFormatting: permitsProjectFormatting) else { return true }
+                    guard let names = SDKReceiverContracts.comparisonTypeNames(arguments, for: symbol, formattingExtensions: formattingExtensions) else { return true }
                     return names.contains { name in
                         name.split(separator: ".").contains { comparisonShadows.contains(String($0)) }
                     }

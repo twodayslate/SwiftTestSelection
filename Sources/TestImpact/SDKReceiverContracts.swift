@@ -228,13 +228,104 @@ enum SDKReceiverContracts {
         "$ss3minyxx_xtSLRzlF", "$ss3maxyxx_xtSLRzlF", "$ss3minyxx_xxxdtSLRzlF", "$ss3maxyxx_xxxdtSLRzlF"
     ])
 
+    private enum CollectionWitness {
+        case elementEquality, elementOrdering, iteration, equality, ordering, set, dictionaryKey, dictionaryEquality, collectionValue
+    }
+
+    /// Standard-library ABI substitutions identify the receiver and extension's
+    /// conformance even when an older capture contains only the symbol and its
+    /// generic apply operands. Group by those constraints, independently of the
+    /// method name (contains, firstIndex, elementsEqual, sorted, and others).
+    private static func collectionWitness(_ symbol: String) -> CollectionWitness? {
+        let collections = ["$sSTs", "$sSls", "$sSKs", "$sSks", "$sSMs"] // Sequence and Collection protocols
+        for prefix in collections where symbol.hasPrefix(prefix) {
+            let extensionContext = symbol.dropFirst(prefix.count)
+            if extensionContext.hasPrefix("SQ7ElementRpzrlE") || extensionContext.hasPrefix("SH7ElementRpzrlE") { return .elementEquality }
+            if extensionContext.hasPrefix("SL7ElementRpzrlE") { return .elementOrdering }
+            if extensionContext.hasPrefix("E") { return .iteration }
+        }
+        if symbol.hasPrefix("$sSD") || symbol.hasPrefix("$sSh") {
+            // Reading storage metadata does not consult stored keys or values.
+            let member = symbol.dropFirst(4)
+            if ["5countSivg", "7isEmptySbvg", "8capacitySivg", "4keysSD4KeysVyxq__Gvg",
+                "6valuesSD6ValuesVyxq__Gvg", "15minimumCapacityShyxGSi_tcfC",
+                "15minimumCapacitySDyxq_GSi_tcfC"].contains(member) { return nil }
+            if symbol.hasPrefix("$sSDsSQR") || symbol.hasPrefix("$sSDsSHR") { return .dictionaryEquality }
+            if symbol.hasPrefix("$sSD"), ["yq_Sgxc", "5index6forKey", "11removeValue6forKey",
+                "11updateValue_6forKey", "17dictionaryLiteral"].contains(where: member.hasPrefix) { return .dictionaryKey }
+            if symbol.hasPrefix("$sSh"), ["8contains", "6insert", "6remove", "2eeoi", "yShyxGqd", "10isDisjoint",
+                "5union", "9formUnion", "12intersection", "16formIntersection", "8subtract", "11subtracting"].contains(where: member.hasPrefix) { return .set }
+            // Other operations can use the value as well as the key, including
+            // its formatting witnesses. Verify every substitution in that case.
+            return .collectionValue
+        }
+        if symbol.hasPrefix("$sSn") || symbol.hasPrefix("$sSN") || symbol.hasPrefix("$sSLsE") { return .ordering }
+        if ["$sSasSQR", "$sSasSHR", "$ss10ArraySliceVsSQR", "$ss10ArraySliceVsSHR", "$ss15ContiguousArrayVsSQR",
+            "$ss15ContiguousArrayVsSHR", "$sSqsSQR", "$sSqsSHR", "$sSQsE", "$sSHsE"].contains(where: symbol.hasPrefix) {
+            return .equality
+        }
+        return nil
+    }
+
+    static func consumesComparisonWitness(_ symbol: String) -> Bool {
+        comparisonConsumers.contains(symbol) || collectionWitness(symbol) != nil
+    }
+
+    static let comparisonBindingNames = bindingNames.union(nestedBindingNames).union(["ArraySlice", "ContiguousArray"])
+
+    private static func stockSequence(_ type: Nominal, requiring witness: CollectionWitness) -> Bool {
+        if type.scalar(in: ["String", "Substring"]) { return true }
+        if type.name == "Dictionary" { return type.arguments.count == 2 && witness == .iteration }
+        guard type.arguments.count == 1, let element = type.arguments.first else { return false }
+        if type.name == "Range" || type.name == "ClosedRange" { return element.scalar(in: integers) }
+        guard ["Array", "ArraySlice", "ContiguousArray", "Set"].contains(type.name) else { return false }
+        switch witness {
+        case .elementOrdering: return element.scalar(in: comparableScalars)
+        case .elementEquality: return closedEquality(element)
+        default: return true
+        }
+    }
+
+    private static func verifies(_ witness: CollectionWitness, _ parameters: [Nominal], symbol: String) -> Bool {
+        guard let first = parameters.first else { return false }
+        // A method's additional generic Sequence or Collection has its own
+        // iterator witnesses, even when its element matches the first operand.
+        let sequenceOperand = ["STR", "SlR", "SKR", "SkR", "SMR"].contains(where: symbol.contains)
+        switch witness {
+        case .elementEquality, .elementOrdering:
+            return parameters.count == (sequenceOperand ? 2 : 1) && parameters.allSatisfy { stockSequence($0, requiring: witness) }
+        case .iteration:
+            return stockSequence(first, requiring: .iteration) && (!sequenceOperand ||
+                (parameters.count >= 2 && parameters.dropFirst().allSatisfy { stockSequence($0, requiring: .iteration) }))
+        case .collectionValue:
+            let count = symbol.hasPrefix("$sSh") ? 1 : 2
+            return parameters.count == count && parameters.allSatisfy(closedEquality)
+        case .dictionaryKey, .dictionaryEquality, .set:
+            let count = witness == .set ? 1 : 2
+            guard parameters.count >= count, closedEquality(first) else { return false }
+            if witness == .dictionaryEquality && !closedEquality(parameters[1]) { return false }
+            return sequenceOperand ? parameters.count > count && parameters.dropFirst(count).allSatisfy { stockSequence($0, requiring: .iteration) }
+                : parameters.count == count
+        case .ordering:
+            return parameters.count == 1 && first.scalar(in: comparableScalars)
+        case .equality:
+            return parameters.count == 1 && closedEquality(first)
+        }
+    }
+
     /// These SDK implementations call a conformance without a direct SIL edge
     /// from the caller. Its printed substitution still requires a source binding.
-    static func comparisonTypeNames(_ arguments: String, for symbol: String, permitsProjectFormatting: Bool) -> Set<String>? {
-        guard let types = parsedTypes(arguments), types.parameters.count == 1, let type = types.parameters.first else { return nil }
+    static func comparisonTypeNames(_ arguments: String, for symbol: String, formattingExtensions: Set<String>?) -> Set<String>? {
+        guard let types = parsedTypes(arguments) else { return nil }
+        if let witness = collectionWitness(symbol) {
+            if witness == .collectionValue, formattingExtensions?.isDisjoint(with: types.names) != true { return nil }
+            return verifies(witness, types.parameters, symbol: symbol) ? types.names : nil
+        }
+        guard types.parameters.count == 1, let type = types.parameters.first else { return nil }
         // An assertion can print either value on failure. These scalar values
         // already implement the standard text-output witness.
-        if permitsProjectFormatting && symbol.hasPrefix("$s6XCTest") && !type.scalar(in: textOutputScalars) { return nil }
+        if symbol.hasPrefix("$s6XCTest"), !type.scalar(in: textOutputScalars),
+           formattingExtensions?.isDisjoint(with: types.names) != true { return nil }
         if equalityAssertions.contains(symbol) { return closedEquality(type) ? types.names : nil }
         if accuracyAssertions.contains(symbol) { return type.scalar(in: symbol.hasSuffix("SFRzlF") ? floating : numbers) ? types.names : nil }
         return comparisonConsumers.contains(symbol) && type.scalar(in: comparableScalars) ? types.names : nil

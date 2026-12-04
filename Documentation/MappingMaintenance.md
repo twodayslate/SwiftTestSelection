@@ -142,12 +142,12 @@ into loaders such as `NSURLConnection.sendSynchronousRequest`. An unverified
 external call keeps the affected test selected when its saved graph lacks
 the required evidence.
 
-Constructing a request or asking a URL for its path can leave a test eligible
+Constructing a request or reading a URL component can leave a test eligible
 for exclusion. The compiler index identifies the initializer in
-`let request: URLRequest = .init(url: url)`, and the compiled call identifies
-Foundation's `url.path(percentEncoded: false)` accessor. For a project
-initializer, the captured implementation can show that it only stores the
-supplied field.
+`let request: URLRequest = .init(url: url)`. The compiled calls identify
+Foundation accessors such as `url.query` and `url.query(percentEncoded: true)`.
+For a project initializer, the captured implementation can show that it only
+stores the supplied field.
 An omitted default argument can run additional code before the initializer.
 The compiler can also verify that
 `array.append(contentsOf: otherArray)` copies elements between Swift arrays,
@@ -155,16 +155,19 @@ including arrays of tuples. An explicit `Array<Int>` annotation needs a compiler
 reference to `Swift.Array` because a project can declare its own `Array`.
 A test that launches another app through XCTest or a subprocess through
 Foundation `Process` keeps coverage because the launched process can read the
-checkout. When a predicate expectation asks its subject for a key, a custom
-getter can also read the changed source. The selector checks the subject
-before excluding the test. A comparison such as `XCTAssertEqual(lhs, rhs)`
+checkout. A predicate lookup can call a custom getter, a key-value write can
+call a custom setter, and registering an observer with `.initial` can run
+the observer immediately. Each callback can read the changed source.
+Comparisons such as `XCTAssertEqual(lhs, rhs)` and `array.contains(value)`
 can call a project-defined `==` without a direct edge in the test's call
-graph. The selector keeps that test unless it can verify the comparison
-uses a standard-library conformance. Primary and scoped reports record per-method
-reasons in `retainedByRuntime`. Other methods in the group can still qualify
-for exclusion.
+graph. The selector keeps the caller when it cannot verify which implementation
+runs. Primary and scoped reports record per-method reasons in `retainedByRuntime`.
+Other methods in the group can still qualify for exclusion.
+
 For older graphs, replay uses the original sealed build manifest, build settings,
-and source export. Package resources also need their pinned Git objects.
+and source export. With build evidence through version 5, verifying Swift's
+Clang importer also requires the original compiler commands and import maps.
+Package resources also need their pinned Git objects.
 Missing evidence or an unverifiable external operand keeps coverage even if
 a symlink has since been removed or retargeted.
 

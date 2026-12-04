@@ -184,6 +184,23 @@ enum XCTestPredicateDispatch {
         return (call, Set([written, explicit].compactMap { $0 }))
     }
 
+    /// Immutable locals can preserve an element parameter's identity across names.
+    private static func isElementParameter(_ subject: ExprSyntax, at use: Syntax) -> Bool {
+        var expression = subject, site = use
+        while let token = binding(of: expression, at: site) {
+            if let parameter = token.parent?.as(FunctionParameterSyntax.self) {
+                return parameter.type.trimmedDescription == "XCUIElement"
+            }
+            guard let local = token.parent?.parent?.as(PatternBindingSyntax.self),
+                  local.typeAnnotation == nil || local.typeAnnotation?.type.trimmedDescription == "XCUIElement",
+                  let value = local.initializer?.value else { return false }
+            // binding(of:at:) requires the local declaration to precede this site.
+            expression = value
+            site = Syntax(value)
+        }
+        return false
+    }
+
     private static func isAuditedPredicate(_ predicate: ExprSyntax, at use: Syntax, evidence: inout Evidence,
                                            formatSubject: ExprSyntax? = nil, storedElement: Bool = false) -> Bool {
         guard let (call, constructorBindings) = predicateConstructor(predicate, at: use),
@@ -198,7 +215,7 @@ enum XCTestPredicateDispatch {
             case "format":
                 // A direct key lookup on an arbitrary object can execute a project getter.
                 if let subject = formatSubject {
-                    guard binding(of: subject, at: use)?.parent?.as(FunctionParameterSyntax.self)?.type.trimmedDescription == "XCUIElement" else { return false }
+                    guard isElementParameter(subject, at: use) else { return false }
                 }
                 if formatSubject != nil || storedElement {
                     guard let keys = literalKeys(first.expression, singleComponent: true), keys.isSubset(of: elementAttributes) else { return false }

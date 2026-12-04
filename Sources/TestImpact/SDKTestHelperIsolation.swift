@@ -354,7 +354,7 @@ enum SDKTestHelperIsolation {
 
     static func memberBindingBlocker(revisions: [[SwiftSourceSnapshot]], members: Set<String>,
                                     sdkOwners: Set<String>, provenHelpers: [SourceUnit] = [],
-                                    auditedProjectOwners: Set<String> = []) -> String? {
+                                    auditedProjectOwners: Set<String> = [], explicitSelectorsOnly: Bool = false) -> String? {
         let canonicalName = SDKTestHelperSyntax.canonicalName
         guard revisions.joined().allSatisfy({ $0.diagnostics.isEmpty && $0.dispatchMembers != nil && $0.typeAliases != nil }) else {
             return "Missing declaration/member binding evidence"
@@ -374,7 +374,14 @@ enum SDKTestHelperIsolation {
             let aliases = Set(revision.flatMap { $0.typeAliases! }.map(canonicalName))
             for snapshot in revision.sorted(by: { ($0.units.first?.region.path ?? "") < ($1.units.first?.region.path ?? "") }) {
                 let modules = Set(snapshot.units.map { canonicalName(String($0.key.prefix { $0 != ":" })) })
-                for member in snapshot.dispatchMembers!.sorted() {
+                let candidates: Set<String>
+                if explicitSelectorsOnly {
+                    guard let dispatch = snapshot.ownershipElementDispatch else {
+                        return "Missing Objective-C member selector inventory"
+                    }
+                    candidates = dispatch.selectors
+                } else { candidates = snapshot.dispatchMembers! }
+                for member in candidates.sorted() {
                     let parts = canonicalName(member).split(separator: ".")
                     guard let name = parts.last, members.contains(String(name)) else { continue }
                     let owner = parts.dropLast().joined(separator: ".")
@@ -387,6 +394,13 @@ enum SDKTestHelperIsolation {
                     // Requirements cannot authenticate SDK namesakes or aliases.
                     let aliasedOwner = aliases.contains { $0 == owner || $0.hasSuffix("." + owner) }
                     let unshadowedOwner = parts.dropLast().last.map { !sdkOwners.contains(String($0)) } == true && !aliasedOwner
+                    let unrelatedConcreteOwner = unshadowedOwner &&
+                        (concreteOwners.contains(owner) || modules.contains(where: { concreteOwners.contains($0 + "." + owner) }))
+                    if explicitSelectorsOnly {
+                        // A witness inherits its requirement's Objective-C name.
+                        guard unrelatedConcreteOwner else { return rejected }
+                        continue
+                    }
                     let auditedOwner = auditedProjectOwners.contains(owner) ||
                         modules.contains { auditedProjectOwners.contains($0 + "." + owner) } ||
                         (modules.contains("") && auditedProjectOwners.contains { $0.hasSuffix("." + owner) })
@@ -445,8 +459,7 @@ enum SDKTestHelperIsolation {
                        methods.allSatisfy({ method in provenHelpers.contains {
                            $0.key == method.key && $0.region.path == method.region.path && $0.fingerprint == method.fingerprint
                        } }) { continue }
-                    guard unshadowedOwner,
-                          concreteOwners.contains(owner) || modules.contains(where: { concreteOwners.contains($0 + "." + owner) }) else { return rejected }
+                    guard unrelatedConcreteOwner else { return rejected }
                 }
             }
         }

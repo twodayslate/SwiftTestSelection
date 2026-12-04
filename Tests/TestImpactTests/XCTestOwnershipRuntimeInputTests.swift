@@ -96,6 +96,40 @@ import Testing
     #expect(XCTestSelectorDispatch.compilerBlocker(for: tests.last!, graph: graph) == nil)
 }
 
+@Test func kvcWritesAndObservationRetainOnlyTheirCallers() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = #"""
+    import XCTest
+    final class Model: NSObject { @objc dynamic var status = "" }
+    struct Local { func setValue(_ value: String, forKey key: String) {} }
+    final class Cases: XCTestCase {
+        func testWrite() { Model().setValue("new", forKey: "status") }
+        func testDictionary() { Model().setValuesForKeys(["status": "new"]) }
+        func testChange() { Model().didChangeValue(forKey: "status") }
+        func testObserver() { Model().addObserver(self, forKeyPath: "status", options: [.initial], context: nil) }
+        func testObservation() { _ = Model().observe(\.status, options: [.initial]) { _, _ in } }
+        func testExpectation() { _ = XCTKVOExpectation(keyPath: "status", object: Model(), expectedValue: "", options: [.initial, .new]) }
+        func testExpected() { _ = XCTKVOExpectation(keyPath: "status", object: Model(), expectedValue: "") }
+        func testAnyChange() { _ = XCTKVOExpectation(keyPath: "status", object: Model()) }
+        func testFactory() { _ = keyValueObservingExpectation(for: Model(), keyPath: "status", expectedValue: "") }
+        func testHandler() { _ = keyValueObservingExpectation(for: Model(), keyPath: "status", handler: nil) }
+        func testKeyPath() { _ = XCTKeyPathExpectation(keyPath: \Model.status, observedObject: Model(), expectedValue: "") }
+        func testKeyPathFactory() { _ = expectation(that: \Model.status, on: Model(), willEqual: "") }
+        func testIndependent() { Local().setValue("", forKey: "status"); _ = expectation(description: "ordinary") }
+    }
+    """#
+    let tests = ["Write", "Dictionary", "Change", "Observer", "Observation", "Expectation", "Expected", "AnyChange",
+                 "Factory", "Handler", "KeyPath", "KeyPathFactory", "Independent"].map { "UI/Cases/test" + $0 + "()" }
+    let current = try boundaryGraph(["Cases.swift": source], tests: tests, root: root)
+    let graph = try #require(current.dependencies)
+    for test in tests.dropLast() {
+        #expect(XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph)?.contains("key-value coding") == true, "\(test)")
+    }
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: tests.last!, graph: graph) == nil)
+}
+
 @Test func elementFormatPredicatesRequireAnSDKAttribute() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -108,9 +142,12 @@ import Testing
     @MainActor final class Cases: XCTestCase {
         func testStandard() { standard(XCUIApplication()) }
         func testProject() { project(XCUIApplication()) }
+        func testMutable() { mutable(XCUIApplication()) }
         private func standard(_ subject: XCUIElement) {
             let p = NSPredicate(format: "label == nil OR enabled == true")
-            _ = XCTNSPredicateExpectation(predicate: p, object: subject)
+            let first = subject
+            let target: XCUIElement = first
+            _ = XCTNSPredicateExpectation(predicate: p, object: target)
             _ = p.evaluate(with: subject)
         }
         private func project(_ subject: XCUIElement) {
@@ -118,10 +155,15 @@ import Testing
             _ = XCTNSPredicateExpectation(predicate: p, object: subject)
             _ = p.evaluate(with: subject)
         }
+        private func mutable(_ subject: XCUIElement) {
+            var target: Any = subject
+            target = self
+            _ = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == nil"), object: target)
+        }
     }
     """
     let path = "Cases.swift", id = "UI:" + path
-    let tests = ["UI/Cases/testStandard()", "UI/Cases/testProject()"]
+    let tests = ["UI/Cases/testStandard()", "UI/Cases/testProject()", "UI/Cases/testMutable()"]
     let graph = try boundaryGraph([path: source], tests: tests, root: root)
     let file = try #require(graph.sources[id])
     let blob = try #require(file.sourceBlobIDs?.first)
@@ -135,18 +177,35 @@ import Testing
     }
     let (failure, retained) = check(graph)
     #expect(failure == nil)
-    #expect(retained == [tests[1]])
-    #expect(file.ownershipPredicateAudit?.unverifiedPredicateSubjectOffsets?.count == 2)
+    let dependent = Set(tests.dropFirst())
+    #expect(retained == dependent)
+    #expect(file.ownershipPredicateAudit?.unverifiedPredicateSubjectOffsets?.count == 3)
     for declaration in ["extension XCUIElement { @objc(getLabel) var customMarker: String { \"override\" } }",
-                        "typealias Base = XCUIElement; class ProjectElement: Base {}"] {
+                        "extension NSObject { @objc(getLabel) func customMarker() -> String { \"override\" } }",
+                        "@objc protocol Marker { @objc(getLabel) var sentinel: String { get } }; extension XCUIElement: Marker { var sentinel: String { \"project\" } }",
+                        "typealias Element = XCUIElement; typealias Base = Element; class ProjectElement: Base {}",
+                        "typealias `Base` = XCUIElement; class ProjectElement: Base {}",
+                        "func local() { typealias Base = XCUIElement; class Element: Base {} }",
+                        "func local() { typealias 🐈 = XCUIElement; class Element: 🐈 {} }",
+                        "func local() { class Element: XCUIElement { override var label: String { \"project\" } } }"] {
         let old = SwiftSourceSnapshot.parse(source + "\n" + declaration, path: path, module: "UI")
         #expect(check(graph, historical: old).0?.contains("KVC getter") == true)
     }
+    for declaration in ["typealias ModelRoot = NSObject; class Contact: ModelRoot {}",
+                        "typealias Root = Foundation.NSObject; class Model: Root {}; typealias ModelRoot = Model; class Contact: ModelRoot {}",
+                        "final class Contact: NSObject { @objc(label) var displayName: String { \"contact\" } }",
+                        "final class Contact: NSObject { @objc(getLabel) func displayName() -> String { \"contact\" } }"] {
+        let old = SwiftSourceSnapshot.parse(source + "\n" + declaration, path: path, module: "UI")
+        let (problem, historicalRetained) = check(graph, historical: old)
+        #expect(problem == nil, "\(declaration)")
+        #expect(historicalRetained == dependent, "\(declaration)")
+    }
 
     var archived = graph
+    archived.sources[id]?.ownershipElementDispatch = nil
+    #expect(check(archived).0?.contains("KVC getter") == true)
     archived.sources[id]?.ownershipPredicateAudit?.unverifiedPredicateSubjectOffsets = nil
     #expect(check(archived).0 != nil)
-    archived.sources[id]?.ownershipExplicitPropertySelectors = nil
     archived.mappings?.helperOwnershipRules = [.init(target: "UI", source: path, declaration: "Cases.oldHelper",
         callers: [tests[0]], sharedState: [], excluding: [tests[1]], rationale: "Independent fixture")]
     _ = try CommandRunner.run("git", ["init", "-q"], at: root)
@@ -154,5 +213,5 @@ import Testing
     _ = try CommandRunner.run("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "source"], at: root)
     try archived.refreshLegacyComparisonSyntax(paths: [path], revision: "HEAD", root: root)
     #expect(check(archived).0 == nil)
-    #expect(check(archived).1 == [tests[1]])
+    #expect(check(archived).1 == dependent)
 }

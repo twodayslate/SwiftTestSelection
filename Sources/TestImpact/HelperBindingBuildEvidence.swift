@@ -104,8 +104,8 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
             }
             // Unlike optional output paths, named compiler inputs must exist
             // even at the initial snapshot. Preserve forwarded/joined forms.
-            let inputFlags: Set<String> = ["-vfsoverlay", "-ivfsoverlay", "-import-objc-header",
-                "-fmodule-map-file", "-explicit-swift-module-map-file"]
+            let inputFlags = XcodeResourceInputs.swiftHeaderInputs.union(["-vfsoverlay", "-ivfsoverlay",
+                "-fmodule-map-file", "-explicit-swift-module-map-file"])
             let operands = args.filter { !["-Xcc", "-Xfrontend"].contains($0) }
             for index in operands.indices {
                 let parts = operands[index].split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)

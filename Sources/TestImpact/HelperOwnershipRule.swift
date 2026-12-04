@@ -284,6 +284,33 @@ struct OwnershipTypeIndex {
         }
         return owners
     }
+
+    /// A nominal declaration owns a new project type. Only an extension can
+    /// add a printing witness to an existing SDK value, including through an alias.
+    func extendedSDKTypes() -> Set<String>? {
+        guard hasAliasInventory, hasBindingInventory else { return nil }
+        var result = Set<String>()
+        for (file, source) in sources.enumerated() {
+            for unit in source.units where unit.kind == "extension" && unit.helperInheritedTypes?.isEmpty != true {
+                guard let type = SwiftSourceSnapshot.nominalTypeName(unit.scope) else { return nil }
+                let name = SDKTestHelperSyntax.canonicalName(type)
+                if !name.contains("."), resolveAlias(name, from: file) != nil { continue }
+                let unqualified = String(name.dropFirst("Swift.".count))
+                if name.hasPrefix("Swift."), SDKReceiverContracts.valueTypes.contains(unqualified),
+                   owner(of: unit.scope, in: file) == name {
+                    result.insert(unqualified)
+                } else if SDKReceiverContracts.valueTypes.contains(name),
+                          name.split(separator: ".").allSatisfy({ !aliases.contains(String($0)) }) {
+                    result.insert(name)
+                } else {
+                    // An imported or unresolved type alias can name a builtin
+                    // even when the printed extension target has another name.
+                    return nil
+                }
+            }
+        }
+        return result
+    }
 }
 
 extension HelperOwnershipRule {
