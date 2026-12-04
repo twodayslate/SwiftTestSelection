@@ -335,6 +335,10 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
     let compiler = developer.appendingPathComponent("Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc")
     let map = sdk.appendingPathComponent("module.modulemap"), header = sdk.appendingPathComponent("Reviewed.h")
     let projectHeader = f.root.appendingPathComponent("Configuration.h")
+    try FileManager.default.createDirectory(at: compiler.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let clang = compiler.deletingLastPathComponent().appendingPathComponent("clang")
+    let realClang = try CommandRunner.run("/usr/bin/xcrun", ["--find", "clang"], at: f.root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    try FileManager.default.createSymbolicLink(atPath: clang.path, withDestinationPath: realClang)
     try f.write("module Reviewed [system] { header \"Reviewed.h\" export * }", to: map)
     try f.write("#ifdef CONFIG_HEADER\n#include CONFIG_HEADER\n#endif\nint reviewed(void);", to: header)
     try f.write("typedef int ConfigValue;", to: projectHeader)
@@ -385,6 +389,10 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
     #expect(!verified(configured))
     try FileManager.default.removeItem(at: stock)
     #expect(!verified(stock))
+    try FileManager.default.removeItem(at: clang)
+    #expect(!verified(importing, dependencies: [
+        ["moduleName": "Other", "clangModulePath": other.path, "clangModuleMapPath": otherMap.path]
+    ]))
 }
 #endif
 

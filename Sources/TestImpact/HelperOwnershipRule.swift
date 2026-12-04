@@ -208,21 +208,39 @@ struct OwnershipTypeIndex {
     private func resolveAlias(_ name: String, from file: Int) -> String? {
         var name = name, file = file
         var visited = Set<String>()
-        while visited.insert(name).inserted {
+        while true {
+            var local = name
+            if local.hasPrefix(module + ".") {
+                guard !aliases.contains(module), !types.contains(module + "." + module) else { return nil }
+                local = String(local.dropFirst(module.count + 1))
+            }
+            let components = local.split(separator: ".").map(String.init)
+            guard let root = components.first else { return nil }
             // A private alias is meaningful in its declaring file only.
             // Look up each successive spelling from the file defining it.
             let matches = sources.enumerated().compactMap { index, source -> (Int, SwiftSourceSnapshot.OwnershipTypeBinding)? in
-                guard let binding = source.ownershipTypeBindings?[name], index == file || !binding.fileOnly else { return nil }
+                guard let binding = source.ownershipTypeBindings?[root], index == file || !binding.fileOnly else { return nil }
                 return (index, binding)
             }
-            guard matches.count == 1, let (owner, binding) = matches.first else { return nil }
+            guard matches.count == 1, let (owner, binding) = matches.first,
+                  visited.insert(String(owner) + ":" + root).inserted else { return nil }
             switch binding.kind {
-            case .nominal: return module + "." + name
-            case .alias(let next): name = next; file = owner
+            case .nominal:
+                let qualified = module + "." + local
+                guard components.count == 1 || (types.contains(qualified) && components.dropFirst().allSatisfy { !aliases.contains($0) }) else { return nil }
+                return qualified
+            case .alias(let next): name = ([next] + components.dropFirst()).joined(separator: "."); file = owner
             case .unresolved: return nil
             }
         }
-        return nil
+    }
+
+    func isProjectNominal(_ scope: String, in source: SwiftSourceSnapshot) -> Bool {
+        guard hasAliasInventory, hasBindingInventory, let name = SwiftSourceSnapshot.nominalTypeName(scope),
+              let path = source.units.first?.region.path,
+              let file = sources.firstIndex(where: { $0.units.first?.region.path == path }),
+              let resolved = resolveAlias(SDKTestHelperSyntax.canonicalName(name), from: file) else { return false }
+        return types.contains(resolved)
     }
 
     private func owner(of scope: String, in file: Int) -> String? {

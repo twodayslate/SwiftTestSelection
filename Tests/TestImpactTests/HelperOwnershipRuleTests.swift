@@ -282,6 +282,9 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
         ("$sSMsSkRzSL7ElementSTRpzrlE4sortyyF", "Array<Int>", "Array<SourceProbe>"),
         ("$sSMsSkRzrlE4sort2byySb7ElementSTQz_ADtKXE_tKF", "Array<SourceProbe>", "ProjectCollection<Int>"),
         (copy, "T, ContiguousArray<T>", "Int, ProbeSequence"),
+        ("$sSmsE2peoiyyxz_qd__tSTRd__7ElementQyd__ABRtzlFZ", "Array<Int>, Array<Int>", "Array<Int>, ProbeSequence"),
+        ("$sSmsE14removeSubrangeyyqd__SXRd__5BoundQyd__5IndexRtzlF", "Array<Int>, Range<Int>", "Array<Int>, ProjectRange"),
+        ("$sSSySSxcSTRzSJ7ElementRtzlufC", "Array<Character>", "CharacterSequence"),
         ("$sSTsE8contains5whereS2b7ElementQzKXE_tKF", "Array<SourceProbe>", "ProjectSequence<Int>"),
         ("$sSh8containsySbxF", "Int", "SourceProbe"),
         ("$sShyShyxGqd__nc7ElementQyd__RszSTRd__lufC", "Int, Array<Int>", "Int, ProjectSequence<Int>"),
@@ -320,6 +323,10 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     #expect(try blocker([describe], [describe + "\tString, Int"], shadow: "extension Swift.Int: @retroactive TextOutputStreamable {}") != nil)
     #expect(try blocker([contains], [contains + "\tSourceSequence<Int>"]) != nil)
     #expect(try blocker([contains], [contains + "\tArray<Int>"], shadow: "struct Array<T> {}") != nil)
+    let stringSequence = "$sSSySSxcSTRzSJ7ElementRtzlufC"
+    #expect(try blocker([stringSequence], [stringSequence + "\tArray<Character>"], shadow: "struct String {}") != nil)
+    let concatenate = "$sSmsE2peoiyyxz_qd__tSTRd__7ElementQyd__ABRtzlFZ"
+    #expect(try blocker([concatenate], [concatenate + "\tSet<Int>, Array<Int>"]) != nil)
     #expect(try blocker([equal], [equal + "\tString"], sites: [equal + "\tSourceProbe\tTests.swift:2"]) != nil)
 }
 
@@ -328,13 +335,16 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let path = "Views.swift", file = root.appendingPathComponent(path)
+    let otherPath = "Other.swift", other = root.appendingPathComponent(otherPath)
+    let otherSource = SwiftSourceSnapshot.parse("struct Other {}", path: otherPath, module: "UI")
+    try Data("struct Other {}".utf8).write(to: other)
     let compiler = try CommandRunner.run("xcrun", ["--find", "swiftc"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let sdk = try CommandRunner.run("xcrun", ["--sdk", "macosx", "--show-sdk-path"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
     func compile(shadowing view: String? = nil) throws -> (SwiftSourceSnapshot, DependencyGraph) {
         let keys = view == "Keys" ? "Dictionary<Int, Int>.Keys()" : "dictionary.keys"
         let values = view == "Values" ? "Dictionary<Int, Int>.Values()" : "dictionary.values"
         var source = """
         enum Keys {}
-        struct Other {}
         extension Other { enum Values {} }
         func copyKeys(_ dictionary: [Int: Int]) -> [Int] { Array(\(keys)) }
         func sortKeys(_ dictionary: [Int: Int]) -> [Int] { \(keys).sorted() }
@@ -353,7 +363,7 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
             """
         }
         try Data(source.utf8).write(to: file)
-        let sil = try CommandRunner.run(compiler, ["-module-name", "UI", "-emit-silgen", "-g", file.path], at: root).text
+        let sil = try CommandRunner.run(compiler, ["-frontend", "-module-name", "UI", "-emit-silgen", "-g", "-sdk", sdk, "-primary-file", file.path, other.path], at: root).text
         var graph = DependencyGraph(functions: SILParser.parse(sil, module: "UI", sourceRoot: root).functions)
         graph.compilerImplicitImports = ["UI": []]
         return (SwiftSourceSnapshot.parse(source, path: path, module: "UI"), graph)
@@ -362,7 +372,9 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     for view in ["Keys", "Values"] {
         let (custom, customGraph) = try compile(shadowing: view)
         for (base, head, graph, hasShadow) in [(stock, stock, stockGraph, false), (stock, custom, customGraph, true), (custom, stock, stockGraph, true)] {
-            var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["UI"])
+            var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["UI"], sourceRevisions: [
+                ["UI:" + path: base, "UI:" + otherPath: otherSource], ["UI:" + path: head, "UI:" + otherPath: otherSource]
+            ])
             try #require(inputs.record(base: base, head: head, path: path) == nil)
             for name in ["copyKeys", "sortKeys", "copyValues", "sortValues"] {
                 let caller = try #require(graph.functions.values.first { $0.name.hasPrefix(name + "(") })
@@ -451,6 +463,7 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     func requestParts(_ r: URLRequest) -> (URL?, String?) { (r.url, r.httpMethod) }
     func urlPath(_ url: URL) -> String { url.path(percentEncoded: false) }
     func urlComponents(_ url: URL) {
+        _ = url.absoluteURL.absoluteString
         _ = (url.path, url.host, url.port, url.user, url.password, url.query, url.fragment)
         _ = (url.path(), url.host(), url.user(), url.password(), url.query(), url.fragment())
     }
@@ -1316,6 +1329,13 @@ func helperOwnershipKeepsCallersWithoutSpelledEdges(_ scenario: String) throws {
     #expect(OwnershipTypeIndex([classes, other, reviewed], module: "UI").conformingTypes() == ["UI.Choice", "UI.Reviewed"])
     let scoped = parse("import typealias Support.Other\ntypealias Hidden = Other; extension Hidden: ReviewIterator {}")
     #expect(OwnershipTypeIndex([classes, scoped], module: "UI").conformingTypes() == nil)
+    let nested = parse("enum LocalViewDefinitions { final class Worker {} }")
+    let nestedUse = parse("private typealias WorkerAlias = LocalViewDefinitions.Worker; extension WorkerAlias: ReviewIterator {}")
+    #expect(OwnershipTypeIndex([classes, nested, nestedUse], module: "UI").conformingTypes() == ["UI.LocalViewDefinitions.Worker"])
+    let reviewedAlias = parse("private typealias WorkerAlias = UI.Reviewed; extension WorkerAlias: ReviewIterator {}")
+    #expect(OwnershipTypeIndex([classes, reviewedAlias], module: "UI").conformingTypes() == ["UI.Reviewed"])
+    let cycle = parse("typealias First = Second.Worker; typealias Second = First.Worker; extension First: ReviewIterator {}")
+    #expect(OwnershipTypeIndex([classes, cycle], module: "UI").conformingTypes() == nil)
     var legacy = other
     legacy.ownershipTypeBindings = nil
     #expect(OwnershipTypeIndex([classes, legacy], module: "UI").conformingTypes() == nil)

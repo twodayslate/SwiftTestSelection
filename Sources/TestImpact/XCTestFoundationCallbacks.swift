@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Zachary Gorak
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
+import Foundation
 import SwiftParser
 import SwiftSyntax
 
 /// These SDK entry points can invoke user code without a call edge to the
-/// NSCopying, Operation, NSCoding, or Codable implementation that actually runs.
+/// copying, hashing, equality, localized error, operation or coding implementation.
 enum XCTestFoundationCallbacks {
     static let coders = ["JSONDecoder.decode": "JSONDecoder", "JSONEncoder.encode": "JSONEncoder",
                          "PropertyListDecoder.decode": "PropertyListDecoder", "PropertyListEncoder.encode": "PropertyListEncoder"]
@@ -19,7 +20,13 @@ enum XCTestFoundationCallbacks {
     private static let codingMethods: Set<String> = ["decodeObject", "decodeTopLevelObject", "encodeObject",
         "encodeRootObject", "encodeConditionalObject", "encodeBycopyObject", "encodeByrefObject"]
     private static let codingOwners: Set<String> = ["NSCoder", "NSKeyedArchiver", "NSKeyedUnarchiver"]
-    private static let copyingCollections: Set<String> = ["NSDictionary", "NSMutableDictionary"]
+    private static let objectCollections: Set<String> = ["NSArray", "NSMutableArray", "NSDictionary", "NSMutableDictionary",
+        "NSSet", "NSMutableSet", "NSCountedSet", "NSOrderedSet", "NSMutableOrderedSet"]
+    private static let collectionValueMethods: Set<String> = ["count", "init", "class", "superclass", "capacity"]
+    private static let collectionInitializerSymbols = objectCollections.flatMap { owner in
+        let prefix = "$sSo" + String(owner.count) + owner + "C"
+        return ["array", "objects", "object", "set", "dictionary", "orderedSet"].map { prefix + String($0.count) + $0 }
+    }
     private static let codingOverlays: [String: [String]] = [
         "NSCoder": ["decodeObject", "decodeTopLevelObject", "decodeArrayOfObjects", "decodeDictionary"],
         "NSKeyedArchiver": ["encodeEncodable"],
@@ -38,6 +45,7 @@ enum XCTestFoundationCallbacks {
     struct CodingSite: Codable, Hashable, Sendable {
         let call: String
         let bindings: Set<String>
+        var context: String? = nil
     }
 
     /// Trust the default SDK strategy only on a freshly constructed coder with
@@ -68,10 +76,28 @@ enum XCTestFoundationCallbacks {
                     bindings.insert(binding)
                 }
                 result.append(CodingSite(call: decl + "\t" + SDKReceiverCallSyntax.point(for: token, locations: locations, path: path),
-                                         bindings: bindings))
+                                         bindings: bindings, context: codingContext(of: Syntax(call))))
             }
         }
         return result.isEmpty ? nil : result
+    }
+
+    /// Keep the compiled head coordinate, but pair callers by their tokens and
+    /// lexical owner. Unrelated edits before the caller can move every SIL line.
+    private static func codingContext(of call: Syntax) -> String? {
+        var parts: [String] = [], node = call.parent
+        var hasFunction = false
+        while let current = node {
+            if current.is(FunctionDeclSyntax.self) {
+                hasFunction = true
+                parts.append(contentsOf: current.tokens(viewMode: .sourceAccurate).map(\.text))
+            } else if let group = current.asProtocol(DeclGroupSyntax.self) {
+                parts.append(contentsOf: current.tokens(viewMode: .sourceAccurate)
+                    .prefix { $0.position < group.memberBlock.leftBrace.position }.map(\.text))
+            }
+            node = current.parent
+        }
+        return hasFunction ? XcodeGraphCache.digest(Data(parts.joined(separator: "\u{0}").utf8)) : nil
     }
 
     private static func scalarBinding(_ spelling: String) -> String? {
@@ -107,7 +133,9 @@ enum XCTestFoundationCallbacks {
                   let old = base[key], let new = head[key], old.receiverPhysicalLocations == true, new.receiverPhysicalLocations == true,
                   [old, new].allSatisfy({ $0.units.allSatisfy { $0.receiverUnsupportedImports?.isEmpty == true } }),
                   let before = old.ownershipCodingSites, let after = new.ownershipCodingSites else { continue }
-            for site in Set(before).intersection(after) where site.bindings.isDisjoint(with: shadows) {
+            for site in after where site.bindings.isDisjoint(with: shadows) && before.contains(where: {
+                $0.bindings == site.bindings && ($0 == site || (site.context != nil && $0.context == site.context))
+            }) {
                 result[module, default: []].insert(site.call)
             }
         }
@@ -122,12 +150,20 @@ enum XCTestFoundationCallbacks {
             if codingOwners.contains(parts[0]), codingMethods.contains(parts[1]) { return true }
             if codingOwners.contains(parts[0]), parts[1] == "encode",
                mayUseArgument(" -> (Any", in: decl, node: node) { return true }
-            if copyingCollections.contains(parts[0]),
-               mayUseArgument("any NSCopying", in: decl, node: node) { return true }
+            // Equality, hashing, copying and collection-to-collection operations
+            // dispatch to the stored objects, including methods with no object
+            // argument such as an equality check against another collection.
+            if objectCollections.contains(parts[0]) {
+                if parts[1] == "init" {
+                    if mayUseArgument("Any", in: decl, node: node) || mayUseArgument("NSCopying", in: decl, node: node) { return true }
+                } else if !collectionValueMethods.contains(parts[1]) { return true }
+            }
             if coders[decl] != nil, !verifiedCoder(decl, node: node, sites: sites) { return true }
         }
         return (node.compilerReferences ?? node.dependencies).contains { symbol in
-            coderMethodSymbols.contains(where: symbol.hasPrefix) || codingOverlaySymbols.contains(where: symbol.hasPrefix)
+            coderMethodSymbols.contains(where: symbol.hasPrefix) || codingOverlaySymbols.contains(where: symbol.hasPrefix) ||
+                symbol == "$ss5ErrorP10FoundationE20localizedDescriptionSSvg" ||
+                collectionInitializerSymbols.contains(where: symbol.hasPrefix)
         }
     }
 

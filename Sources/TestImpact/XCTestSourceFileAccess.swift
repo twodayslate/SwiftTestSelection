@@ -176,7 +176,7 @@ enum XCTestSourceFileAccess {
 
     // These Foundation operations inspect or pass through the URL or request.
     private static let urlValueFunctions = Set([
-        "06isFileB0Sbvg", "13pathExtensionSSvg", "14absoluteStringSSvg", "14relativeStringSSvg", "17lastPathComponentSSvg",
+        "06isFileB0Sbvg", "13pathExtensionSSvg", "14absoluteStringSSvg", "08absoluteB0ACvg", "14relativeStringSSvg", "17lastPathComponentSSvg",
         "19_bridgeToObjectiveCSo5NSURLCyF", "6schemeSSSgvg", "4portSiSgvg"
     ].map { "$s10Foundation3URLV" + $0 } + [
         "3url11cachePolicy15timeoutIntervalAcA3URLV_So017NSURLRequestCacheE0VSdtcfC", "19_bridgeToObjectiveCSo12NSURLRequestCyF",
@@ -347,6 +347,7 @@ enum XCTestSourceFileAccess {
         private var comparisonSources = Set<String>()
         private var comparisonShadows: Set<String>? = []
         private let formattingExtensions: Set<String>?
+        private let typeRevisions: [[String: OwnershipTypeIndex]]
         private static let formattingProtocols: Set<String> = [
             "TextOutputStreamable", "CustomStringConvertible", "CustomDebugStringConvertible", "CustomReflectable"
         ]
@@ -354,10 +355,16 @@ enum XCTestSourceFileAccess {
         var changedPaths: Set<String>
         var repositoryModules: Set<String>
 
-        init(changedPaths: Set<String>, repositoryModules: Set<String>, formattingExtensions: Set<String>? = nil) {
+        init(changedPaths: Set<String>, repositoryModules: Set<String>, formattingExtensions: Set<String>? = nil,
+             sourceRevisions: [[String: SwiftSourceSnapshot]] = []) {
             self.changedPaths = changedPaths
             self.repositoryModules = repositoryModules
             self.formattingExtensions = formattingExtensions
+            typeRevisions = sourceRevisions.map { revision in
+                Dictionary(grouping: revision.keys) { String($0.prefix { $0 != ":" }) }.mapValues { keys in
+                    OwnershipTypeIndex(keys.compactMap { revision[$0] }, module: String(keys[0].prefix { $0 != ":" }))
+                }
+            }
         }
 
         static func formattingExtensionTypes(in revisions: [[String: SwiftSourceSnapshot]], runnerKeys: Set<String>) -> Set<String>? {
@@ -376,7 +383,7 @@ enum XCTestSourceFileAccess {
             return owners
         }
 
-        private static func dictionaryViewShadows(_ names: Set<String>, in source: SwiftSourceSnapshot) -> Set<String> {
+        private static func dictionaryViewShadows(_ names: Set<String>, in source: SwiftSourceSnapshot, index: OwnershipTypeIndex?) -> Set<String> {
             let views = names.intersection(SDKReceiverContracts.dictionaryViewNames)
             guard !views.isEmpty, let members = source.dispatchMembers else { return views }
             // An extension can introduce a nested type through a dictionary alias in another file.
@@ -387,6 +394,7 @@ enum XCTestSourceFileAccess {
                 let owner = SDKTestHelperSyntax.canonicalName(unit.scope)
                 let declarations = views.filter { nested.contains(owner + "." + $0) }
                 guard !declarations.isEmpty else { continue }
+                if index?.isProjectNominal(owner, in: source) == true { continue }
                 if let type = SwiftSourceSnapshot.nominalTypeName(owner),
                    case .nominal? = source.ownershipTypeBindings?[type]?.kind { continue }
                 shadows.formUnion(declarations)
@@ -396,15 +404,22 @@ enum XCTestSourceFileAccess {
 
         /// Source coordinates in the compiled graph are head coordinates. Pair
         /// historical readers by declaration identity, never by their old lines.
-        mutating func record(base: SwiftSourceSnapshot?, head: SwiftSourceSnapshot, path: String, reuseFileBindings: Bool = false, graph: DependencyGraph? = nil) -> String? {
+        mutating func record(base: SwiftSourceSnapshot?, head: SwiftSourceSnapshot, path: String, reuseFileBindings: Bool = false, graph: DependencyGraph? = nil, module: String? = nil) -> String? {
             guard let current = head.ownershipFileObservations, base == nil || base?.ownershipFileObservations != nil else {
                 return "Missing runtime file-access evidence for " + path
             }
             let snapshots = [base, head].compactMap { $0 }
-            for source in snapshots {
+            for (revision, source) in snapshots.enumerated() {
                 if let names = source.ownershipDeclaredNames, source.helperImportsLocal == true {
                     comparisonShadows?.formUnion(names.intersection(SDKReceiverContracts.comparisonBindingNames))
-                    comparisonShadows?.formUnion(Self.dictionaryViewShadows(names, in: source))
+                    let indices = typeRevisions.count == 2 ? typeRevisions[base == nil ? 1 : revision] : [:]
+                    let index: OwnershipTypeIndex?
+                    if let module { index = indices[module] }
+                    else {
+                        let matching = indices.values.filter { $0.sources.contains { $0.units.first?.region.path == path } }
+                        index = matching.count == 1 ? matching.first : nil
+                    }
+                    comparisonShadows?.formUnion(Self.dictionaryViewShadows(names, in: source, index: index))
                 } else { comparisonShadows = nil }
             }
             if snapshots.allSatisfy({ $0.units.allSatisfy { $0.receiverUnsupportedImports?.isEmpty == true } }) {

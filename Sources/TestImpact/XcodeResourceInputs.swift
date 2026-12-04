@@ -31,7 +31,8 @@ enum XcodeResourceInputs {
             let missing = paths.subtracting(modules.keys).sorted()
             for start in stride(from: 0, to: missing.count, by: 32) {
                 let batch = Array(missing[start..<min(start + 32, missing.count)])
-                guard let output = try? CommandRunner.run("/usr/bin/xcrun", ["clang", "-module-file-info", "-x", "pcm"] + batch, at: derived),
+                let inspector = URL(fileURLWithPath: compiler).deletingLastPathComponent().appendingPathComponent("clang").path
+                guard let output = try? CommandRunner.run(inspector, ["-module-file-info", "-x", "pcm"] + batch, at: derived),
                       let text = String(data: output.stdout, encoding: .utf8),
                       let info = ClangModuleInputs.parse(text, expected: Set(batch)) else {
                     onlySystemInputs = false

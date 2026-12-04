@@ -144,10 +144,16 @@ import Testing
     }
     final class Work: Operation, @unchecked Sendable { override func main() {} }
     struct Record: Codable { let value: Int }
+    struct ReceiptError: LocalizedError { var errorDescription: String? { "receipt" } }
     final class Cases: XCTestCase {
         func testCopy() { _ = Model().copy() }
         func testMutableCopy() { _ = Model().mutableCopy() }
         func testCopyKey() { _ = NSDictionary(object: "x", forKey: Model()) }
+        func testCopyItems() { _ = NSArray(array: [Model()], copyItems: true) }
+        func testSetHash() { let set = NSMutableSet(); set.add(Model()); _ = set.contains(Model()) }
+        func testSetInit() { _ = NSSet(array: [Model()]) }
+        func testArrayEquality() { _ = NSArray(array: [Model()]).contains(Model()) }
+        func testLocalizedError() { let error: Error = ReceiptError(); _ = error.localizedDescription }
         func testQueue() { OperationQueue().addOperation(Work()) }
         func testBatch() { OperationQueue().addOperations([Work()], waitUntilFinished: true) }
         func testArchive() throws { _ = try NSKeyedArchiver.archivedData(withRootObject: Model(), requiringSecureCoding: true) }
@@ -169,11 +175,11 @@ import Testing
             let value: Int = 3
             _ = try JSONEncoder().encode(value)
         }
-        func testIndependent() { _ = OperationQueue().operationCount }
+        func testIndependent() { _ = OperationQueue().operationCount; _ = NSMutableSet().count; _ = NSArray().count }
     }
     """
     let path = "Cases.swift", id = "UI:" + path
-    let methods = ["Copy", "MutableCopy", "CopyKey", "Queue", "Batch", "Archive", "Unarchive", "KeyedModel", "Mixed", "Encode", "Configured", "Stock", "Independent"]
+    let methods = ["Copy", "MutableCopy", "CopyKey", "CopyItems", "SetHash", "SetInit", "ArrayEquality", "LocalizedError", "Queue", "Batch", "Archive", "Unarchive", "KeyedModel", "Mixed", "Encode", "Configured", "Stock", "Independent"]
     let tests = methods.map { "UI/Cases/test" + $0 + "()" }
     let current = try boundaryGraph([path: source], tests: tests, root: root)
     let graph = try #require(current.dependencies)
@@ -194,6 +200,17 @@ import Testing
     old.ownershipDeclaredNames?.insert("Int")
     let shadowed = XCTestFoundationCallbacks.verifiedSites(base: [id: old], head: current.sources, keys: [id], imports: graph.compilerImplicitImports)
     #expect(XCTestSelectorDispatch.compilerBlocker(for: stock, graph: graph, codingSites: shadowed) != nil)
+    func historical(_ text: String) -> Set<String> {
+        var old = current.sources[id]!
+        old.ownershipCodingSites = SwiftSourceSnapshot.parse(text, path: path, module: "UI").ownershipCodingSites
+        return XCTestFoundationCallbacks.verifiedSites(base: [id: old], head: current.sources, keys: [id], imports: graph.compilerImplicitImports)["UI"] ?? []
+    }
+    let moved = historical(source.replacingOccurrences(of: "final class Cases", with: "func removedHelper() {}\nfinal class Cases"))
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: stock, graph: graph, codingSites: ["UI": moved]) == nil)
+    let changed = historical(source.replacingOccurrences(of: "let value: Int = 3", with: "let value: Int = 4"))
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: stock, graph: graph, codingSites: ["UI": changed]) != nil)
+    let renamed = historical(source.replacingOccurrences(of: "final class Cases", with: "final class OtherCases"))
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: stock, graph: graph, codingSites: ["UI": renamed]) != nil)
 }
 
 @Test func elementFormatPredicatesRequireAnSDKAttribute() throws {

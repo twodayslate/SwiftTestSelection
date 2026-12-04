@@ -237,7 +237,7 @@ enum SDKReceiverContracts {
     /// generic apply operands. Group by those constraints, independently of the
     /// method name (contains, firstIndex, elementsEqual, sorted, and others).
     private static func collectionWitness(_ symbol: String) -> CollectionWitness? {
-        let collections = ["$sSTs", "$sSls", "$sSKs", "$sSks", "$sSMs"] // Sequence and Collection protocols
+        let collections = ["$sSTs", "$sSls", "$sSKs", "$sSks", "$sSMs", "$sSms"] // Sequence and Collection protocols
         for prefix in collections where symbol.hasPrefix(prefix) {
             let extensionContext = symbol.dropFirst(prefix.count)
             if extensionContext.hasPrefix("SQ7ElementRpzrlE") || extensionContext.hasPrefix("SH7ElementRpzrlE") { return .elementEquality }
@@ -270,9 +270,10 @@ enum SDKReceiverContracts {
     private static let sequenceInitializers = Set(["$sSaySayxGqd__c", "$ss10ArraySliceVyAByxGqd__c", "$ss15ContiguousArrayVyAByxGqd__c"].map {
         $0 + "7ElementQyd__RszSTRd__lufC"
     })
+    private static let stringSequenceInitializer = "$sSSySSxcSTRzSJ7ElementRtzlufC"
 
     static func consumesComparisonWitness(_ symbol: String) -> Bool {
-        comparisonConsumers.contains(symbol) || sequenceInitializers.contains(symbol) || collectionWitness(symbol) != nil
+        comparisonConsumers.contains(symbol) || sequenceInitializers.contains(symbol) || symbol == stringSequenceInitializer || collectionWitness(symbol) != nil
     }
 
     static let comparisonBindingNames = bindingNames.union(nestedBindingNames).union(["ArraySlice", "ContiguousArray"])
@@ -281,10 +282,16 @@ enum SDKReceiverContracts {
     private static func collectionTypeNames(_ arguments: String, for symbol: String, witness: CollectionWitness,
                                             formattingExtensions: Set<String>?) -> Set<String>? {
         guard let operands = typeComponents(arguments[...]), let first = operands.first else { return nil }
+        // Sequence identity alone does not prove a RangeReplaceableCollection
+        // witness. A project can supply that conformance for another SDK type.
+        if symbol.hasPrefix("$sSms") {
+            guard let receiver = traversalTypes(first),
+                  ["Array", "ArraySlice", "ContiguousArray", "String", "Substring"].contains(receiver.first) else { return nil }
+        }
         // Only constraints in the member signature introduce another operand.
         // MutableCollection.sort() constrains Self to RandomAccessCollection.
         let member = symbol.range(of: "rlE").map { symbol[$0.upperBound...] } ?? symbol[...]
-        let sequenceOperand = ["STR", "SlR", "SKR", "SkR", "SMR"].contains(where: member.contains)
+        let sequenceOperand = ["STR", "SlR", "SKR", "SkR", "SMR", "SXR"].contains(where: member.contains)
         var names = Set<String>()
         let sequences: ArraySlice<Substring>
         switch witness {
@@ -323,6 +330,11 @@ enum SDKReceiverContracts {
     /// These SDK implementations call a conformance without a direct SIL edge
     /// from the caller. Its printed substitution still requires a source binding.
     static func comparisonTypeNames(_ arguments: String, for symbol: String, formattingExtensions: Set<String>?) -> Set<String>? {
+        if symbol == stringSequenceInitializer {
+            guard let operands = typeComponents(arguments[...]), operands.count == 1,
+                  let names = traversalTypes(operands[0])?.names else { return nil }
+            return names.union(["String"])
+        }
         if sequenceInitializers.contains(symbol) {
             // The first substitution is the result Element. Only the second
             // supplies the iterator, including for tuples and closure elements.

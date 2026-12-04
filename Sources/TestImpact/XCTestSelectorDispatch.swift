@@ -483,7 +483,8 @@ enum XCTestSelectorDispatch {
         let runnerPaths = Set(keys.map { String($0.dropFirst(owner($0).count + 1)) })
         var fileInputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: evidence.changedPaths.intersection(runnerPaths),
             repositoryModules: Set(keys.map(owner)), formattingExtensions: XCTestSourceFileAccess.RunnerInputs.formattingExtensionTypes(
-                in: [base, current.sources], runnerKeys: keys))
+                in: [base, current.sources], runnerKeys: keys),
+            sourceRevisions: [base.filter { keys.contains($0.key) }, current.sources.filter { keys.contains($0.key) }])
         // The base has no compiler index. Reuse an overload binding only when
         // the audited member is the sole change to the runner's source declarations.
         lazy var reuseFileBindings: Bool = {
@@ -575,7 +576,7 @@ enum XCTestSelectorDispatch {
             }
             if !excluded.isEmpty, let head = current.sources[key] {
                 let reuse = (head.indexedArrayAppendSites?.isEmpty == false || head.indexedFileInitializers?.isEmpty == false) && reuseFileBindings
-                if let reason = fileInputs.record(base: base[key], head: head, path: path, reuseFileBindings: reuse, graph: current.dependencies) { return reason }
+                if let reason = fileInputs.record(base: base[key], head: head, path: path, reuseFileBindings: reuse, graph: current.dependencies, module: owner(key)) { return reason }
             }
             if !excluded.isEmpty, let head = current.sources[key], head.receiverPhysicalLocations == true,
                let sites = head.ownershipPredicateAudit?.foundationEvaluationSites {
