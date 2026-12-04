@@ -220,6 +220,9 @@ enum XCTestFoundationCallbacks {
                 // subclass's primitive getters inside Foundation. The result
                 // being a Swift value does not close the input object's type.
                 ((symbol.hasPrefix("$s10Foundation") || symbol.contains("10FoundationE")) && symbol.contains("BridgeFromObjectiveC")) ||
+                // This initializer also enters NSData accessors, but its
+                // function_ref does not use a BridgeFromObjectiveC spelling.
+                symbol.hasPrefix("$s10Foundation4DataV11referencing") ||
                 coderMethodSymbols.contains(where: symbol.hasPrefix) || codingOverlaySymbols.contains(where: symbol.hasPrefix) ||
                 symbol == "$ss5ErrorP10FoundationE20localizedDescriptionSSvg" ||
                 collectionInitializerSymbols.contains(where: symbol.hasPrefix) ||
@@ -248,7 +251,7 @@ enum XCTestFoundationCallbacks {
             ["CFArray", "CFBag", "CFBinaryHeap", "CFDictionary", "CFSet", "CFTree",
              "CFString", "CFAttributedString", "CFData", "CFDate", "CFNumber", "CFBoolean",
              "CFCharacterSet", "CFCalendar", "CFLocale", "CFTimeZone", "CFURL", "CFError",
-             "CFReadStream", "CFWriteStream", "CFRunLoopTimer", "CGDataProvider"].contains(where: name.hasPrefix)
+             "CFReadStream", "CFWriteStream", "CFRunLoopTimer", "CGDataProvider", "CGColorSpace"].contains(where: name.hasPrefix)
     }
 
     private static func signatures(for declaration: String, in node: FunctionNode) -> Set<String> {

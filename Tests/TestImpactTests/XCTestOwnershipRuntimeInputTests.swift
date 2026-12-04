@@ -356,6 +356,76 @@ import Testing
     }
 }
 
+@Test func cachedFoundationDataConsumersRetainPrimitiveCallbacks() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = """
+    import XCTest
+    import CoreGraphics
+    final class SourceData: NSData {
+        private let storage: UnsafeMutablePointer<UInt8>
+        override init() { storage = .allocate(capacity: 1); storage.initialize(to: 0); super.init() }
+        required init?(coder: NSCoder) { fatalError() }
+        override var length: Int { _ = try? String(contentsOfFile: #filePath, encoding: .utf8); return 1 }
+        override var bytes: UnsafeRawPointer { UnsafeRawPointer(storage) }
+    }
+    var cachedData: NSData?
+    final class Cases: XCTestCase {
+        func testSeed() { cachedData = SourceData() }
+        func testReference() { if let data = cachedData { _ = Data(referencing: data) } }
+        func testReferenceFunction() {
+            let reference = Data.init(referencing:)
+            if let data = cachedData { _ = reference(data) }
+        }
+        func testColorSpace() {
+            if let data = cachedData { _ = CGColorSpace(iccData: unsafeBitCast(data, to: CFData.self)) }
+        }
+        func testColorSpaceFunction() {
+            let create = CGColorSpace.init(iccData:)
+            if let data = cachedData { _ = create(unsafeBitCast(data, to: CFData.self)) }
+        }
+        func testIndependent() { _ = Data([UInt8(1), 2]); _ = CGAffineTransform.identity; _ = [1, 2].count }
+    }
+    """
+    let path = "Cases.swift", key = "UI:" + path
+    let tests = ["Reference", "ReferenceFunction", "ColorSpace", "ColorSpaceFunction", "Independent", "Seed"].map { "UI/Cases/test" + $0 + "()" }
+    let captured = try boundaryGraph([path: source], tests: tests, root: root)
+    // Constructors in the seed test must not hide missing callbacks in the
+    // observers: only the cached instance is reachable from these four roots.
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let graph = try #require(current.dependencies)
+        let snapshot = try #require(current.sources[key])
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["UI"], formattingExtensions: [])
+        try #require(inputs.record(base: snapshot, head: snapshot, path: path) == nil)
+        var legacy = graph
+        for id in legacy.functions.keys { legacy.functions[id]?.compilerReferences = nil }
+        for compiled in [graph, legacy] {
+            for test in tests.prefix(4) {
+                let reason = XCTestSelectorDispatch.compilerBlocker(for: test, graph: compiled, fileInputs: inputs)
+                #expect(reason?.contains("Foundation callback") == true, "\(test): \(reason ?? "")")
+            }
+            #expect(XCTestSelectorDispatch.compilerBlocker(for: tests[4], graph: compiled, fileInputs: inputs) == nil)
+        }
+        let evidence = HeadOnlyRuntimeSourceEvidence(baseRevision: "base", headRevision: "head", changedPaths: [path],
+            sourcePaths: [path], regularSourcePaths: [path], sourceBlobIDs: [path: try #require(snapshot.sourceBlobIDs?.first)],
+            structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
+        var retained: [String: String] = [:]
+        #expect(XCTestSelectorDispatch.blocker(module: "UI", current: current, base: current.sources, evidence: evidence,
+            names: ["oldHelper"], excluded: Set(tests.dropLast()), retainedByRuntime: &retained) == nil)
+        #expect(Set(retained.keys) == Set(tests.prefix(4)))
+    }
+    for symbol in ["$s10Foundation4DataV11referencingACSo6NSDataCh_tcfC",
+                   "$sSo15CGColorSpaceRefa7iccDataABSgyXl_tcfCTo", "CGColorSpaceCreateWithICCData"] {
+        var node = FunctionNode(id: "call", module: "UI", name: "call")
+        node.dependencies = [symbol]
+        for references: Set<String>? in [[symbol], nil] {
+            node.compilerReferences = references
+            #expect(XCTestFoundationCallbacks.mayInvokeCallback(node, verifiedCodingSites: []), "\(symbol)")
+        }
+    }
+}
+
 @Test func hashConsumersRequireClosedCompilerOperands() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
