@@ -235,19 +235,22 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
 @Test func ownershipRequiresBoundComparisonWitnessesAtEverySpecialization() throws {
     let path = "Tests.swift"
     let equal = "$s6XCTest14XCTAssertEqual___4file4lineyxyKXK_xyKXKSSyXKs12StaticStringVSutSQRzlF"
-    func blocker(_ symbols: Set<String>, _ calls: Set<String>?, shadow: String = "", imports: Set<String>? = []) throws -> String? {
+    func blocker(_ symbols: Set<String>, _ calls: Set<String>?, shadow: String = "", imports: Set<String>? = [],
+                 sites: Set<String>? = nil) throws -> String? {
         let source = SwiftSourceSnapshot.parse("import XCTest\nfunc test() {}\n" + shadow, path: path, module: "UI")
         var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["UI"])
         try #require(inputs.record(base: source, head: source, path: path) == nil)
         var node = FunctionNode(id: "caller", module: "UI", name: "test()", regions: [.init(path: path, startLine: 2, endLine: 2)])
         node.dependencies = symbols; node.compilerReferences = symbols; node.receiverGenericCalls = calls
+        node.assertionFormattingSites = sites
         var graph = DependencyGraph(functions: [node.id: node], tests: ["test": [node.id]])
         graph.compilerImplicitImports = imports.map { ["UI": $0] }
         return XCTestSelectorDispatch.compilerBlocker(for: "test", graph: graph, fileInputs: inputs)
     }
     for symbol in SDKReceiverContracts.comparisonConsumers {
-        #expect(try blocker([symbol], [symbol + "\tInt"]) == nil)
-        #expect(try blocker([symbol], [symbol + "\tInt", symbol + "\tSourceProbe"])?.contains("comparison witness") == true)
+        let scalar = symbol.hasSuffix("SFRzlF") ? "Double" : "Int"
+        #expect(try blocker([symbol], [symbol + "\t" + scalar]) == nil)
+        #expect(try blocker([symbol], [symbol + "\t" + scalar, symbol + "\tSourceProbe"])?.contains("comparison witness") == true)
         #expect(try blocker([symbol], nil)?.contains("comparison witness") == true)
         #expect(try blocker([symbol], [])?.contains("comparison witness") == true)
     }
@@ -255,6 +258,8 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     #expect(try blocker([equal], [equal + "\tArray<Optional<SourceProbe>>"]) != nil)
     #expect(try blocker([equal], [equal + "\tString"], shadow: "struct String {}") != nil)
     #expect(try blocker([equal], [equal + "\tInt"], imports: ["OtherModule"]) != nil)
+    #expect(try blocker([equal], [equal + "\tOptional<String>"], shadow: "extension Optional: @retroactive TextOutputStreamable {}") != nil)
+    #expect(try blocker([equal], [equal + "\tString"], sites: [equal + "\tSourceProbe\tTests.swift:2"]) != nil)
 }
 
 @Test func runtimeFileEvidenceRecordsDirectCPathInputs() throws {
