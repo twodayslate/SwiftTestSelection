@@ -5,7 +5,7 @@ import Foundation
 /// Persist the original head-only build audit so saved selection cannot discard
 /// script/generated-input uncertainty or invent documentation exemptions.
 public struct HeadOnlyBuildEvidence: Codable, Sendable {
-    static let currentVersion = 6
+    static let currentVersion = 7
     public var version = Self.currentVersion
     public var buildLogDigest: String
     public var buildSettingsDigest: String
@@ -21,7 +21,7 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
     var resourceInputs: [String]?
     /// A missing field on replay cannot establish complete input coverage.
     var resourceCoverage: XcodeResourceInputs.Coverage? = .complete
-    /// Recorded from the expanded Swift driver arguments and explicit import maps.
+    /// Version 7 verifies the expanded Swift driver arguments, explicit import maps and PCM header inventories.
     var hasOnlySystemClangInputs: Bool?
 
     func matches(_ artifact: XcodeBuildArtifact) -> Bool {
@@ -44,13 +44,13 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
             }
         }
         if let uncertainty = resourceCoverage.uncertainty { return uncertainty }
-        // Earlier driver audits missed bridging-header aliases and mistook
-        // certain Swift options for Clang includes. Neither outcome is reusable.
+        // Earlier audits inferred Clang inputs from driver flags and module maps
+        // without inspecting the headers that the preprocessor actually opened.
         return version == Self.currentVersion && hasOnlySystemClangInputs == true ? nil : "The Swift Clang importer may consume project files outside the recorded build inputs."
     }
 
-    /// Recheck an older graph against its original import maps and driver
-    /// commands. A different checkout's SDK or build settings cannot supply them.
+    /// Recheck an older graph against its original compiled modules, import maps
+    /// and driver commands. All must still match the captured compiler-input seal.
     static func recoverClangInputs(_ artifact: XcodeBuildArtifact) throws -> Bool? {
         guard let workspace = artifact.retainedWorkspace, let binding = artifact.helperBindingBuild,
               binding.matches(artifact), binding.fingerprint == artifact.helperBindingInputs else { return nil }
@@ -213,7 +213,7 @@ extension XcodeTestGraph {
             let refreshOwnership = version < 69 && reviewedFiles.contains(id.path)
             // A file that only takes an initializer reference can supply an opaque
             // predicate to another file. Refresh the complete reviewed runner.
-            let refreshDispatch = (version < 78 || incompletePredicateAudit) && comparingSwift && !reviewedFiles.isEmpty && (runnerModules?.contains(id.module) ?? true)
+            let refreshDispatch = (version < 79 || incompletePredicateAudit) && comparingSwift && !reviewedFiles.isEmpty && (runnerModules?.contains(id.module) ?? true)
             let refreshFileBindings = refreshDispatch && (archived.indexedArrayAppendSites?.isEmpty == false || archived.indexedFileInitializers?.isEmpty == false)
             // An unchanged declaration can supply a default to a changed builder
             // body elsewhere. Authenticate the defining file before narrowing its scope.
@@ -235,6 +235,7 @@ extension XcodeTestGraph {
                 archived.ownershipElementDispatch = parsed.ownershipElementDispatch
                 archived.predicateRecordInputs = parsed.predicateRecordInputs
                 archived.ownershipReferencesDispatchMethod = parsed.ownershipReferencesDispatchMethod
+                archived.ownershipCodingSites = parsed.ownershipCodingSites
                 archived.ownershipPredicateAudit = parsed.ownershipPredicateAudit
                 archived.ownershipDeclaredNames = parsed.ownershipDeclaredNames
                 archived.ownershipPredicateShadows = parsed.ownershipPredicateShadows

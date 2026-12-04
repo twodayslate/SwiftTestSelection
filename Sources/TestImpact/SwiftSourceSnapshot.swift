@@ -280,7 +280,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Bump when parsing or supplemental syntax evidence changes; nil archives
     /// must be reparsed from Git rather than substituted for historical syntax.
     var indexedActor: IndexedActorLocations?
-    static let currentParserVersion = 78
+    static let currentParserVersion = 79
     /// Older snapshots can recover this inventory from Git while retaining their original parser version.
     var macroInputVersion: Int? = nil
     /// Ordinary module imports can only look up publicly visible Swift macros.
@@ -432,6 +432,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     var ownershipElementDispatch: XCTestSelectorDispatch.ElementDispatch? = nil
     var ownershipReferencesDispatchMethod: Bool? = nil
     // Older snapshots lack authenticated receiver and predicate expectation evidence.
+    var ownershipCodingSites: [XCTestFoundationCallbacks.CodingSite]? = nil
     var ownershipPredicateAudit: XCTestPredicateDispatch.Evidence? = nil
     var ownershipDeclaredNames: Set<String>? = nil
     var predicateRecordInputs: XCTestPredicateDispatch.RecordInputs? = nil
@@ -551,6 +552,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
         if result.identifierNames?.isDisjoint(with: XCTestPredicateDispatch.identifiers) == false {
             result.ownershipPredicateAudit = XCTestPredicateDispatch.evidence(in: identifiers, tree: tree, locations: locations, path: path)
         }
+        result.ownershipCodingSites = XCTestFoundationCallbacks.codingSites(in: identifiers, locations: locations, path: path)
         result.ownershipDeclaredNames = Set(identifiers.compactMap { name, tokens in
             tokens.contains(where: PrivateTestHelperSyntax.shadowsReservedName) ? name : nil
         })

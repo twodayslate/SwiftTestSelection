@@ -229,20 +229,21 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     var assertion = legacy
     assertion.dependencies = ["$s6XCTest14XCTAssertEqual___4file4lineyxyKXK_xyKXKSSyXKs12StaticStringVSutSQRzlF"]
     assertion.compilerReferences = assertion.dependencies
-    #expect(try blocker(assertion)?.contains("unverified comparison witness") == true)
+    #expect(try blocker(assertion)?.contains("unverified protocol witness") == true)
 }
 
 @Test func ownershipRequiresBoundComparisonWitnessesAtEverySpecialization() throws {
     let path = "Tests.swift"
     let equal = "$s6XCTest14XCTAssertEqual___4file4lineyxyKXK_xyKXKSSyXKs12StaticStringVSutSQRzlF"
     func blocker(_ symbols: Set<String>, _ calls: Set<String>?, shadow: String = "", imports: Set<String>? = [],
-                 sites: Set<String>? = nil) throws -> String? {
+                 sites: Set<String>? = nil, definition: String? = nil) throws -> String? {
         let source = SwiftSourceSnapshot.parse("import XCTest\nfunc test() {}\n" + shadow, path: path, module: "UI")
         let key = "UI:" + path
         let extensions = XCTestSourceFileAccess.RunnerInputs.formattingExtensionTypes(in: [[key: source]], runnerKeys: [key])
         var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["UI"], formattingExtensions: extensions)
         try #require(inputs.record(base: source, head: source, path: path) == nil)
-        var node = FunctionNode(id: "caller", module: "UI", name: "test()", regions: [.init(path: path, startLine: 2, endLine: 2)])
+        var node = FunctionNode(id: definition ?? "caller", module: "UI", name: "test()",
+            regions: definition == nil ? [.init(path: path, startLine: 2, endLine: 2)] : [])
         node.dependencies = symbols; node.compilerReferences = symbols; node.receiverGenericCalls = calls
         node.assertionFormattingSites = sites
         node.fileOperandCallees = []
@@ -253,9 +254,9 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     for symbol in SDKReceiverContracts.comparisonConsumers {
         let arguments = symbol.hasSuffix("SFRzlF") ? "Double" : "Int"
         #expect(try blocker([symbol], [symbol + "\t" + arguments]) == nil)
-        #expect(try blocker([symbol], [symbol + "\t" + arguments, symbol + "\tSourceProbe"])?.contains("comparison witness") == true)
-        #expect(try blocker([symbol], nil)?.contains("comparison witness") == true)
-        #expect(try blocker([symbol], [])?.contains("comparison witness") == true)
+        #expect(try blocker([symbol], [symbol + "\t" + arguments, symbol + "\tSourceProbe"])?.contains("protocol witness") == true)
+        #expect(try blocker([symbol], nil)?.contains("protocol witness") == true)
+        #expect(try blocker([symbol], [])?.contains("protocol witness") == true)
     }
     #expect(try blocker([equal], [equal + "\tArray<Optional<String>>"]) == nil)
     #expect(try blocker([equal], [equal + "\tArray<Optional<SourceProbe>>"]) != nil)
@@ -268,12 +269,19 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     #expect(try blocker([equal], [equal + "\tInt"], shadow: "extension Swift.Int: @retroactive TextOutputStreamable {}") != nil)
     #expect(try blocker([equal], [equal + "\tInt8"], shadow: "extension Swift.CChar: @retroactive TextOutputStreamable {}") != nil)
     let contains = "$sSTsSQ7ElementRpzrlE8containsySbABF"
+    let copy = "$sSaySayxGqd__c7ElementQyd__RszSTRd__lufC"
+    let sorted = "$sSTsSL7ElementRpzrlE6sortedSayABGyF"
     #expect(try blocker([contains], [contains + "\tArray<Optional<String>>"]) == nil)
     let collectionUses = [
         (contains, "ArraySlice<String>", "Array<SourceProbe>"),
         ("$sSlsSQ7ElementRpzrlE10firstIndex2of0C0QzSgAB_tF", "Array<Int>", "Array<SourceProbe>"),
         ("$sSTsSQ7ElementRpzrlE13elementsEqualySbqd__STRd__AAQyd__ABRSlF", "Array<Int>, Set<Int>", "Array<Int>, ProjectSequence<Int>"),
-        ("$sSTsSL7ElementRpzrlE6sortedSayABGyF", "Array<Int>", "Array<Array<Int>>"),
+        (sorted, "Array<Int>", "Array<Array<Int>>"),
+        (sorted, "Dictionary<String, SourceProbe>.Keys", "Dictionary<SourceProbe, String>.Keys"),
+        (sorted, "Dictionary<String, Int>.Values", "Dictionary<Int, SourceProbe>.Values"),
+        ("$sSMsSkRzSL7ElementSTRpzrlE4sortyyF", "Array<Int>", "Array<SourceProbe>"),
+        ("$sSMsSkRzrlE4sort2byySb7ElementSTQz_ADtKXE_tKF", "Array<SourceProbe>", "ProjectCollection<Int>"),
+        (copy, "T, ContiguousArray<T>", "Int, ProbeSequence"),
         ("$sSTsE8contains5whereS2b7ElementQzKXE_tKF", "Array<SourceProbe>", "ProjectSequence<Int>"),
         ("$sSh8containsySbxF", "Int", "SourceProbe"),
         ("$sShyShyxGqd__nc7ElementQyd__RszSTRd__lufC", "Int, Array<Int>", "Int, ProjectSequence<Int>"),
@@ -287,6 +295,19 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
         #expect(try blocker([symbol], [symbol + "\t" + closed, symbol + "\t" + custom]) != nil)
         #expect(try blocker([symbol], []) != nil)
     }
+    #expect(try blocker([copy], [copy + "\t(key: String, value: Int), Dictionary<String, Int>"], shadow: "enum Int {}") == nil)
+    #expect(try blocker([copy], [copy + "\t(Int) -> Bool, Array<(Int) -> Bool>"]) == nil)
+    #expect(try blocker([copy], [copy + "\tInt, Array<Int>.ProjectSequence<Int>"]) != nil)
+    #expect(try blocker([copy], [copy + "\tInt, Array<Int>"], shadow: "enum Array {}") != nil)
+    #expect(try blocker([copy], [copy + "\tInt, Range<Int>"], shadow: "enum Int {}") != nil)
+    #expect(try blocker([sorted], [sorted + "\tDictionary<String, Int>.Keys"], shadow: "enum Int {}") == nil)
+    #expect(try blocker([sorted], [sorted + "\tDictionary<String, (Int) -> Bool>.Keys"]) == nil)
+    #expect(try blocker([sorted], [sorted + "\tDictionary.Keys<String, Int>"]) != nil)
+    #expect(try blocker([sorted], [sorted + "\tDictionary<String, Int>.Keys"], shadow: "enum Dictionary {}") != nil)
+    let stockMap = "$sSlsE3mapySayqd__Gqd__7ElementQzqd_0_YKXEqd_0_YKs5ErrorRd_0_r0_lF"
+    #expect(try blocker([copy], [copy + "\tT, ContiguousArray<T>"], shadow: "enum ContiguousArray {}", definition: stockMap) == nil)
+    #expect(try blocker([copy], [copy + "\tT, ProbeSequence"], definition: stockMap) != nil)
+    #expect(try blocker([copy], [copy + "\tT, ContiguousArray<T>"], definition: "unknown body") != nil)
     for owner in ["$sSh", "$sSD"] {
         for accessor in ["5countSivg", "7isEmptySbvg", "8capacitySivg"] {
             let symbol = owner + accessor
@@ -378,7 +399,7 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     func requestParts(_ r: URLRequest) -> (URL?, String?) { (r.url, r.httpMethod) }
     func urlPath(_ url: URL) -> String { url.path(percentEncoded: false) }
     func urlComponents(_ url: URL) {
-        _ = (url.path, url.host, url.user, url.password, url.query, url.fragment)
+        _ = (url.path, url.host, url.port, url.user, url.password, url.query, url.fragment)
         _ = (url.path(), url.host(), url.user(), url.password(), url.query(), url.fragment())
     }
     func arrayOnly() { var a = [1]; a.append(contentsOf: [2]); a.append(contentsOf: [3]) }

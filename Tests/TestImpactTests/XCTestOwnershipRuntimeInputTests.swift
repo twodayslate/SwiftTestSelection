@@ -106,6 +106,8 @@ import Testing
     struct Local { func setValue(_ value: String, forKey key: String) {} }
     final class Cases: XCTestCase {
         func testWrite() { Model().setValue("new", forKey: "status") }
+        func testValidate() throws { var value: AnyObject?; try Model().validateValue(&value, forKey: "status") }
+        func testValidatePath() throws { var value: AnyObject?; try Model().validateValue(&value, forKeyPath: "status") }
         func testDictionary() { Model().setValuesForKeys(["status": "new"]) }
         func testChange() { Model().didChangeValue(forKey: "status") }
         func testObserver() { Model().addObserver(self, forKeyPath: "status", options: [.initial], context: nil) }
@@ -120,7 +122,7 @@ import Testing
         func testIndependent() { Local().setValue("", forKey: "status"); _ = expectation(description: "ordinary") }
     }
     """#
-    let tests = ["Write", "Dictionary", "Change", "Observer", "Observation", "Expectation", "Expected", "AnyChange",
+    let tests = ["Write", "Validate", "ValidatePath", "Dictionary", "Change", "Observer", "Observation", "Expectation", "Expected", "AnyChange",
                  "Factory", "Handler", "KeyPath", "KeyPathFactory", "Independent"].map { "UI/Cases/test" + $0 + "()" }
     let current = try boundaryGraph(["Cases.swift": source], tests: tests, root: root)
     let graph = try #require(current.dependencies)
@@ -128,6 +130,70 @@ import Testing
         #expect(XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph)?.contains("key-value coding") == true, "\(test)")
     }
     #expect(XCTestSelectorDispatch.compilerBlocker(for: tests.last!, graph: graph) == nil)
+}
+
+@Test func foundationCallbackDispatchAuthenticatesEachStockCodingSite() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = """
+    import XCTest
+    final class Model: NSObject, NSCopying, NSMutableCopying {
+        func copy(with zone: NSZone?) -> Any { self }
+        func mutableCopy(with zone: NSZone?) -> Any { self }
+    }
+    final class Work: Operation, @unchecked Sendable { override func main() {} }
+    struct Record: Codable { let value: Int }
+    final class Cases: XCTestCase {
+        func testCopy() { _ = Model().copy() }
+        func testMutableCopy() { _ = Model().mutableCopy() }
+        func testCopyKey() { _ = NSDictionary(object: "x", forKey: Model()) }
+        func testQueue() { OperationQueue().addOperation(Work()) }
+        func testBatch() { OperationQueue().addOperations([Work()], waitUntilFinished: true) }
+        func testArchive() throws { _ = try NSKeyedArchiver.archivedData(withRootObject: Model(), requiringSecureCoding: true) }
+        func testUnarchive() throws { _ = try NSKeyedUnarchiver.unarchivedObject(ofClass: NSString.self, from: Data()) }
+        func testKeyedModel() throws {
+            try NSKeyedArchiver(requiringSecureCoding: true).encodeEncodable(Record(value: 3), forKey: "record")
+        }
+        func testMixed() throws { _ = try JSONDecoder().decode(Int.self, from: Data()); _ = try JSONDecoder().decode(Record.self, from: Data()) }
+        func testEncode() throws { _ = try JSONEncoder().encode(Record(value: 3)) }
+        func testConfigured() throws {
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .custom { $0.last! }
+            _ = try decoder.decode(Int.self, from: Data())
+        }
+        func testStock() throws {
+            _ = try JSONDecoder().decode(Int.self, from: Data())
+            _ = try Foundation.PropertyListDecoder().decode(Swift.Int.self, from: Data())
+            _ = try PropertyListEncoder().encode("text")
+            let value: Int = 3
+            _ = try JSONEncoder().encode(value)
+        }
+        func testIndependent() { _ = OperationQueue().operationCount }
+    }
+    """
+    let path = "Cases.swift", id = "UI:" + path
+    let methods = ["Copy", "MutableCopy", "CopyKey", "Queue", "Batch", "Archive", "Unarchive", "KeyedModel", "Mixed", "Encode", "Configured", "Stock", "Independent"]
+    let tests = methods.map { "UI/Cases/test" + $0 + "()" }
+    let current = try boundaryGraph([path: source], tests: tests, root: root)
+    let graph = try #require(current.dependencies)
+    let sites = XCTestFoundationCallbacks.verifiedSites(base: current.sources, head: current.sources, keys: [id], imports: graph.compilerImplicitImports)
+    for (method, test) in zip(methods, tests) {
+        let reason = XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph, codingSites: sites)
+        if ["Stock", "Independent"].contains(method) { #expect(reason == nil, "\(method): \(reason ?? "")") }
+        else { #expect(reason?.contains("Foundation callback") == true, "\(method): \(reason ?? "")") }
+    }
+    let stock = "UI/Cases/testStock()"
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: stock, graph: graph) != nil)
+    var archived = graph
+    for id in archived.functions.keys where archived.functions[id]?.dynamicDeclarations.contains("JSONDecoder.decode") == true {
+        archived.functions[id]?.dynamicCallSites = []
+    }
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: stock, graph: archived, codingSites: sites) != nil)
+    var old = try #require(current.sources[id])
+    old.ownershipDeclaredNames?.insert("Int")
+    let shadowed = XCTestFoundationCallbacks.verifiedSites(base: [id: old], head: current.sources, keys: [id], imports: graph.compilerImplicitImports)
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: stock, graph: graph, codingSites: shadowed) != nil)
 }
 
 @Test func elementFormatPredicatesRequireAnSDKAttribute() throws {
@@ -145,10 +211,12 @@ import Testing
         func testMutable() { mutable(XCUIApplication()) }
         private func standard(_ subject: XCUIElement) {
             let p = NSPredicate(format: "label == nil OR enabled == true")
-            let first = subject
-            let target: XCUIElement = first
+            let element: XCUIElement = subject
+            let first: NSObject = element
+            let second: Foundation.NSObject = first
+            let target: AnyObject = second
             _ = XCTNSPredicateExpectation(predicate: p, object: target)
-            _ = p.evaluate(with: subject)
+            _ = p.evaluate(with: target)
         }
         private func project(_ subject: XCUIElement) {
             let p = NSPredicate(format: "projectMarker == nil")

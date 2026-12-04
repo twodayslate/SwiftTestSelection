@@ -12,28 +12,140 @@ enum XcodeResourceInputs {
 
     final class ClangImporter {
         let derived: URL
+        private var modules: [String: ClangModuleInputs] = [:]
+        private var resolvedHeaders: [String: String] = [:]
         private(set) var onlySystemInputs = true
 
         init(derived: URL) { self.derived = derived }
 
         func record(_ compiler: String, _ arguments: [String], _ imports: [[String: Any]]) {
             guard onlySystemInputs else { return }
-            onlySystemInputs = hasOnlySystemClangInputs(compiler: compiler, arguments: arguments, imports: imports, derived: derived)
+            guard let roots = systemClangRoots(compiler: compiler, arguments: arguments, imports: imports, derived: derived) else {
+                onlySystemInputs = false
+                return
+            }
+            // The explicit map and the bytes of each PCM are part of the
+            // compiler-input seal. An SDK module map alone cannot bound the
+            // headers picked up by the preprocessor inside that module.
+            let paths = Set(imports.compactMap { $0["clangModulePath"] as? String })
+            let missing = paths.subtracting(modules.keys).sorted()
+            for start in stride(from: 0, to: missing.count, by: 32) {
+                let batch = Array(missing[start..<min(start + 32, missing.count)])
+                guard let output = try? CommandRunner.run("/usr/bin/xcrun", ["clang", "-module-file-info", "-x", "pcm"] + batch, at: derived),
+                      let text = String(data: output.stdout, encoding: .utf8),
+                      let info = ClangModuleInputs.parse(text, expected: Set(batch)) else {
+                    onlySystemInputs = false
+                    return
+                }
+                modules.merge(info) { saved, _ in saved }
+            }
+            let headers = Set(paths.flatMap { modules[$0]?.headers ?? [] })
+            onlySystemInputs = paths.allSatisfy { modules[$0]?.imports.isSubset(of: paths) == true } &&
+                headers.allSatisfy { isSystemHeader($0, roots: roots) }
+        }
+
+        private func isSystemHeader(_ path: String, roots: ClangSystemRoots) -> Bool {
+            guard !path.split(separator: "/").contains("..") else { return false }
+            let resolved: String
+            if let cached = resolvedHeaders[path] { resolved = cached }
+            else {
+                resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+                resolvedHeaders[path] = resolved
+            }
+            if let root = wrapperRoots.first(where: path.hasPrefix) {
+                // The capture helper links its lib directory to this exact
+                // toolchain. Resolve the suffix on both sides of that mapping.
+                let lib = roots.toolchain + "usr/lib"
+                guard wrapperLibrary?.path == URL(fileURLWithPath: lib).resolvingSymlinksInPath().path else { return false }
+                let header = URL(fileURLWithPath: lib).appendingPathComponent(String(path.dropFirst(root.count)))
+                return resolved.hasPrefix(roots.toolchain) && header.resolvingSymlinksInPath().path == resolved
+            }
+            // A project path that points into Xcode today may have held
+            // different bytes when this archived module was compiled.
+            let original = path.hasPrefix(roots.compilerDeveloper + "/")
+                ? roots.developer + path.dropFirst(roots.compilerDeveloper.count) : path
+            return roots.contains(original) && roots.contains(resolved)
+        }
+
+        private var wrapper: URL { derived.deletingLastPathComponent().appendingPathComponent("SILCapture/wrapper") }
+
+        private lazy var wrapperLibrary: URL? = {
+            let lib = wrapper.appendingPathComponent("lib")
+            guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: lib.path), target.hasPrefix("/") else { return nil }
+            return URL(fileURLWithPath: target).resolvingSymlinksInPath()
+        }()
+
+        private lazy var wrapperRoots: [String] = {
+            // Clang records the POSIX spelling, while Foundation can preserve /tmp.
+            guard let physical = realpath(wrapper.path, nil) else { return [] }
+            defer { free(physical) }
+            return [wrapper.path + "/lib/", String(cString: physical) + "/lib/"]
+        }()
+    }
+
+    struct ClangSystemRoots {
+        let compilerDeveloper: String
+        let developer: String
+        let platform: String
+        var toolchain: String { developer + "/Toolchains/XcodeDefault.xctoolchain/" }
+        func contains(_ path: String) -> Bool { path.hasPrefix(platform) || path.hasPrefix(toolchain) }
+    }
+
+    private struct ClangModuleInputs {
+        var headers = Set<String>()
+        var imports = Set<String>()
+        var reportedOverlays = false
+
+        static func parse(_ text: String, expected: Set<String>) -> [String: Self]? {
+            var result: [String: Self] = [:], module: String?
+            var inOverlayList = false
+            let heading = "Information for module file '", input = "  Input file: ", imported = "  Imports module '"
+            for line in text.split(separator: "\n") {
+                // A PCM compiled with an overlay may serialize only the virtual
+                // SDK filename for a header whose bytes came from the project.
+                if inOverlayList && line.hasPrefix("      ") { return nil }
+                inOverlayList = line == "    VFS overlay files:"
+                if line.hasPrefix(heading) {
+                    guard line.hasSuffix("':") else { return nil }
+                    let path = String(line.dropFirst(heading.count).dropLast(2))
+                    guard expected.contains(path), result[path] == nil else { return nil }
+                    result[path] = Self()
+                    module = path
+                } else if line.hasPrefix(input) {
+                    // Clang also labels project headers reached from system
+                    // headers as [System]. Classify their recorded paths.
+                    var path = line.dropFirst(input.count)
+                    if path.hasSuffix(" [System]") { path = path.dropLast(" [System]".count) }
+                    guard let module, path.first == "/" else { return nil }
+                    result[module]?.headers.insert(String(path))
+                } else if line.hasPrefix(imported) {
+                    guard let module, let separator = line.range(of: "': ") else { return nil }
+                    let path = line[separator.upperBound...]
+                    guard path.first == "/" else { return nil }
+                    result[module]?.imports.insert(String(path))
+                } else if inOverlayList {
+                    guard let module else { return nil }
+                    result[module]?.reportedOverlays = true
+                }
+            }
+            guard Set(result.keys) == expected, result.values.allSatisfy({ !$0.headers.isEmpty && $0.reportedOverlays }) else { return nil }
+            return result
         }
     }
 
     /// A Swift driver job can also compile C headers. XCBuild does not declare
     /// their transitive data operands (Clang's #embed is one example).
-    static func hasOnlySystemClangInputs(compiler: String, arguments: [String], imports: [[String: Any]], derived: URL) -> Bool {
+    static func systemClangRoots(compiler: String, arguments: [String], imports: [[String: Any]], derived: URL) -> ClangSystemRoots? {
         let suffix = "/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc"
         guard !imports.isEmpty, compiler.hasSuffix(suffix), let sdkIndex = arguments.lastIndex(of: "-sdk"),
-              sdkIndex + 1 < arguments.count else { return false }
-        let developer = URL(fileURLWithPath: String(compiler.dropLast(suffix.count))).resolvingSymlinksInPath().path
+              sdkIndex + 1 < arguments.count else { return nil }
+        let compilerDeveloper = String(compiler.dropLast(suffix.count))
+        let developer = URL(fileURLWithPath: compilerDeveloper).resolvingSymlinksInPath().path
         let sdk = URL(fileURLWithPath: arguments[sdkIndex + 1]).resolvingSymlinksInPath().path
         guard sdk.hasPrefix(developer + "/Platforms/"), let end = sdk.range(of: ".platform/Developer/SDKs/"),
-              sdk.hasSuffix(".sdk") else { return false }
+              sdk.hasSuffix(".sdk") else { return nil }
         let platform = String(sdk[..<end.lowerBound]) + ".platform/Developer/"
-        let systemRoots = [platform, developer + "/Toolchains/XcodeDefault.xctoolchain/"]
+        let roots = ClangSystemRoots(compilerDeveloper: compilerDeveloper, developer: developer, platform: platform)
         // An explicit include, precompiled header or filesystem overlay can
         // inject a project input even when every module map belongs to the SDK.
         // Clang accepts joined operands such as -includeHeader.h. Applying that
@@ -42,13 +154,13 @@ enum XcodeResourceInputs {
         var options = arguments.filter { $0 != "-Xfrontend" }.makeIterator()
         while let option = options.next() {
             if option == "-Xcc" {
-                guard let forwarded = options.next() else { return false }
+                guard let forwarded = options.next() else { return nil }
                 if forwarded.hasPrefix("-Wp,") {
                     clang += forwarded.dropFirst(4).components(separatedBy: ",")
                 } else { clang.append(forwarded) }
             } else { swift.append(option) }
         }
-        guard swiftHeaderInputs.isDisjoint(with: swift), !swift.contains(where: { $0.hasPrefix("-vfsoverlay") }) else { return false }
+        guard swiftHeaderInputs.isDisjoint(with: swift), !swift.contains(where: { $0.hasPrefix("-vfsoverlay") }) else { return nil }
         // Clang's long directory options use a separate or '=' operand. Other
         // joined --include spellings are forced headers (e.g. --includeFoo).
         let directories: [Substring: String] = ["--include-directory": "-I", "--include-directory-after": "-idirafter"]
@@ -62,30 +174,31 @@ enum XcodeResourceInputs {
         let joinedClangInputs = ["-include", "--include", "-imacros", "--imacros", "-ivfsoverlay", "-vfsoverlay", "--vfsoverlay"]
         guard !clang.contains(where: { option in
             clangInputs.contains(option.prefix { $0 != "=" }) || joinedClangInputs.contains(where: option.hasPrefix)
-        }) else { return false }
+        }) else { return nil }
         // Even an SDK module map can pick up a project header through a
         // nonstandard Clang search path. Ordinary Xcode searches its products,
         // generated header maps and the platform SDK.
         let build = derived.resolvingSymlinksInPath().path + "/Build/"
-        let searchRoots = systemRoots + [build + "Products/", build + "Intermediates.noindex/"]
+        let searchRoots = [roots.platform, roots.toolchain, build + "Products/", build + "Intermediates.noindex/"]
         let searchFlags = ["-iframework", "-isystem", "-idirafter", "-iquote", "-Fsystem", "-Isystem", "-I", "-F"]
         for operands in [swift, clang] {
             for (index, argument) in operands.enumerated() {
                 guard let flag = searchFlags.first(where: argument.hasPrefix) else { continue }
                 let value = argument == flag ? operands.dropFirst(index + 1).first : String(argument.dropFirst(flag.count))
-                guard let value, value.hasPrefix("/") else { return false }
+                guard let value, value.hasPrefix("/") else { return nil }
                 let path = URL(fileURLWithPath: value).resolvingSymlinksInPath().path + "/"
-                guard searchRoots.contains(where: path.hasPrefix) else { return false }
+                guard searchRoots.contains(where: path.hasPrefix) else { return nil }
             }
         }
-        return imports.allSatisfy { entry in
+        let systemMaps = imports.allSatisfy { entry in
             if entry["isBridgingHeaderDependency"] as? Bool == true { return false }
             guard entry["clangModulePath"] != nil || entry["clangModuleMapPath"] != nil else { return entry["modulePath"] is String }
             guard entry["clangModulePath"] is String, entry["modulePath"] == nil,
                   let map = entry["clangModuleMapPath"] as? String, map.hasPrefix("/") else { return false }
             let path = URL(fileURLWithPath: map).resolvingSymlinksInPath().path
-            return systemRoots.contains(where: path.hasPrefix)
+            return roots.contains(path)
         }
+        return systemMaps ? roots : nil
     }
 
     struct Inventory {

@@ -177,7 +177,7 @@ enum XCTestSourceFileAccess {
     // These Foundation operations inspect or pass through the URL or request.
     private static let urlValueFunctions = Set([
         "06isFileB0Sbvg", "13pathExtensionSSvg", "14absoluteStringSSvg", "14relativeStringSSvg", "17lastPathComponentSSvg",
-        "19_bridgeToObjectiveCSo5NSURLCyF", "6schemeSSSgvg"
+        "19_bridgeToObjectiveCSo5NSURLCyF", "6schemeSSSgvg", "4portSiSgvg"
     ].map { "$s10Foundation3URLV" + $0 } + [
         "3url11cachePolicy15timeoutIntervalAcA3URLV_So017NSURLRequestCacheE0VSdtcfC", "19_bridgeToObjectiveCSo12NSURLRequestCyF",
         "5value18forHTTPHeaderFieldSSSgSS_tF", "8setValue_18forHTTPHeaderFieldySSSg_SStF", "8addValue_18forHTTPHeaderFieldySS_SStF"
@@ -470,9 +470,18 @@ enum XCTestSourceFileAccess {
         func hasUnverifiedComparison(_ node: FunctionNode, in graph: DependencyGraph) -> Bool {
             let comparisons = (node.compilerReferences ?? node.dependencies).filter(SDKReceiverContracts.consumesComparisonWitness)
             guard !comparisons.isEmpty else { return false }
-            guard let calls = node.receiverGenericCalls, let comparisonShadows,
-                  let imports = graph.compilerImplicitImports?[node.module], imports.isSubset(of: SDKTestHelperSyntax.trustedCallerModules),
-                  !node.regions.isEmpty, node.regions.allSatisfy({ comparisonSources.contains($0.path) }) else { return true }
+            guard let calls = node.receiverGenericCalls else { return true }
+            let shadows: Set<String>
+            if SDKReceiverContracts.collections.contains(node.id), node.regions.isEmpty {
+                // A serialized standard-library body such as Collection.map
+                // has no project source. Its ContiguousArray<T> is bound in Swift.
+                shadows = []
+            } else {
+                guard let comparisonShadows, let imports = graph.compilerImplicitImports?[node.module],
+                      imports.isSubset(of: SDKTestHelperSyntax.trustedCallerModules), !node.regions.isEmpty,
+                      node.regions.allSatisfy({ comparisonSources.contains($0.path) }) else { return true }
+                shadows = comparisonShadows
+            }
             return comparisons.contains { symbol in
                 let prefix = symbol + "\t"
                 let uses = Set(calls.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) })
@@ -486,7 +495,7 @@ enum XCTestSourceFileAccess {
                 return uses.contains { arguments in
                     guard let names = SDKReceiverContracts.comparisonTypeNames(arguments, for: symbol, formattingExtensions: formattingExtensions) else { return true }
                     return names.contains { name in
-                        name.split(separator: ".").contains { comparisonShadows.contains(String($0)) }
+                        name.split(separator: ".").contains { shadows.contains(String($0)) }
                     }
                 }
             }

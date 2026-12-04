@@ -96,7 +96,7 @@ enum XCTestPredicateDispatch {
     }
 
     static let bindingNames = scalarTypes.union([
-        "Foundation", "map", "XCUIElement", "NSPredicate", "Swift", "Sendable", "DateFormatter", "XCUIApplication",
+        "Foundation", "NSObject", "AnyObject", "Any", "map", "XCUIElement", "NSPredicate", "Swift", "Sendable", "DateFormatter", "XCUIApplication",
         "StringLiteralType", "IntegerLiteralType", "FloatLiteralType", "BooleanLiteralType"
     ])
     // These APIs can interpret a string key or a supplied descriptor inside Foundation.
@@ -185,20 +185,28 @@ enum XCTestPredicateDispatch {
     }
 
     /// Immutable locals can preserve an element parameter's identity across names.
-    private static func isElementParameter(_ subject: ExprSyntax, at use: Syntax) -> Bool {
+    private static func elementParameterBindings(_ subject: ExprSyntax, at use: Syntax) -> Set<String>? {
+        var bindings: Set<String> = ["XCUIElement"]
         var expression = subject, site = use
         while let token = binding(of: expression, at: site) {
             if let parameter = token.parent?.as(FunctionParameterSyntax.self) {
-                return parameter.type.trimmedDescription == "XCUIElement"
+                return parameter.type.trimmedDescription == "XCUIElement" ? bindings : nil
             }
             guard let local = token.parent?.parent?.as(PatternBindingSyntax.self),
-                  local.typeAnnotation == nil || local.typeAnnotation?.type.trimmedDescription == "XCUIElement",
-                  let value = local.initializer?.value else { return false }
+                  let value = local.initializer?.value else { return nil }
+            if let type = local.typeAnnotation?.type.trimmedDescription {
+                switch type {
+                case "XCUIElement", "NSObject", "AnyObject", "Any": bindings.insert(type)
+                case "Foundation.NSObject": bindings.insert("Foundation")
+                case "Swift.AnyObject", "Swift.Any": bindings.insert("Swift")
+                default: return nil
+                }
+            }
             // binding(of:at:) requires the local declaration to precede this site.
             expression = value
             site = Syntax(value)
         }
-        return false
+        return nil
     }
 
     private static func isAuditedPredicate(_ predicate: ExprSyntax, at use: Syntax, evidence: inout Evidence,
@@ -215,12 +223,12 @@ enum XCTestPredicateDispatch {
             case "format":
                 // A direct key lookup on an arbitrary object can execute a project getter.
                 if let subject = formatSubject {
-                    guard isElementParameter(subject, at: use) else { return false }
+                    guard let bindings = elementParameterBindings(subject, at: use) else { return false }
+                    evidence.requiredBindings.formUnion(bindings)
                 }
                 if formatSubject != nil || storedElement {
                     guard let keys = literalKeys(first.expression, singleComponent: true), keys.isSubset(of: elementAttributes) else { return false }
                     evidence.elementAttributeKeys?.formUnion(keys)
-                    if formatSubject != nil { evidence.requiredBindings.insert("XCUIElement") }
                 }
                 supported = literalKeys(first.expression) != nil && scalarArguments(call, evidence: &evidence)
             default: supported = false

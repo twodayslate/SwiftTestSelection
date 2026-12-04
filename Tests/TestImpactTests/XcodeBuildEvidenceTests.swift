@@ -284,8 +284,8 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
     let map = sdk + "/System/Library/Frameworks/Foundation.framework/Modules/module.modulemap"
     let clang: [String: Any] = ["moduleName": "Foundation", "clangModuleMapPath": map, "clangModulePath": "/build/Foundation.pcm"]
     func allows(_ arguments: [String], _ entry: [String: Any]) -> Bool {
-        XcodeResourceInputs.hasOnlySystemClangInputs(compiler: compiler, arguments: ["-sdk", sdk] + arguments,
-            imports: [entry], derived: URL(fileURLWithPath: "/derived"))
+        XcodeResourceInputs.systemClangRoots(compiler: compiler, arguments: ["-sdk", sdk] + arguments,
+            imports: [entry], derived: URL(fileURLWithPath: "/derived")) != nil
     }
     #expect(allows([], clang))
     #expect(allows([], ["moduleName": "SwiftProject", "modulePath": "/build/SwiftProject.swiftmodule"]))
@@ -319,10 +319,68 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
         let saved = try JSONDecoder().decode(HeadOnlyBuildEvidence.self, from: data)
         #expect((saved.resourceValidationFailure(for: ["Reviewed.swift"]) == nil) == (evidence == true))
     }
-    proof.version = 5
-    proof.hasOnlySystemClangInputs = true
-    #expect(proof.resourceValidationFailure(for: ["Reviewed.swift"]) != nil)
+    for version in 5...6 {
+        proof.version = version
+        proof.hasOnlySystemClangInputs = true
+        #expect(proof.resourceValidationFailure(for: ["Reviewed.swift"]) != nil)
+    }
 }
+
+#if os(macOS)
+@Test func clangImporterVerifiesTheHeadersInEachCompiledModule() throws {
+    let f = try EvidenceFixture()
+    let developer = f.folder.appendingPathComponent("Xcode.app/Contents/Developer")
+    let sdk = developer.appendingPathComponent("Platforms/iPhoneSimulator.platform/Developer/SDKs/Test.sdk")
+    let compiler = developer.appendingPathComponent("Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc")
+    let map = sdk.appendingPathComponent("module.modulemap"), header = sdk.appendingPathComponent("Reviewed.h")
+    let projectHeader = f.root.appendingPathComponent("Configuration.h")
+    try f.write("module Reviewed [system] { header \"Reviewed.h\" export * }", to: map)
+    try f.write("#ifdef CONFIG_HEADER\n#include CONFIG_HEADER\n#endif\nint reviewed(void);", to: header)
+    try f.write("typedef int ConfigValue;", to: projectHeader)
+
+    func compile(_ name: String, options: [String] = []) throws -> URL {
+        let module = f.derived.appendingPathComponent(name + ".pcm")
+        let command = ["clang", "-cc1", "-emit-module", "-fmodules", "-fmodule-name=Reviewed", "-x", "c"]
+        _ = try CommandRunner.run("/usr/bin/xcrun", command + options + ["-o", module.path, map.path], at: f.root)
+        return module
+    }
+    func verified(_ module: URL, dependencies: [[String: Any]] = []) -> Bool {
+        let importer = XcodeResourceInputs.ClangImporter(derived: f.derived)
+        importer.record(compiler.path, ["-sdk", sdk.path], [
+            ["moduleName": "Reviewed", "clangModulePath": module.path, "clangModuleMapPath": map.path]
+        ] + dependencies)
+        return importer.onlySystemInputs
+    }
+    let stock = try compile("stock")
+    let configured = try compile("configured", options: ["-DCONFIG_HEADER=\"" + projectHeader.path + "\""])
+    let overlay = f.root.appendingPathComponent("headers.json")
+    let vfs: [String: Any] = ["version": 0, "use-external-names": false, "roots": [
+        ["type": "file", "name": header.path, "external-contents": projectHeader.path]
+    ]]
+    try JSONSerialization.data(withJSONObject: vfs).write(to: overlay)
+    let redirected = try compile("redirected", options: ["-ivfsoverlay", overlay.path])
+    #expect(verified(stock))
+    #expect(!verified(configured))
+    #expect(!verified(redirected))
+    let otherMap = sdk.appendingPathComponent("other.modulemap")
+    let other = f.derived.appendingPathComponent("Other.pcm")
+    try f.write("module Other { header \"Other.h\" }", to: otherMap)
+    try f.write("int other(void);", to: sdk.appendingPathComponent("Other.h"))
+    _ = try CommandRunner.run("/usr/bin/xcrun", ["clang", "-cc1", "-emit-module", "-fmodules", "-fmodule-name=Other",
+        "-x", "objective-c", "-o", other.path, otherMap.path], at: f.root)
+    try f.write("@import Other;", to: header)
+    let importing = try compile("importing", options: ["-x", "objective-c", "-fmodule-file=Other=" + other.path])
+    #expect(!verified(importing))
+    #expect(verified(importing, dependencies: [
+        ["moduleName": "Other", "clangModulePath": other.path, "clangModuleMapPath": otherMap.path]
+    ]))
+    try FileManager.default.removeItem(at: projectHeader)
+    try FileManager.default.createSymbolicLink(at: projectHeader, withDestinationURL: header)
+    #expect(!verified(configured))
+    try FileManager.default.removeItem(at: stock)
+    #expect(!verified(stock))
+}
+#endif
 
 @Test func nativeDependencyFilesProveInputsButCannotRuleOutAssemblyReads() throws {
     let f = try EvidenceFixture()

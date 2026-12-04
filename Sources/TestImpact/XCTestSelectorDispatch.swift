@@ -23,7 +23,7 @@ enum XCTestSelectorDispatch {
     // These operations dispatch to an object’s accessors or observer inside
     // Foundation. A .initial observation delivers the callback during registration.
     private static let kvcCallbacks: Set<String> = [
-        "NSObject.setValue", "NSObject.setValuesForKeys", "NSObject.addObserver", "NSObject.willChangeValue", "NSObject.didChangeValue",
+        "NSObject.validateValue", "NSObject.setValue", "NSObject.setValuesForKeys", "NSObject.addObserver", "NSObject.willChangeValue", "NSObject.didChangeValue",
         "XCTKVOExpectation.init", "XCTestCase.keyValueObservingExpectation"
     ]
     private static let compiledKVCProxies = Set(mutableKVCProxies.map { "NSObject." + $0 })
@@ -354,6 +354,7 @@ enum XCTestSelectorDispatch {
     /// corresponding project source call. Inspect the closure of each exclusion.
     static func compilerBlocker(for test: String, graph: DependencyGraph,
                                 predicateSites: [String: Set<String>] = [:],
+                                codingSites: [String: Set<String>] = [:],
                                 expectationOwners: [String: Set<SourceRegion>] = [:],
                                 fileInputs: XCTestSourceFileAccess.RunnerInputs? = nil) -> String? {
         var pending = (graph.tests[test] ?? []).sorted()
@@ -371,7 +372,7 @@ enum XCTestSelectorDispatch {
                     return "Compiled exclusion can observe source files through " + node.name
                 }
                 if fileInputs.hasUnverifiedComparison(node, in: graph) {
-                    return "Compiled exclusion can invoke an unverified comparison witness through " + node.name
+                    return "Compiled exclusion can invoke an unverified protocol witness through " + node.name
                 }
                 if XCTestSourceFileAccess.hasUnverifiedFileArguments(node, in: graph) {
                     return "The capture cannot verify the file inputs of an external call in " + node.name
@@ -394,6 +395,9 @@ enum XCTestSelectorDispatch {
                                                           "NSMutableArray.sort", "NSSet.sortedArray", "NSOrderedSet.sortedArray",
                                                           "NSMutableOrderedSet.sort"]) {
                 return "Compiled exclusion can invoke a selector through key-value coding in " + node.name
+            }
+            if XCTestFoundationCallbacks.mayInvokeCallback(node, verifiedCodingSites: codingSites[node.module] ?? []) {
+                return "Compiled exclusion can invoke a Foundation callback through " + node.name
             }
             if consumesExpectation(node), !node.regions.contains(where: { region in
                 expectationOwners[node.module]?.contains { owner in
@@ -526,6 +530,10 @@ enum XCTestSelectorDispatch {
                     let newNames = possibleShadows.subtracting(["map", "XCUIElement", "NSPredicate"])
                     shadowedPredicateBindings.formUnion(snapshot.ownershipDeclaredNames?.intersection(newNames) ?? newNames)
                 }
+                if (snapshot.parserVersion ?? 0) < 79 {
+                    let upcasts = possibleShadows.intersection(["NSObject", "Any", "AnyObject"])
+                    shadowedPredicateBindings.formUnion(snapshot.ownershipDeclaredNames?.intersection(upcasts) ?? upcasts)
+                }
                 if !identifiers.isDisjoint(with: XCTestPredicateDispatch.identifiers) {
                     guard snapshot.predicateRecordInputs != nil, let proof = snapshot.ownershipPredicateAudit,
                           (proof.unverifiedPredicateSubjectOffsets != nil && proof.elementAttributeKeys != nil) ||
@@ -617,8 +625,10 @@ enum XCTestSelectorDispatch {
         else { return "Unverified predicate bindings in the XCTest runner." }
         guard !excluded.isEmpty else { return nil }
         guard let graph = current.dependencies else { return "Missing compiled XCTest selector evidence." }
+        let codingSites = XCTestFoundationCallbacks.verifiedSites(base: base, head: current.sources, keys: keys,
+            imports: graph.compilerImplicitImports)
         for test in excluded.sorted() {
-            retainedByRuntime[test] = compilerBlocker(for: test, graph: graph, predicateSites: predicateSites,
+            retainedByRuntime[test] = compilerBlocker(for: test, graph: graph, predicateSites: predicateSites, codingSites: codingSites,
                 expectationOwners: expectationOwners, fileInputs: fileInputs)
         }
         return nil

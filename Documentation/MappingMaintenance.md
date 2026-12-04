@@ -145,7 +145,7 @@ the required evidence.
 Constructing a request or reading a URL component can leave a test eligible
 for exclusion. The compiler index identifies the initializer in
 `let request: URLRequest = .init(url: url)`. The compiled calls identify
-Foundation accessors such as `url.query` and `url.query(percentEncoded: true)`.
+Foundation accessors such as `url.port`, `url.query` and `url.query(percentEncoded: true)`.
 For a project initializer, the captured implementation can show that it only
 stores the supplied field.
 An omitted default argument can run additional code before the initializer.
@@ -155,19 +155,26 @@ including arrays of tuples. An explicit `Array<Int>` annotation needs a compiler
 reference to `Swift.Array` because a project can declare its own `Array`.
 A test that launches another app through XCTest or a subprocess through
 Foundation `Process` keeps coverage because the launched process can read the
-checkout. A predicate lookup can call a custom getter, a key-value write can
-call a custom setter, and registering an observer with `.initial` can run
-the observer immediately. Each callback can read the changed source.
-Comparisons such as `XCTAssertEqual(lhs, rhs)` and `array.contains(value)`
-can call a project-defined `==` without a direct edge in the test's call
-graph. The selector keeps the caller when it cannot verify which implementation
-runs. Primary and scoped reports record per-method reasons in `retainedByRuntime`.
+checkout. A predicate lookup can call a custom getter, a key-value write or
+validation can invoke a project method, and registering an observer with
+`.initial` can run it immediately. Decoding a model, copying an object or a
+dictionary key, and scheduling an operation can also run project code that
+reads the changed source. A direct call such as
+`JSONDecoder().decode(Int.self, from: data)` can qualify for exclusion when
+the source and compiled call agree on the SDK decoder and the scalar type.
+
+The same applies to Swift protocols. `XCTAssertEqual(lhs, rhs)` and
+`array.contains(value)` can call a project-defined `==`, `values.sort()` can
+call a project-defined `<`, and `Array(sequence)` can call the sequence's iterator.
+The selector keeps the caller when it cannot verify which implementation runs.
+Primary and scoped reports record per-method reasons in `retainedByRuntime`.
 Other methods in the group can still qualify for exclusion.
 
 For older graphs, replay uses the original sealed build manifest, build settings,
-and source export. With build evidence through version 5, verifying Swift's
-Clang importer also requires the original compiler commands and import maps.
-Package resources also need their pinned Git objects.
+and source export. When a capture did not record transitive Clang header inputs,
+replay needs the original compiler commands, import maps, and precompiled
+modules to verify which headers Swift imported. An SDK module can include a
+project header. Package resources also need their pinned Git objects.
 Missing evidence or an unverifiable external operand keeps coverage even if
 a symlink has since been removed or retargeted.
 
