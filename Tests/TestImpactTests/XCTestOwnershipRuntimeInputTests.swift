@@ -5,6 +5,121 @@ import Foundation
 import Testing
 @testable import TestImpact
 
+@Test func foundationPointerCleanupRequiresRunnerLifetimeCoverage() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = "Cases.swift", key = "UI:" + path
+    // Callback parameters and malloc's pointer result are inferred: no CF/CG
+    // owner or explicit unsafe-pointer type is written anywhere in this runner.
+    let source = """
+    import XCTest
+    import Foundation
+    func observeSource() { _ = try? String(contentsOfFile: #filePath, encoding: .utf8) }
+    var cached: NSPointerArray?
+    final class Cases: XCTestCase {
+        func testSeed() {
+            let functions = NSPointerFunctions(options: .opaqueMemory)
+            functions.relinquishFunction = { _, _ in observeSource() }
+            cached = NSPointerArray(pointerFunctions: functions)
+            cached!.addPointer(malloc(1))
+        }
+        func testRelease() { cached = nil }
+    }
+    """
+    let captured = try boundaryGraph([path: source], tests: ["UI/Cases/testSeed()", "UI/Cases/testRelease()"], root: root)
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let snapshot = try #require(current.sources[key])
+        let graph = try #require(current.dependencies)
+        #expect(graph.functions.values.contains { $0.name == "Cases.testRelease()" && $0.mayDestroyValue == true })
+        #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: snapshot, path: key)?.contains("SDK cleanup") == true)
+    }
+}
+
+@Test func ownershipExclusionsRequireSDKCleanupFreeRunnerRevisions() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = "Cases.swift", key = "UI:" + path
+    let source = """
+    import XCTest
+    import CoreGraphics
+    func observeSource() { _ = try? String(contentsOfFile: #filePath, encoding: .utf8) }
+    typealias Pattern = CGPattern
+    var pattern: Pattern?
+    var provider: CGDataProvider?
+    var data: Data?
+    var erased: [Any] = []
+    final class Cases: XCTestCase {
+        func testSeed() {
+            var callbacks = CGPatternCallbacks(version: 0, drawPattern: { _, _ in },
+                releaseInfo: { _ in observeSource() })
+            pattern = Pattern(info: nil, bounds: .zero, matrix: .identity, xStep: 1, yStep: 1,
+                tiling: .constantSpacing, isColored: true, callbacks: &callbacks)
+            let bytes = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
+            provider = CGDataProvider(dataInfo: nil, data: bytes, size: 1, releaseData: { _, bytes, _ in
+                observeSource(); UnsafeMutableRawPointer(mutating: bytes).deallocate()
+            })
+            data = Data(bytesNoCopy: UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1), count: 1,
+                deallocator: .custom { bytes, _ in observeSource(); bytes.deallocate() })
+            erased = [pattern as Any, provider as Any, data as Any]
+        }
+        func testPatternRelease() { pattern = nil }
+        func testProviderRelease() { provider = nil }
+        func testDataRelease() { data = nil }
+        func testErasedRelease() { erased.removeAll() }
+        func testScopeExit() {
+            let value = provider
+            provider = nil
+            withExtendedLifetime(value) {}
+        }
+        func testIndependent() { _ = CGRect.zero; _ = [1, 2].map { $0 + 1 } }
+    }
+    """
+    let tests = ["Seed", "PatternRelease", "ProviderRelease", "DataRelease", "ErasedRelease", "ScopeExit", "Independent"]
+        .map { "UI/Cases/test" + $0 + "()" }
+    let captured = try boundaryGraph([path: source], tests: tests, root: root)
+    let plain = SwiftSourceSnapshot.parse("""
+        import XCTest
+        import CoreGraphics
+        final class Cases: XCTestCase {
+            func testIndependent() { _ = CGRect.zero; _ = [1, 2].map { $0 + 1 } }
+        }
+        """, path: path, module: "UI")
+    #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: plain, path: path) == nil)
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let snapshot = try #require(current.sources[key])
+        let graph = try #require(current.dependencies)
+        // ARC-only consumers have no registration call edge. A function-call
+        // guard cannot establish their independence, including through erasure.
+        for method in ["PatternRelease", "ProviderRelease", "DataRelease"] {
+            #expect(graph.functions.values.contains { $0.name == "Cases.test" + method + "()" && $0.mayDestroyValue == true })
+        }
+        for (base, head) in [(snapshot, snapshot), (snapshot, plain), (plain, snapshot)] {
+            var candidate = current
+            candidate.sources[key] = head
+            let evidence = HeadOnlyRuntimeSourceEvidence(baseRevision: "base", headRevision: "head", changedPaths: [path],
+                sourcePaths: [path], regularSourcePaths: [path], sourceBlobIDs: [path: try #require(head.sourceBlobIDs?.first)],
+                structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
+            var retained: [String: String] = [:]
+            let reason = XCTestSelectorDispatch.blocker(module: "UI", current: candidate, base: [key: base], evidence: evidence,
+                names: ["oldHelper"], excluded: Set(tests.dropFirst()), retainedByRuntime: &retained)
+            #expect(reason?.contains("SDK cleanup") == true, "\(reason ?? "missing blocker")")
+        }
+        // Earlier captures already contain a complete identifier inventory;
+        // no new parser field is needed to recover this proof on replay.
+        var legacy = snapshot
+        legacy.parserVersion = 30
+        #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: legacy, path: path)?.contains("SDK cleanup") == true)
+    }
+    // Foundation's no-copy cleanup also works without any CF/CG spelling.
+    for body in ["let make = Data.init(bytesNoCopy:count:deallocator:)",
+                 "let make = NSData.init(bytesNoCopy:length:deallocator:)"] {
+        let snapshot = SwiftSourceSnapshot.parse("import Foundation\n" + body, path: path, module: "UI")
+        #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: snapshot, path: path)?.contains("SDK cleanup") == true)
+    }
+}
+
 @Test func ownershipExclusionsRequireDeinitializerFreeRunnerRevisions() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -351,8 +466,10 @@ import Testing
             structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
         var retained: [String: String] = [:]
         #expect(XCTestSelectorDispatch.blocker(module: "UI", current: current, base: current.sources, evidence: evidence,
-            names: ["oldHelper"], excluded: Set(tests), retainedByRuntime: &retained) == nil)
-        #expect(Set(retained.keys) == Set(tests.dropLast()))
+            names: ["oldHelper"], excluded: Set(tests), retainedByRuntime: &retained)?.contains("SDK cleanup") == true)
+        // The data provider is also an opaque ARC owner, so the whole runner
+        // needs fallback even though the per-call bridge controls above close.
+        #expect(retained.isEmpty)
     }
 }
 
@@ -412,8 +529,10 @@ import Testing
             structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
         var retained: [String: String] = [:]
         #expect(XCTestSelectorDispatch.blocker(module: "UI", current: current, base: current.sources, evidence: evidence,
-            names: ["oldHelper"], excluded: Set(tests.dropLast()), retainedByRuntime: &retained) == nil)
-        #expect(Set(retained.keys) == Set(tests.prefix(4)))
+            names: ["oldHelper"], excluded: Set(tests.dropLast()), retainedByRuntime: &retained)?.contains("SDK cleanup") == true)
+        // The CFData/CGColorSpace ownership boundary is not a typed lifetime
+        // proof, including for the independent test in this same runner.
+        #expect(retained.isEmpty)
     }
     for symbol in ["$s10Foundation4DataV11referencingACSo6NSDataCh_tcfC",
                    "$sSo15CGColorSpaceRefa7iccDataABSgyXl_tcfCTo", "CGColorSpaceCreateWithICCData"] {
@@ -496,8 +615,10 @@ import Testing
             structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
         var retained: [String: String] = [:]
         #expect(XCTestSelectorDispatch.blocker(module: "UI", current: current, base: current.sources, evidence: evidence,
-            names: ["oldHelper"], excluded: Set(tests.dropLast()), retainedByRuntime: &retained) == nil)
-        #expect(Set(retained.keys) == consumers)
+            names: ["oldHelper"], excluded: Set(tests.dropLast()), retainedByRuntime: &retained)?.contains("SDK cleanup") == true)
+        // CF callbacks and CG owners also have opaque lifetime behavior;
+        // without a typed lifetime proof every ownership exclusion falls back.
+        #expect(retained.isEmpty)
     }
     for symbol in ["$sSo9CGFontRefayABSgSo08CFStringB0acfCTo", "CGFontCreateWithFontName",
                    "CFNotificationCenterPostNotification", "CFNotificationCenterPostNotificationWithOptions"] {
@@ -580,8 +701,10 @@ import Testing
             structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
         var retained: [String: String] = [:]
         #expect(XCTestSelectorDispatch.blocker(module: "UI", current: current, base: current.sources, evidence: evidence,
-            names: ["oldHelper"], excluded: Set(tests.dropLast()), retainedByRuntime: &retained) == nil)
-        #expect(Set(retained.keys) == consumers)
+            names: ["oldHelper"], excluded: Set(tests.dropLast()), retainedByRuntime: &retained)?.contains("SDK cleanup") == true)
+        // The runner also stores an opaque timer context with a release hook;
+        // without a typed lifetime proof every ownership exclusion falls back.
+        #expect(retained.isEmpty)
     }
     for symbol in ["CFRunLoopRun", "CFRunLoopRunInMode", "CGContextFillRect",
                    "$sSo12CGContextRefa4fillyySo6CGRectVFTo"] {

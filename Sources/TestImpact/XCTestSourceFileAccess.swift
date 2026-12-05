@@ -405,10 +405,10 @@ enum XCTestSourceFileAccess {
 
         static func valueLifetimeBlocker(in source: SwiftSourceSnapshot, path: String) -> String? {
             // A release inside an SDK collection, an erased value or a closure
-            // can run a deinitializer without a captured call edge. The SIL
-            // lifetime flag is not a complete typed destruction proof. Until
-            // such a proof exists, authenticate absence in *both* complete
-            // runner revisions before applying an ownership exclusion.
+            // can run a deinitializer or an SDK cleanup callback without a
+            // captured call edge. The SIL lifetime flag is not a complete typed
+            // destruction proof. Until such a proof exists, authenticate absence
+            // in *both* complete runner revisions before applying an ownership exclusion.
             // @retroactive is a compiler conformance modifier. Older
             // inventories label it as an unresolved attribute, but it
             // cannot synthesize a destructor or any other declaration.
@@ -416,11 +416,32 @@ enum XCTestSourceFileAccess {
                 source.helperDeclarationIssues?.isEmpty == false &&
                 source.helperDeclarationIssues?.allSatisfy({ $0.kind == "unresolved-attribute" && $0.spelling == "@retroactive" }) == true
             guard source.helperDeclarationsComplete == true || onlyConformanceModifiers,
-                  let members = source.dispatchMembers else {
+                  let members = source.dispatchMembers, let identifiers = source.identifierNames else {
                 return "Missing runner value-lifetime evidence in " + path
             }
             if members.contains(where: { $0.hasSuffix(".deinit") }) {
                 return "Runner value destruction can invoke a project deinitializer in " + path
+            }
+            // CF/CG owners can store project C callbacks in their runtime
+            // objects. Even assigning nil to an Optional, erasing an owner to
+            // Any, or leaving scope can invoke one registered by another test.
+            // Checking calls in the consumer therefore cannot close this edge.
+            // Keep only the plain geometry value types inside the supported
+            // boundary; do not enumerate individual callback APIs or consumers.
+            let geometry: Set<String> = ["CGFloat", "CGPoint", "CGSize", "CGRect", "CGVector", "CGAffineTransform"]
+            let opaqueOwner = identifiers.contains {
+                ($0.hasPrefix("CF") || $0.hasPrefix("CG")) && !geometry.contains($0)
+            }
+            // Foundation no-copy buffers and pointer collections can also own
+            // Swift or C cleanup callbacks. Include initializer references and
+            // aliases, not just call syntax. Unmanaged/pointer construction
+            // cannot establish a closed lifetime either, including cast or C-function aliases.
+            let opaqueStorage = identifiers.contains {
+                ["bytesNoCopy", "deallocator", "NSMapTable", "NSHashTable", "Unmanaged", "OpaquePointer", "unsafeBitCast", "unsafeDowncast", "convention"].contains($0) ||
+                    $0.hasPrefix("NSPointer") || $0.hasPrefix("Unsafe") || $0.hasPrefix("AutoreleasingUnsafe") || $0.hasPrefix("withUnsafe")
+            }
+            if opaqueOwner || opaqueStorage {
+                return "Runner value destruction can invoke an unmodeled SDK cleanup callback in " + path
             }
             return nil
         }

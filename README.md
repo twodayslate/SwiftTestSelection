@@ -1971,8 +1971,14 @@ both source revisions and the compiled paths from the proposed exclusions.
 Runner revisions with a project deinitializer retain fallback coverage. A
 collection operation or an erased value can run that code without a captured
 call edge; the current capture does not prove typed destruction effects.
-Missing declaration inventories also prevent this lifetime proof. Erased
-printing, descriptions and reflection retain coverage unless every runtime
+The same restriction applies to opaque Core Foundation and Core Graphics
+owners, Foundation no-copy buffer deallocators and pointer collections, and
+unmanaged or unsafe pointer construction in either complete runner revision.
+Releasing an SDK object can
+invoke a cleanup callback registered by another test, even when the releasing
+test makes no SDK call. Plain Core Graphics geometry values remain supported.
+Missing declaration or identifier inventories also prevent this lifetime proof.
+Erased printing, descriptions and reflection retain coverage unless every runtime
 witness has a closed compiler operand. Hashing, erased AnyHashable operations,
 and container descriptions require the same witness checks. Erased sequence,
 iterator and collection wrappers retain coverage because their element type
