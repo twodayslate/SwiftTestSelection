@@ -510,6 +510,90 @@ import Testing
     }
 }
 
+@Test func cachedRunLoopAndGraphicsConsumersRetainCallbacks() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = """
+    import XCTest
+    import CoreGraphics
+    func observeSource() { _ = try? String(contentsOfFile: #filePath, encoding: .utf8) }
+    var cachedTimer: Timer?
+    var cachedContextTimer: Timer?
+    var cachedContext: CGContext?
+    func drawPattern(_ info: UnsafeMutableRawPointer?, _ context: CGContext) { observeSource() }
+    final class Cases: XCTestCase {
+        func testSeed() {
+            cachedTimer = Timer(timeInterval: 1, repeats: false) { _ in observeSource() }
+            RunLoop.current.add(cachedTimer!, forMode: .default)
+            var timerContext = CFRunLoopTimerContext(version: 0, info: UnsafeMutableRawPointer(bitPattern: 1), retain: nil,
+                release: { _ in observeSource() }, copyDescription: nil)
+            let timer = CFRunLoopTimerCreate(nil, CFAbsoluteTimeGetCurrent() + 100, 0, 0, 0, { _, _ in }, &timerContext)!
+            cachedContextTimer = unsafeBitCast(timer, to: Timer.self)
+            var callbacks = CGPatternCallbacks(version: 0, drawPattern: drawPattern, releaseInfo: nil)
+            let pattern = CGPattern(info: nil, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), matrix: .identity,
+                xStep: 1, yStep: 1, tiling: .constantSpacing, isColored: true, callbacks: &callbacks)!
+            cachedContext = CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            cachedContext!.setFillColorSpace(CGColorSpace(patternBaseSpace: nil)!)
+            var alpha: CGFloat = 1
+            cachedContext!.setFillPattern(pattern, colorComponents: &alpha)
+        }
+        func testRunMode() { _ = RunLoop.current.run(mode: .default, before: Date()) }
+        func testRunUntil() { RunLoop.current.run(until: Date()) }
+        func testAcceptInput() { RunLoop.current.acceptInput(forMode: .default, before: Date()) }
+        func testTimer() { cachedTimer?.fire() }
+        func testTimerFunction() { if let timer = cachedTimer { let fire = timer.fire; fire() } }
+        func testTimerInvalidate() { cachedContextTimer?.invalidate() }
+        func testCFRun() { _ = CFRunLoopRunInMode(.defaultMode, 0, true) }
+        func testCFRunFunction() { let execute = CFRunLoopRunInMode; _ = execute(.defaultMode, 0, true) }
+        func testDraw() { cachedContext?.fill(CGRect(x: 0, y: 0, width: 4, height: 4)) }
+        func testDrawFunction() {
+            if let context = cachedContext { let fill: (CGRect) -> Void = context.fill; fill(.zero) }
+        }
+        func testIndependent() { _ = RunLoop.current; _ = CGAffineTransform.identity; _ = [1, 2].count }
+    }
+    """
+    let path = "Cases.swift", key = "UI:" + path
+    let methods = ["RunMode", "RunUntil", "AcceptInput", "Timer", "TimerFunction", "TimerInvalidate", "CFRun", "CFRunFunction",
+                   "Draw", "DrawFunction", "Independent", "Seed"]
+    let tests = methods.map { "UI/Cases/test" + $0 + "()" }
+    let consumers = Set(tests.dropLast(2))
+    let captured = try boundaryGraph([path: source], tests: tests, root: root)
+    // Only the seed root can reach registration. Consumers must account for
+    // callbacks stored inside the SDK objects, including imported C thunks.
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let graph = try #require(current.dependencies)
+        let snapshot = try #require(current.sources[key])
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["UI"], formattingExtensions: [])
+        try #require(inputs.record(base: snapshot, head: snapshot, path: path) == nil)
+        var legacy = graph
+        for id in legacy.functions.keys { legacy.functions[id]?.compilerReferences = nil }
+        for compiled in [graph, legacy] {
+            for test in consumers {
+                #expect(XCTestSelectorDispatch.compilerBlocker(for: test, graph: compiled, fileInputs: inputs) != nil, "\(test)")
+            }
+            #expect(XCTestSelectorDispatch.compilerBlocker(for: tests[10], graph: compiled, fileInputs: inputs) == nil)
+        }
+        let evidence = HeadOnlyRuntimeSourceEvidence(baseRevision: "base", headRevision: "head", changedPaths: [path],
+            sourcePaths: [path], regularSourcePaths: [path], sourceBlobIDs: [path: try #require(snapshot.sourceBlobIDs?.first)],
+            structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
+        var retained: [String: String] = [:]
+        #expect(XCTestSelectorDispatch.blocker(module: "UI", current: current, base: current.sources, evidence: evidence,
+            names: ["oldHelper"], excluded: Set(tests.dropLast()), retainedByRuntime: &retained) == nil)
+        #expect(Set(retained.keys) == consumers)
+    }
+    for symbol in ["CFRunLoopRun", "CFRunLoopRunInMode", "CGContextFillRect",
+                   "$sSo12CGContextRefa4fillyySo6CGRectVFTo"] {
+        var node = FunctionNode(id: "call", module: "UI", name: "call")
+        node.dependencies = [symbol]
+        for references: Set<String>? in [[symbol], nil] {
+            node.compilerReferences = references
+            #expect(XCTestFoundationCallbacks.mayInvokeCallback(node, verifiedCodingSites: []), "\(symbol)")
+        }
+    }
+}
+
 @Test func hashConsumersRequireClosedCompilerOperands() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

@@ -17,6 +17,8 @@ enum XCTestFoundationCallbacks {
         // Posting can enter observers registered by a separate test root.
         "NotificationCenter.post", "NotificationQueue.enqueue",
         "DistributedNotificationCenter.post", "DistributedNotificationCenter.postNotificationName",
+        // Execution and invalidation can enter callbacks stored by another root.
+        "RunLoop.run", "RunLoop.acceptInput", "Timer.fire", "Timer.invalidate",
         "NSKeyedArchiver.archivedData", "NSKeyedArchiver.archiveRootObject", "NSKeyedUnarchiver.unarchiveObject",
         "NSKeyedUnarchiver.unarchivedObject", "NSKeyedUnarchiver.unarchiveTopLevelObjectWithData"
     ]
@@ -241,6 +243,8 @@ enum XCTestFoundationCallbacks {
     /// Clang-imported calls are function_refs, so checking only
     /// dynamicDeclarations misses these callbacks, including CFStringGetLength.
     /// Foundation and XCTest can re-export these APIs without an explicit CF import.
+    /// Run loops and graphics contexts can enter callbacks registered elsewhere,
+    /// including timer/source contexts and patterns installed in a cached context.
     /// Core Graphics consumers also dispatch through CFData and CFString operands.
     private static func coreFoundationCallback(_ symbol: String) -> Bool {
         let name: Substring
@@ -254,8 +258,8 @@ enum XCTestFoundationCallbacks {
             ["CFArray", "CFBag", "CFBinaryHeap", "CFDictionary", "CFSet", "CFTree",
              "CFString", "CFAttributedString", "CFData", "CFDate", "CFNumber", "CFBoolean",
              "CFCharacterSet", "CFCalendar", "CFLocale", "CFTimeZone", "CFURL", "CFError",
-             "CFReadStream", "CFWriteStream", "CFRunLoopTimer", "CFNotificationCenter",
-             "CGDataProvider", "CGColorSpace", "CGFont"].contains(where: name.hasPrefix)
+             "CFReadStream", "CFWriteStream", "CFRunLoop", "CFNotificationCenter",
+             "CGDataProvider", "CGColorSpace", "CGFont", "CGContext"].contains(where: name.hasPrefix)
     }
 
     private static func signatures(for declaration: String, in node: FunctionNode) -> Set<String> {
