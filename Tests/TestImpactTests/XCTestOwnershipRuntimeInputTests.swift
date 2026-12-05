@@ -5,6 +5,52 @@ import Foundation
 import Testing
 @testable import TestImpact
 
+@Test func unmodeledSDKConsumersRetainRegisteredCallbacks() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = "Cases.swift", key = "UI:" + path
+    let source = """
+    import XCTest
+    import Foundation
+    func observeSource() { _ = try? String(contentsOfFile: #filePath, encoding: .utf8) }
+    final class Owner: NSObject {}
+    final class Reader: NSObject, XMLParserDelegate {
+        func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) { observeSource() }
+    }
+    var manager: UndoManager?
+    var owner: Owner?
+    var parser: XMLParser?
+    var reader: Reader?
+    final class Cases: XCTestCase {
+        func testSeed() {
+            owner = Owner(); manager = UndoManager(); manager!.groupsByEvent = false
+            manager!.beginUndoGrouping()
+            manager!.registerUndo(withTarget: owner!) { _ in observeSource() }
+            manager!.endUndoGrouping()
+            reader = Reader(); parser = XMLParser(data: Data("<root/>".utf8)); parser!.delegate = reader
+        }
+        func testUndo() { manager!.undo() }
+        func testUndoFunction() { let action = manager!.undo; action() }
+        func testParse() { _ = parser!.parse() }
+        func testParseFunction() { let action = parser!.parse; _ = action() }
+        func testIndependent() { _ = [1, 2].count }
+    }
+    """
+    let tests = ["Undo", "UndoFunction", "Parse", "ParseFunction", "Independent", "Seed"].map { "UI/Cases/test" + $0 + "()" }
+    let captured = try boundaryGraph([path: source], tests: tests, root: root)
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let snapshot = try #require(current.sources[key])
+        let evidence = HeadOnlyRuntimeSourceEvidence(baseRevision: "base", headRevision: "head", changedPaths: [path],
+            sourcePaths: [path], regularSourcePaths: [path], sourceBlobIDs: [path: try #require(snapshot.sourceBlobIDs?.first)],
+            structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
+        var retained: [String: String] = [:]
+        #expect(XCTestSelectorDispatch.blocker(module: "UI", current: current, base: current.sources, evidence: evidence,
+            names: ["oldHelper"], excluded: Set(tests.dropLast()), retainedByRuntime: &retained) == nil)
+        #expect(Set(retained.keys) == Set(tests.prefix(4)))
+    }
+}
+
 @Test func measurementConsumersRequireConverterCoverage() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -76,7 +122,9 @@ import Testing
         var retained: [String: String] = [:]
         #expect(XCTestSelectorDispatch.blocker(module: "UI", current: current, base: current.sources, evidence: evidence,
             names: ["oldHelper"], excluded: Set(tests.dropLast()), retainedByRuntime: &retained) == nil)
-        #expect(Set(retained.keys) == consumers)
+        // A nominal Array does not close lazy Cocoa storage in a runner with
+        // imported SDK subclasses. The full audit retains the count control too.
+        #expect(Set(retained.keys) == consumers.union([tests[tests.count - 2]]))
     }
 }
 

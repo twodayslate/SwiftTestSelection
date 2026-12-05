@@ -422,6 +422,16 @@ enum XCTestSourceFileAccess {
             if members.contains(where: { $0.hasSuffix(".deinit") }) {
                 return "Runner value destruction can invoke a project deinitializer in " + path
             }
+            if !identifiers.isDisjoint(with: ["XCTestObservation", "XCTestObservationCenter"]) {
+                return "Runner events can invoke an unmodeled XCTest observer in " + path
+            }
+            // Runtime-created classes or changed isa/method tables invalidate
+            // the source hierarchy used by positive SDK value contracts.
+            if identifiers.contains(where: { name in
+                ["objc_", "class_", "object_", "method_", "protocol_", "ivar_", "imp_"].contains(where: name.hasPrefix)
+            }) {
+                return "Runner runtime metadata can invoke unmodeled callbacks in " + path
+            }
             // CF/CG owners can store project C callbacks in their runtime
             // objects. Even assigning nil to an Optional, erasing an owner to
             // Any, or leaving scope can invoke one registered by another test.

@@ -204,7 +204,7 @@ extension XcodeTestGraph {
         for (key, var archived) in sources {
             let incompletePredicateAudit = archived.ownershipPredicateAudit.map {
                 $0.unverifiedPredicateSubjectOffsets == nil || $0.elementAttributeKeys == nil
-            } == true || archived.ownershipElementDispatch == nil
+            } == true || archived.ownershipElementDispatch == nil || archived.ownershipInlineCallbacks == nil
             guard let version = archived.parserVersion, version <= SwiftSourceSnapshot.currentParserVersion,
                   version < SwiftSourceSnapshot.currentParserVersion || incompletePredicateAudit || archived.macroInputVersion != AttachedMacroInputs.version || archived.attachedAttributeInputs == nil || archived.units.contains(where: { $0.builderLocations == nil }),
                   let blobs = archived.sourceBlobIDs, !blobs.isEmpty,
@@ -213,7 +213,7 @@ extension XcodeTestGraph {
             let refreshOwnership = version < 69 && reviewedFiles.contains(id.path)
             // A file that only takes an initializer reference can supply an opaque
             // predicate to another file. Refresh the complete reviewed runner.
-            let refreshDispatch = (version < 80 || incompletePredicateAudit) && comparingSwift && !reviewedFiles.isEmpty && (runnerModules?.contains(id.module) ?? true)
+            let refreshDispatch = (version < 81 || incompletePredicateAudit) && comparingSwift && !reviewedFiles.isEmpty && (runnerModules?.contains(id.module) ?? true)
             let refreshFileBindings = refreshDispatch && (archived.indexedArrayAppendSites?.isEmpty == false || archived.indexedFileInitializers?.isEmpty == false)
             // An unchanged declaration can supply a default to a changed builder
             // body elsewhere. Authenticate the defining file before narrowing its scope.
@@ -238,6 +238,7 @@ extension XcodeTestGraph {
                 archived.ownershipCodingSites = parsed.ownershipCodingSites
                 archived.ownershipPredicateAudit = parsed.ownershipPredicateAudit
                 archived.ownershipDeclaredNames = parsed.ownershipDeclaredNames
+                archived.ownershipInlineCallbacks = parsed.ownershipInlineCallbacks
                 archived.ownershipPredicateShadows = parsed.ownershipPredicateShadows
                 archived.ownershipMayRunTests = parsed.ownershipMayRunTests
                 archived.ownershipSelectorLiterals = parsed.ownershipSelectorLiterals

@@ -1968,6 +1968,20 @@ verified keeps fallback coverage.
 Implicit Swift calls such as `callAsFunction` and unresolved Objective-C
 selector dispatch in the UI runner retain fallback coverage. The audit checks
 both source revisions and the compiled paths from the proposed exclusions.
+Ownership exclusions also require positive effect evidence for every reachable
+external function and dynamic call. An SDK receiver or scalar return does not
+prove that a call cannot invoke a stored delegate or handler. Unknown calls
+retain fallback coverage, including consumers whose callbacks were registered
+by another test. Narrow value-operation contracts preserve ordinary literals
+and immediate collection closures; missing bodies, indirect callbacks and
+incomplete archived proof retain coverage. Archived source proof is refreshed
+only from authenticated Git blobs. XCTest observer registrations retain runner
+coverage because test events can invoke them outside a test's compiled graph.
+Swift values can retain lazy Cocoa storage. Value-operation contracts therefore
+also require a closed project class hierarchy in both runner revisions; an SDK
+subclass can supply getters invoked later by a cached String or collection.
+Runtime metadata operations invalidate that hierarchy proof. Plain geometry
+and native literal/storage construction retain their separate narrow contracts.
 Runner revisions with a project deinitializer retain fallback coverage. A
 collection operation or an erased value can run that code without a captured
 call edge; the current capture does not prove typed destruction effects.

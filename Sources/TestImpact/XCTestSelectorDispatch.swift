@@ -326,7 +326,7 @@ enum XCTestSelectorDispatch {
 
     // Swift imports the XCTest initializer through an allocating thunk and an
     // Objective-C forwarding thunk. Check the caller supplying the predicate.
-    private static let expectationThunks: Set<String> = [
+    static let expectationThunks: Set<String> = [
         "$sSo25XCTNSPredicateExpectationC9predicate6objectABSo11NSPredicateC_ypSgtcfC",
         "$sSo25XCTNSPredicateExpectationC9predicate6objectABSo11NSPredicateC_ypSgtcfcTO"
     ]
@@ -644,14 +644,20 @@ enum XCTestSelectorDispatch {
               predicateModules.allSatisfy({ current.dependencies?.compilerImplicitImports?[$0]?.isSubset(of: SDKTestHelperSyntax.trustedCallerModules) == true })
         else { return "Unverified predicate bindings in the XCTest runner." }
         guard !excluded.isEmpty else { return nil }
+        if let reason = XCTestCallbackIsolation.blocker(revisions: [base, current.sources].map { revision in
+            keys.compactMap { revision[$0] }
+        }) { return reason }
         guard let graph = current.dependencies else { return "Missing compiled XCTest selector evidence." }
         let codingSites = XCTestFoundationCallbacks.verifiedSites(base: base, head: current.sources, keys: keys,
             imports: graph.compilerImplicitImports)
         let noncopyingArrayModules = XCTestFoundationCallbacks.noncopyingArrayModules(base: base, head: current.sources,
             keys: keys, imports: graph.compilerImplicitImports)
+        let effects = XCTestRuntimeEffects(graph: graph, inputs: fileInputs, revisions: [base, current.sources], keys: keys,
+            predicateSites: predicateSites, codingSites: codingSites, expectationOwners: expectationOwners,
+            noncopyingArrayModules: noncopyingArrayModules)
         for test in excluded.sorted() {
             retainedByRuntime[test] = compilerBlocker(for: test, graph: graph, predicateSites: predicateSites, codingSites: codingSites,
-                noncopyingArrayModules: noncopyingArrayModules, expectationOwners: expectationOwners, fileInputs: fileInputs)
+                noncopyingArrayModules: noncopyingArrayModules, expectationOwners: expectationOwners, fileInputs: fileInputs) ?? effects.blocker(for: test)
         }
         return nil
     }

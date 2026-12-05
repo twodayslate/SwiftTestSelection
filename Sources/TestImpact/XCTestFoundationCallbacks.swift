@@ -315,6 +315,10 @@ enum XCTestFoundationCallbacks {
         return matching.isEmpty || matching.contains(where: { $0.contains(argument) })
     }
 
+    static func hasVerifiedCodingContract(_ declaration: String, node: FunctionNode, sites: Set<String>) -> Bool {
+        coders[declaration] != nil && verifiedCoder(declaration, node: node, sites: sites)
+    }
+
     private static func verifiedCoder(_ declaration: String, node: FunctionNode, sites: Set<String>) -> Bool {
         guard let locations = node.dynamicCallSites else { return false }
         let matching = signatures(for: declaration, in: node)
