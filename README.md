@@ -1988,9 +1988,13 @@ call edge; the current capture does not prove typed destruction effects.
 The same restriction applies to opaque Core Foundation and Core Graphics
 owners, Foundation no-copy buffer deallocators and pointer collections, and
 unmanaged or unsafe pointer construction in either complete runner revision.
-Releasing an SDK object can
-invoke a cleanup callback registered by another test, even when the releasing
-test makes no SDK call. Plain Core Graphics geometry values remain supported.
+KVO observation handles also retain coverage: their release can invoke an
+observed object's `removeObserver` override. The check includes registration
+references, inferred handle types and Objective-C selector aliases in both
+revisions. Async stream iterators retain coverage too because destruction can
+invoke their termination handlers. Releasing an SDK object can invoke a cleanup
+callback registered by another test, even when the releasing test makes no SDK
+call. Plain Core Graphics geometry values remain supported.
 Missing declaration or identifier inventories also prevent this lifetime proof.
 Erased printing, descriptions and reflection retain coverage unless every runtime
 witness has a closed compiler operand. Hashing, erased AnyHashable operations,

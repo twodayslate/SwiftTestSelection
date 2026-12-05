@@ -212,6 +212,142 @@ import Testing
     }
 }
 
+@Test(arguments: [false, true]) func kvoHandleCleanupRequiresRunnerLifetimeCoverage(inferred: Bool) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = "Cases.swift", key = "UI:" + path
+    let source = """
+    import XCTest
+    func observeSource() { _ = try? String(contentsOfFile: #filePath, encoding: .utf8) }
+    final class Subject: NSObject {
+        @objc dynamic var value = 0
+        override func removeObserver(_ observer: NSObject, forKeyPath keyPath: String) {
+            observeSource()
+            super.removeObserver(observer, forKeyPath: "value")
+        }
+    }
+    let subject = Subject()
+    \(inferred ? "var cached = Optional(subject.observe(\\.value) { _, _ in })" : "typealias Handle = NSKeyValueObservation; var cached: Handle?")
+    var erased: Any?
+    final class Cases: XCTestCase {
+        func testSeed() {
+            cached = subject.observe(\\.value) { _, _ in }
+            erased = subject.observe(\\.value) { _, _ in }
+        }
+        func testRelease() { cached = nil }
+        func testErasedRelease() { erased = nil }
+        func testScopeExit() {
+            let value = cached
+            cached = nil
+            withExtendedLifetime(value) {}
+        }
+        func testIndependent() { _ = [1, 2].count }
+    }
+    """
+    let tests = ["Seed", "Release", "ErasedRelease", "ScopeExit", "Independent"].map { "UI/Cases/test" + $0 + "()" }
+    let captured = try boundaryGraph([path: source], tests: tests, root: root)
+    let plain = SwiftSourceSnapshot.parse("import XCTest\nfinal class Cases: XCTestCase { func testIndependent() {} }", path: path, module: "UI")
+    #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: plain, path: key) == nil)
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let snapshot = try #require(current.sources[key]), graph = try #require(current.dependencies)
+        let readers = Set(graph.functions.values.filter { $0.name == "observeSource()" }.map(\.id))
+        #expect(!readers.isEmpty)
+        for method in ["Release", "ErasedRelease", "ScopeExit"] {
+            let body = try #require(graph.functions.values.first { $0.name == "Cases.test" + method + "()" })
+            #expect(graph.dependencyPath(from: [body.id], to: readers) == nil)
+            if method == "Release" { #expect(body.mayDestroyValue == true) }
+        }
+        for (base, head) in [(snapshot, snapshot), (snapshot, plain), (plain, snapshot)] {
+            var candidate = current
+            candidate.sources[key] = head
+            let evidence = HeadOnlyRuntimeSourceEvidence(baseRevision: "base", headRevision: "head", changedPaths: [path],
+                sourcePaths: [path], regularSourcePaths: [path], sourceBlobIDs: [path: try #require(head.sourceBlobIDs?.first)],
+                structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
+            var retained: [String: String] = [:]
+            #expect(XCTestSelectorDispatch.blocker(module: "UI", current: candidate, base: [key: base], evidence: evidence,
+                names: ["oldHelper"], excluded: Set(tests.dropFirst()), retainedByRuntime: &retained)?.contains("SDK cleanup") == true)
+        }
+        var legacy = snapshot
+        legacy.parserVersion = 30
+        #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: legacy, path: key)?.contains("SDK cleanup") == true)
+    }
+}
+
+@Test func kvoCleanupReferencesAndSelectorAliasesRetainCoverage() {
+    // No newly captured type or call-site field is required for saved graphs.
+    for declaration in [
+        "typealias Handle = NSKeyValueObservation",
+        "let register = subject.observe",
+        "let register = subject.`observe`",
+        "class Subject: NSObject { @objc(removeObserver:forKeyPath:) func detach(_ observer: NSObject, key: String) {} }"
+    ] {
+        let file = SwiftSourceSnapshot.parse("import Foundation\n" + declaration, path: "Observer.swift", module: "UI")
+        #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: file, path: "Observer.swift")?.contains("SDK cleanup") == true)
+    }
+}
+
+@Test(arguments: [false, true]) func asyncIteratorCleanupRequiresRunnerLifetimeCoverage(throwing: Bool) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = "Cases.swift", key = "UI:" + path
+    let source = """
+    import XCTest
+    func observeSource() { _ = try? String(contentsOfFile: #filePath, encoding: .utf8) }
+    typealias Stream = \(throwing ? "AsyncThrowingStream<Int, Error>" : "AsyncStream<Int>")
+    var continuation: Stream.Continuation?
+    var otherContinuation: Stream.Continuation?
+    var cached: Stream.Iterator?
+    var erased: Any?
+    final class Cases: XCTestCase {
+        func testSeed() {
+            var stream: Stream? = Stream { continuation = $0 }
+            continuation!.onTermination = { _ in observeSource() }
+            cached = stream!.makeAsyncIterator()
+            let otherStream = Stream { otherContinuation = $0 }
+            otherContinuation!.onTermination = { _ in observeSource() }
+            erased = otherStream.makeAsyncIterator()
+            stream = nil
+        }
+        func testRelease() { cached = nil }
+        func testErasedRelease() { erased = nil }
+        func testScopeExit() {
+            let value = cached
+            cached = nil
+            withExtendedLifetime(value) {}
+        }
+    }
+    """
+    let tests = ["Seed", "Release", "ErasedRelease", "ScopeExit"].map { "UI/Cases/test" + $0 + "()" }
+    let captured = try boundaryGraph([path: source], tests: tests, root: root)
+    let plain = SwiftSourceSnapshot.parse("import XCTest\nfinal class Cases: XCTestCase {}", path: path, module: "UI")
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let snapshot = try #require(current.sources[key]), graph = try #require(current.dependencies)
+        let readers = Set(graph.functions.values.filter { $0.name == "observeSource()" }.map(\.id))
+        #expect(!readers.isEmpty)
+        for method in ["Release", "ErasedRelease", "ScopeExit"] {
+            let body = try #require(graph.functions.values.first { $0.name == "Cases.test" + method + "()" })
+            #expect(graph.dependencyPath(from: [body.id], to: readers) == nil)
+        }
+        for (base, head) in [(snapshot, snapshot), (snapshot, plain), (plain, snapshot)] {
+            var candidate = current
+            candidate.sources[key] = head
+            let evidence = HeadOnlyRuntimeSourceEvidence(baseRevision: "base", headRevision: "head", changedPaths: [path],
+                sourcePaths: [path], regularSourcePaths: [path], sourceBlobIDs: [path: try #require(head.sourceBlobIDs?.first)],
+                structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
+            var retained: [String: String] = [:]
+            #expect(XCTestSelectorDispatch.blocker(module: "UI", current: candidate, base: [key: base], evidence: evidence,
+                names: ["oldHelper"], excluded: Set(tests.dropFirst()), retainedByRuntime: &retained)?.contains("SDK cleanup") == true)
+        }
+        var legacy = snapshot
+        legacy.parserVersion = 30
+        #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: legacy, path: key)?.contains("SDK cleanup") == true)
+    }
+    let inferred = SwiftSourceSnapshot.parse("import Foundation\ncontinuation.onTermination = callback", path: path, module: "UI")
+    #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: inferred, path: key)?.contains("SDK cleanup") == true)
+}
+
 @Test func ownershipExclusionsRequireSDKCleanupFreeRunnerRevisions() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
