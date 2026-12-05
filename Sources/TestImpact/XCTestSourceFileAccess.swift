@@ -450,21 +450,30 @@ enum XCTestSourceFileAccess {
                 ["bytesNoCopy", "deallocator", "NSMapTable", "NSHashTable", "Unmanaged", "OpaquePointer", "unsafeBitCast", "unsafeDowncast", "convention"].contains($0) ||
                     $0.hasPrefix("NSPointer") || $0.hasPrefix("Unsafe") || $0.hasPrefix("AutoreleasingUnsafe") || $0.hasPrefix("withUnsafe")
             }
+            // Releasing an I/O owner can run a Dispatch cleanup handler or
+            // close a writer and notify a separately registered reader. Keep
+            // handles, pipes and streams opaque, including inferred owners,
+            // aliases and stored constructor references. Foundation can also
+            // re-export Dispatch without an explicit import.
+            let ioOwners: Set<String> = ["DispatchIO", "OS_dispatch_io", "FileHandle", "NSFileHandle", "Pipe", "NSPipe",
+                                         "Stream", "NSStream", "InputStream", "NSInputStream", "OutputStream", "NSOutputStream"]
+            let opaqueIO = !identifiers.isDisjoint(with: ioOwners) || identifiers.contains { $0.hasPrefix("dispatch_io_") }
             // Swift KVO handles deregister on release, dispatching removeObserver
             // to the observed object. Async stream iterators invoke termination
-            // handlers on destruction. Assigning nil, erasing the handle or
+            // handlers on destruction. Assigning nil, erasing an owner or
             // leaving scope has no compiler edge to these callbacks. Include
             // registration and hook spellings so inferred handles, method
             // references and Objective-C selector aliases cannot evade the
             // complete-runner lifetime check. Old captures already retain this
             // identifier/selector evidence; no source-only purity backfill is needed.
             let callbackLifetime: Set<String> = ["NSKeyValueObservation", "observe", "removeObserver",
-                                                "AsyncStream", "AsyncThrowingStream", "onTermination"]
+                                                "AsyncStream", "AsyncThrowingStream", "onTermination", "cleanupHandler",
+                                                "closeOnDealloc", "readabilityHandler", "writeabilityHandler"]
             let lifetimeNames = Set(identifiers.map(SDKTestHelperSyntax.canonicalName)).union(
                 (source.ownershipElementDispatch?.selectors ?? []).compactMap {
                     SDKTestHelperSyntax.canonicalName($0).split(separator: ".").last.map(String.init)
                 })
-            if opaqueOwner || opaqueStorage || !lifetimeNames.isDisjoint(with: callbackLifetime) {
+            if opaqueOwner || opaqueStorage || opaqueIO || !lifetimeNames.isDisjoint(with: callbackLifetime) {
                 return "Runner value destruction can invoke an unmodeled SDK cleanup callback in " + path
             }
             return nil

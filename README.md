@@ -1992,9 +1992,16 @@ KVO observation handles also retain coverage: their release can invoke an
 observed object's `removeObserver` override. The check includes registration
 references, inferred handle types and Objective-C selector aliases in both
 revisions. Async stream iterators retain coverage too because destruction can
-invoke their termination handlers. Releasing an SDK object can invoke a cleanup
-callback registered by another test, even when the releasing test makes no SDK
-call. Plain Core Graphics geometry values remain supported.
+invoke their termination handlers. Dispatch I/O channels also retain coverage:
+releasing the last reference runs the registered cleanup handler. This check
+covers Swift and Clang owner names, the C API family, aliases and constructor
+references, including Dispatch APIs re-exported by Foundation.
+Foundation file handles, pipes and stream owners retain fallback coverage as
+well. Releasing a writer can close its descriptor and invoke a separately
+registered reader callback without a captured call edge.
+Releasing an SDK object can invoke a cleanup callback registered by another
+test, even when the releasing test makes no SDK call. Plain Core Graphics
+geometry values remain supported.
 Missing declaration or identifier inventories also prevent this lifetime proof.
 Erased printing, descriptions and reflection retain coverage unless every runtime
 witness has a closed compiler operand. Hashing, erased AnyHashable operations,

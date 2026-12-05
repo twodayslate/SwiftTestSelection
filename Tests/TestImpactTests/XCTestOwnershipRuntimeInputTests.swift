@@ -348,6 +348,149 @@ import Testing
     #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: inferred, path: key)?.contains("SDK cleanup") == true)
 }
 
+@Test func dispatchChannelCleanupRequiresRunnerLifetimeCoverage() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = "Cases.swift", key = "UI:" + path
+    // Foundation re-exports Dispatch: an unsupported-import veto cannot close
+    // this lifetime. Handlers are registered outside the releasing tests.
+    let source = """
+    import XCTest
+    import Foundation
+    func observeSource() { _ = try? String(contentsOfFile: #filePath, encoding: .utf8) }
+    typealias Channel = DispatchIO
+    var cached: Channel?
+    var erased: Any?
+    var channels: [Channel] = []
+    func makeChannel() -> Channel {
+        Channel(type: .stream, fileDescriptor: dup(STDOUT_FILENO), queue: .global()) { _ in observeSource() }
+    }
+    final class Cases: XCTestCase {
+        func testSeed() { cached = makeChannel(); erased = makeChannel(); channels = [makeChannel()] }
+        func testRelease() { cached = nil }
+        func testErasedRelease() { erased = nil }
+        func testCollectionRelease() { channels = [] }
+        func testScopeExit() {
+            let value = cached
+            cached = nil
+            withExtendedLifetime(value) {}
+        }
+        func testIndependent() { _ = [1, 2].count }
+    }
+    """
+    let tests = ["Seed", "Release", "ErasedRelease", "CollectionRelease", "ScopeExit", "Independent"].map { "UI/Cases/test" + $0 + "()" }
+    let captured = try boundaryGraph([path: source], tests: tests, root: root)
+    let plain = SwiftSourceSnapshot.parse("import XCTest\nimport Foundation\nfinal class Cases: XCTestCase { func testIndependent() {} }", path: path, module: "UI")
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let snapshot = try #require(current.sources[key]), graph = try #require(current.dependencies)
+        let readers = Set(graph.functions.values.filter { $0.name == "observeSource()" }.map(\.id))
+        #expect(!readers.isEmpty)
+        for method in ["Release", "ErasedRelease", "CollectionRelease", "ScopeExit"] {
+            let body = try #require(graph.functions.values.first { $0.name == "Cases.test" + method + "()" })
+            #expect(graph.dependencyPath(from: [body.id], to: readers) == nil)
+        }
+        for (base, head) in [(snapshot, snapshot), (snapshot, plain), (plain, snapshot)] {
+            var candidate = current
+            candidate.sources[key] = head
+            let evidence = HeadOnlyRuntimeSourceEvidence(baseRevision: "base", headRevision: "head", changedPaths: [path],
+                sourcePaths: [path], regularSourcePaths: [path], sourceBlobIDs: [path: try #require(head.sourceBlobIDs?.first)],
+                structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
+            var retained: [String: String] = [:]
+            #expect(XCTestSelectorDispatch.blocker(module: "UI", current: candidate, base: [key: base], evidence: evidence,
+                names: ["oldHelper"], excluded: Set(tests.dropFirst()), retainedByRuntime: &retained)?.contains("SDK cleanup") == true)
+        }
+        var legacy = snapshot
+        legacy.parserVersion = 30
+        #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: legacy, path: key)?.contains("SDK cleanup") == true)
+    }
+}
+
+@Test func dispatchChannelReferencesRetainLifetimeCoverage() {
+    for declaration in [
+        "typealias Channel = DispatchIO",
+        "typealias Channel = OS_dispatch_io",
+        "let create = DispatchIO.init(type:fileDescriptor:queue:cleanupHandler:)",
+        "let create = factory(cleanupHandler:)",
+        "let create = factory(`cleanupHandler`:)",
+        "let create = dispatch_io_create",
+        "let create = dispatch_io_create_with_path",
+        "let create = dispatch_io_create_with_io"
+    ] {
+        let file = SwiftSourceSnapshot.parse("import Foundation\n" + declaration, path: "Channel.swift", module: "UI")
+        #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: file, path: "Channel.swift")?.contains("SDK cleanup") == true)
+    }
+    // Plain Dispatch time values do not own cleanup callbacks.
+    let file = SwiftSourceSnapshot.parse("import Foundation\nlet time = DispatchTime.now()", path: "Time.swift", module: "UI")
+    #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: file, path: "Time.swift") == nil)
+}
+
+@Test func foundationIOCleanupRequiresRunnerLifetimeCoverage() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = "Cases.swift", key = "UI:" + path
+    let source = """
+    import XCTest
+    import Foundation
+    func observeSource() { _ = try? String(contentsOfFile: #filePath, encoding: .utf8) }
+    var pipe: Pipe?
+    var writer: FileHandle?
+    var erased: Any?
+    final class Cases: XCTestCase {
+        func testSeed() {
+            pipe = Pipe()
+            writer = FileHandle(fileDescriptor: dup(pipe!.fileHandleForWriting.fileDescriptor), closeOnDealloc: true)
+            pipe!.fileHandleForWriting.closeFile()
+            pipe!.fileHandleForReading.readabilityHandler = { handle in
+                observeSource(); handle.readabilityHandler = nil
+            }
+            erased = writer
+        }
+        func testRelease() { writer = nil }
+        func testErasedRelease() { erased = nil }
+        func testScopeExit() { let value = writer; writer = nil; withExtendedLifetime(value) {} }
+    }
+    """
+    let tests = ["Seed", "Release", "ErasedRelease", "ScopeExit"].map { "UI/Cases/test" + $0 + "()" }
+    let captured = try boundaryGraph([path: source], tests: tests, root: root)
+    let plain = SwiftSourceSnapshot.parse("import XCTest\nimport Foundation\nfinal class Cases: XCTestCase {}", path: path, module: "UI")
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let snapshot = try #require(current.sources[key]), graph = try #require(current.dependencies)
+        let readers = Set(graph.functions.values.filter { $0.name == "observeSource()" }.map(\.id))
+        #expect(!readers.isEmpty)
+        for method in ["Release", "ErasedRelease", "ScopeExit"] {
+            let body = try #require(graph.functions.values.first { $0.name == "Cases.test" + method + "()" })
+            #expect(graph.dependencyPath(from: [body.id], to: readers) == nil)
+        }
+        for (base, head) in [(snapshot, snapshot), (snapshot, plain), (plain, snapshot)] {
+            var candidate = current
+            candidate.sources[key] = head
+            let evidence = HeadOnlyRuntimeSourceEvidence(baseRevision: "base", headRevision: "head", changedPaths: [path],
+                sourcePaths: [path], regularSourcePaths: [path], sourceBlobIDs: [path: try #require(head.sourceBlobIDs?.first)],
+                structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
+            var retained: [String: String] = [:]
+            #expect(XCTestSelectorDispatch.blocker(module: "UI", current: candidate, base: [key: base], evidence: evidence,
+                names: ["oldHelper"], excluded: Set(tests.dropFirst()), retainedByRuntime: &retained)?.contains("SDK cleanup") == true)
+        }
+        var legacy = snapshot
+        legacy.parserVersion = 30
+        #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: legacy, path: key)?.contains("SDK cleanup") == true)
+    }
+}
+
+@Test func foundationIOAliasesAndHandlersRetainLifetimeCoverage() {
+    for declaration in [
+        "typealias Handle = FileHandle", "typealias Handle = NSFileHandle", "typealias Channel = Pipe", "typealias Channel = NSPipe",
+        "typealias Channel = Stream", "typealias Channel = NSStream", "typealias Channel = InputStream", "typealias Channel = NSInputStream",
+        "typealias Channel = OutputStream", "typealias Channel = NSOutputStream", "let create = factory(closeOnDealloc:)",
+        "reader.readabilityHandler = callback", "writer.writeabilityHandler = callback"
+    ] {
+        let file = SwiftSourceSnapshot.parse("import Foundation\n" + declaration, path: "IO.swift", module: "UI")
+        #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: file, path: "IO.swift")?.contains("SDK cleanup") == true)
+    }
+}
+
 @Test func ownershipExclusionsRequireSDKCleanupFreeRunnerRevisions() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
