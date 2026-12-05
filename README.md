@@ -2006,6 +2006,12 @@ revision, including caches erased to `Any` or stored in collections.
 Legacy map/hash-table factories, copies and callback structs also retain
 coverage, including inferred C callback structs and erased owners created by
 `NSCreateMapTable` or its zoned variant.
+UIKit and Core Animation owner families also retain fallback coverage.
+Destroying a parent view can invoke surviving children's hierarchy callbacks.
+The check covers subclasses, aliases, constructor references and erased or
+collection-held owners in either revision. Importing UIKit alone, Swift
+unsigned integers and plain inset, offset or transform structs do not make
+their lifetimes opaque.
 Releasing an SDK object can invoke a cleanup callback registered by another
 test, even when the releasing test makes no SDK call. Plain Core Graphics
 geometry values remain supported.

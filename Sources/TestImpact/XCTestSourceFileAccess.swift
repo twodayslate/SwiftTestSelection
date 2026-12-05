@@ -442,6 +442,18 @@ enum XCTestSourceFileAccess {
             let opaqueOwner = identifiers.contains {
                 ($0.hasPrefix("CF") || $0.hasPrefix("CG")) && !geometry.contains($0)
             }
+            // UIKit/Core Animation teardown can detach retained children and
+            // enter project lifecycle overrides without a call in the releasing
+            // test. Keep these owner families opaque, including subclasses,
+            // aliases and inferred constructor results in either revision.
+            // Import/namespace names, Swift unsigned integers (also prefixed
+            // UI) and plain geometry structs own no callbacks.
+            let uiValues: Set<String> = ["UInt", "UInt8", "UInt16", "UInt32", "UInt64", "UInt128",
+                                         "UIEdgeInsets", "UIDirectionalEdgeInsets", "UIOffset", "CATransform3D"]
+            let opaqueUI = identifiers.contains { name in
+                guard !uiValues.contains(name), !["UIKit", "UI", "CA"].contains(name) else { return false }
+                return name.hasPrefix("UI") || name.hasPrefix("CA")
+            }
             // Foundation no-copy buffers and pointer collections can also own
             // Swift or C cleanup callbacks. Include initializer references and
             // aliases, not just call syntax. Unmanaged/pointer construction
@@ -484,7 +496,7 @@ enum XCTestSourceFileAccess {
                 (source.ownershipElementDispatch?.selectors ?? []).compactMap {
                     SDKTestHelperSyntax.canonicalName($0).split(separator: ".").last.map(String.init)
                 })
-            if opaqueOwner || opaqueStorage || opaqueIO || !lifetimeNames.isDisjoint(with: callbackLifetime) {
+            if opaqueOwner || opaqueUI || opaqueStorage || opaqueIO || !lifetimeNames.isDisjoint(with: callbackLifetime) {
                 return "Runner value destruction can invoke an unmodeled SDK cleanup callback in " + path
             }
             return nil

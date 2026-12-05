@@ -646,6 +646,100 @@ import Testing
     #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: file, path: "Values.swift") == nil)
 }
 
+@Test func uiHierarchyDestructionRequiresRunnerLifetimeCoverage() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = "Cases.swift", key = "UI:" + path
+    let source = """
+    import XCTest
+    import UIKit
+    func observeSource() { _ = try? String(contentsOfFile: #filePath, encoding: .utf8) }
+    final class Child: UIView {
+        override func willMove(toSuperview newSuperview: UIView?) {
+            if newSuperview == nil { observeSource() }
+            super.willMove(toSuperview: newSuperview)
+        }
+        override func didMoveToSuperview() {
+            if superview == nil { observeSource() }
+            super.didMoveToSuperview()
+        }
+    }
+    typealias Container = UIView
+    var parent: Container?
+    var erased: Any?
+    var owners: [Any] = []
+    var child: Child?
+    var otherChild: Child?
+    final class Cases: XCTestCase {
+        @MainActor func testSeed() {
+            parent = Container()
+            child = Child()
+            parent!.addSubview(child!)
+            erased = parent
+            let other = Container()
+            otherChild = Child()
+            other.addSubview(otherChild!)
+            owners = [other]
+        }
+        @MainActor func testRelease() { parent = nil }
+        @MainActor func testErasedRelease() { erased = nil }
+        @MainActor func testCollectionRelease() { owners = [] }
+        @MainActor func testScopeExit() { let value = parent; parent = nil; withExtendedLifetime(value) {} }
+        func testIndependent() {}
+    }
+    """
+    let tests = ["Seed", "Release", "ErasedRelease", "CollectionRelease", "ScopeExit", "Independent"].map { "UI/Cases/test" + $0 + "()" }
+    let captured = try boundaryGraph([path: source], tests: tests, root: root,
+        compilerArguments: ["-target", "arm64-apple-ios17.0-simulator"], sdk: "iphonesimulator")
+    let plain = SwiftSourceSnapshot.parse("import XCTest\nimport UIKit\nfinal class Cases: XCTestCase { func testIndependent() {} }", path: path, module: "UI")
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let snapshot = try #require(current.sources[key]), graph = try #require(current.dependencies)
+        let readers = Set(graph.functions.values.filter { $0.name == "observeSource()" }.map(\.id))
+        #expect(!readers.isEmpty)
+        // UIKit tears down the child relationship inside its parent destructor.
+        // Neither erased/collection storage nor scope exit supplies that edge.
+        for method in ["Release", "ErasedRelease", "CollectionRelease", "ScopeExit"] {
+            let body = try #require(graph.functions.values.first { $0.name == "Cases.test" + method + "()" })
+            #expect(graph.dependencyPath(from: [body.id], to: readers) == nil)
+        }
+        for (base, head) in [(snapshot, snapshot), (snapshot, plain), (plain, snapshot)] {
+            var candidate = current
+            candidate.sources[key] = head
+            let evidence = HeadOnlyRuntimeSourceEvidence(baseRevision: "base", headRevision: "head", changedPaths: [path],
+                sourcePaths: [path], regularSourcePaths: [path], sourceBlobIDs: [path: try #require(head.sourceBlobIDs?.first)],
+                structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
+            var retained: [String: String] = [:]
+            #expect(XCTestSelectorDispatch.blocker(module: "UI", current: candidate, base: [key: base], evidence: evidence,
+                names: ["oldHelper"], excluded: Set(tests.dropFirst()), retainedByRuntime: &retained)?.contains("SDK cleanup") == true)
+        }
+        var legacy = snapshot
+        legacy.parserVersion = 30
+        #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: legacy, path: key)?.contains("SDK cleanup") == true)
+    }
+    #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: plain, path: key) == nil)
+}
+
+@Test func uiOwnerFamiliesRetainLifetimeCoverage() {
+    for declaration in [
+        "typealias View = UIKit.UIView", "typealias View = UILabel", "let create = UIStackView.init(arrangedSubviews:)",
+        "let create = `UIView`.init", "final class Child: UIViewController {}", "typealias Responder = UIResponder",
+        "let create = UIAction.init(handler:)", "typealias Layer = CALayer", "let create = CAShapeLayer.init",
+        "final class Layer: CAGradientLayer {}"
+    ] {
+        let file = SwiftSourceSnapshot.parse("import UIKit\n" + declaration, path: "Views.swift", module: "UI")
+        #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: file, path: "Views.swift")?.contains("SDK cleanup") == true)
+    }
+    for declaration in ["let value: UInt = 0", "let value: UInt8 = 0", "let value: UInt16 = 0", "let value: UInt32 = 0",
+                        "let value: UInt64 = 0", "let value: UInt128 = 0",
+                        "let insets: UIEdgeInsets? = nil", "let insets: UIDirectionalEdgeInsets? = nil",
+                        "let offset: UIOffset? = nil", "let transform: CATransform3D? = nil",
+                        "let name = \"UIView\"", "let values = [1, 2]", "typealias Case = UI.LocalCase"] {
+        let file = SwiftSourceSnapshot.parse("import UIKit\n" + declaration, path: "Values.swift", module: "UI")
+        #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: file, path: "Values.swift") == nil)
+    }
+}
+
 @Test func ownershipExclusionsRequireSDKCleanupFreeRunnerRevisions() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
