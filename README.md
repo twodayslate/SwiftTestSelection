@@ -2003,6 +2003,9 @@ Cache owners and eviction delegates also retain fallback coverage: destroying
 an `NSCache` can invoke its delegate while evicting retained entries. The check
 covers aliases, constructor references and eviction hooks in either runner
 revision, including caches erased to `Any` or stored in collections.
+Legacy map/hash-table factories, copies and callback structs also retain
+coverage, including inferred C callback structs and erased owners created by
+`NSCreateMapTable` or its zoned variant.
 Releasing an SDK object can invoke a cleanup callback registered by another
 test, even when the releasing test makes no SDK call. Plain Core Graphics
 geometry values remain supported.

@@ -570,6 +570,82 @@ import Testing
     #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: file, path: "CachePolicy.swift") == nil)
 }
 
+@Test func legacyPointerTableDestructionRequiresRunnerLifetimeCoverage() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = "Cases.swift", key = "UI:" + path
+    let source = """
+    import XCTest
+    import Foundation
+    func observeSource() { _ = try? String(contentsOfFile: #filePath, encoding: .utf8) }
+    var erased: Any?
+    var tables: [Any] = []
+    final class Cases: XCTestCase {
+        func testSeed() {
+            let table = NSCreateMapTable(.init(hash: nil, isEqual: nil, retain: nil, release: { _, value in
+                observeSource(); free(value)
+            }, describe: nil, notAKeyMarker: nil), .init(retain: nil, release: nil, describe: nil), 1)
+            NSMapInsert(table, malloc(1)!, nil)
+            erased = table
+            let other = NSCreateMapTableWithZone(.init(hash: nil, isEqual: nil, retain: nil, release: { _, value in
+                observeSource(); free(value)
+            }, describe: nil, notAKeyMarker: nil), .init(retain: nil, release: nil, describe: nil), 1, nil)
+            NSMapInsert(other, malloc(1)!, nil)
+            tables = [other]
+        }
+        func testErasedRelease() { erased = nil }
+        func testCollectionRelease() { tables = [] }
+        func testScopeExit() { let value = erased; erased = nil; withExtendedLifetime(value) {} }
+        func testIndependent() {}
+    }
+    """
+    let tests = ["Seed", "ErasedRelease", "CollectionRelease", "ScopeExit", "Independent"].map { "UI/Cases/test" + $0 + "()" }
+    let captured = try boundaryGraph([path: source], tests: tests, root: root)
+    let plain = SwiftSourceSnapshot.parse("import XCTest\nimport Foundation\nfinal class Cases: XCTestCase { func testIndependent() {} }", path: path, module: "UI")
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let snapshot = try #require(current.sources[key]), graph = try #require(current.dependencies)
+        // Inferred C callback structs and erased storage never spell NSMapTable,
+        // Unmanaged or an unsafe pointer type in this complete runner source.
+        #expect(snapshot.identifierNames?.isDisjoint(with: ["NSMapTable", "Unmanaged", "UnsafeMutableRawPointer"]) == true)
+        let readers = Set(graph.functions.values.filter { $0.name == "observeSource()" }.map(\.id))
+        #expect(!readers.isEmpty)
+        for method in ["ErasedRelease", "CollectionRelease", "ScopeExit"] {
+            let body = try #require(graph.functions.values.first { $0.name == "Cases.test" + method + "()" })
+            #expect(graph.dependencyPath(from: [body.id], to: readers) == nil)
+        }
+        for (base, head) in [(snapshot, snapshot), (snapshot, plain), (plain, snapshot)] {
+            var candidate = current
+            candidate.sources[key] = head
+            let evidence = HeadOnlyRuntimeSourceEvidence(baseRevision: "base", headRevision: "head", changedPaths: [path],
+                sourcePaths: [path], regularSourcePaths: [path], sourceBlobIDs: [path: try #require(head.sourceBlobIDs?.first)],
+                structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
+            var retained: [String: String] = [:]
+            #expect(XCTestSelectorDispatch.blocker(module: "UI", current: candidate, base: [key: base], evidence: evidence,
+                names: ["oldHelper"], excluded: Set(tests.dropFirst()), retainedByRuntime: &retained)?.contains("SDK cleanup") == true)
+        }
+        var legacy = snapshot
+        legacy.parserVersion = 30
+        #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: legacy, path: key)?.contains("SDK cleanup") == true)
+    }
+    #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: plain, path: key) == nil)
+}
+
+@Test func legacyPointerTableReferencesRetainLifetimeCoverage() {
+    for declaration in [
+        "let create = NSCreateMapTable", "let create = Foundation.NSCreateMapTableWithZone",
+        "let copy = NSCopyMapTableWithZone", "let create = `NSCreateMapTable`",
+        "let create = NSCreateHashTable", "let create = NSCreateHashTableWithZone", "let copy = NSCopyHashTableWithZone",
+        "typealias Keys = NSMapTableKeyCallBacks", "typealias Values = NSMapTableValueCallBacks",
+        "typealias Callbacks = NSHashTableCallBacks"
+    ] {
+        let file = SwiftSourceSnapshot.parse("import Foundation\n" + declaration, path: "Table.swift", module: "UI")
+        #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: file, path: "Table.swift")?.contains("SDK cleanup") == true)
+    }
+    let file = SwiftSourceSnapshot.parse("import Foundation\nlet name = \"NSCreateMapTable\"\nlet values = [1, 2]", path: "Values.swift", module: "UI")
+    #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: file, path: "Values.swift") == nil)
+}
+
 @Test func ownershipExclusionsRequireSDKCleanupFreeRunnerRevisions() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

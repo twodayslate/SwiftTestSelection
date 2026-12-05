@@ -446,8 +446,15 @@ enum XCTestSourceFileAccess {
             // Swift or C cleanup callbacks. Include initializer references and
             // aliases, not just call syntax. Unmanaged/pointer construction
             // cannot establish a closed lifetime either, including cast or C-function aliases.
+            // Legacy C factories can infer the table and callback struct types,
+            // never spelling NSMapTable/NSHashTable or an unsafe pointer type.
+            // Include their zoned/copy variants and callback struct references;
+            // erased or collection-held owners still invoke cleanup on release.
+            let pointerTables = ["NSMapTable", "NSHashTable", "NSCreateMapTable", "NSCreateHashTable",
+                                 "NSCopyMapTable", "NSCopyHashTable"]
             let opaqueStorage = identifiers.contains {
-                ["bytesNoCopy", "deallocator", "NSMapTable", "NSHashTable", "Unmanaged", "OpaquePointer", "unsafeBitCast", "unsafeDowncast", "convention"].contains($0) ||
+                ["bytesNoCopy", "deallocator", "Unmanaged", "OpaquePointer", "unsafeBitCast", "unsafeDowncast", "convention"].contains($0) ||
+                    pointerTables.contains(where: $0.hasPrefix) ||
                     $0.hasPrefix("NSPointer") || $0.hasPrefix("Unsafe") || $0.hasPrefix("AutoreleasingUnsafe") || $0.hasPrefix("withUnsafe")
             }
             // Releasing an I/O owner can run a Dispatch cleanup handler or
