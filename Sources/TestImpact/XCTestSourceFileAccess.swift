@@ -466,9 +466,13 @@ enum XCTestSourceFileAccess {
             // references and Objective-C selector aliases cannot evade the
             // complete-runner lifetime check. Old captures already retain this
             // identifier/selector evidence; no source-only purity backfill is needed.
+            // NSCache teardown evicts its entries and can enter a separately
+            // registered delegate. Keep the owner and eviction hooks opaque:
+            // an erased cache release has no explicit SDK call to audit.
             let callbackLifetime: Set<String> = ["NSKeyValueObservation", "observe", "removeObserver",
                                                 "AsyncStream", "AsyncThrowingStream", "onTermination", "cleanupHandler",
-                                                "closeOnDealloc", "readabilityHandler", "writeabilityHandler"]
+                                                "closeOnDealloc", "readabilityHandler", "writeabilityHandler",
+                                                "NSCache", "NSCacheDelegate", "willEvictObject"]
             let lifetimeNames = Set(identifiers.map(SDKTestHelperSyntax.canonicalName)).union(
                 (source.ownershipElementDispatch?.selectors ?? []).compactMap {
                     SDKTestHelperSyntax.canonicalName($0).split(separator: ".").last.map(String.init)

@@ -491,6 +491,85 @@ import Testing
     }
 }
 
+@Test func cacheEvictionRequiresRunnerLifetimeCoverage() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = "Cases.swift", key = "UI:" + path
+    let source = """
+    import XCTest
+    import Foundation
+    func observeSource() { _ = try? String(contentsOfFile: #filePath, encoding: .utf8) }
+    final class EvictionObserver: NSObject, NSCacheDelegate {
+        func cache(_ cache: NSCache<AnyObject, AnyObject>, willEvictObject obj: Any) { observeSource() }
+    }
+    typealias Cache = NSCache<NSString, NSObject>
+    let observer = EvictionObserver()
+    var cached: Cache?
+    var erased: Any?
+    var caches: [Cache] = []
+    func makeCache() -> Cache {
+        let cache = Cache()
+        cache.delegate = observer
+        cache.setObject(NSObject(), forKey: "key")
+        return cache
+    }
+    final class Cases: XCTestCase {
+        func testSeed() { cached = makeCache(); erased = makeCache(); caches = [makeCache()] }
+        func testRelease() { cached = nil }
+        func testErasedRelease() { erased = nil }
+        func testCollectionRelease() { caches = [] }
+        func testScopeExit() { let value = cached; cached = nil; withExtendedLifetime(value) {} }
+        func testIndependent() {}
+    }
+    """
+    let tests = ["Seed", "Release", "ErasedRelease", "CollectionRelease", "ScopeExit", "Independent"].map { "UI/Cases/test" + $0 + "()" }
+    let captured = try boundaryGraph([path: source], tests: tests, root: root)
+    let plain = SwiftSourceSnapshot.parse("import XCTest\nimport Foundation\nfinal class Cases: XCTestCase { func testIndependent() {} }", path: path, module: "UI")
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let snapshot = try #require(current.sources[key]), graph = try #require(current.dependencies)
+        let readers = Set(graph.functions.values.filter { $0.name == "observeSource()" }.map(\.id))
+        #expect(!readers.isEmpty)
+        // Destruction has no explicit SDK call or captured edge to the delegate,
+        // including when a cache is erased or held inside a native collection.
+        for method in ["Release", "ErasedRelease", "CollectionRelease", "ScopeExit"] {
+            let body = try #require(graph.functions.values.first { $0.name == "Cases.test" + method + "()" })
+            #expect(graph.dependencyPath(from: [body.id], to: readers) == nil)
+        }
+        for (base, head) in [(snapshot, snapshot), (snapshot, plain), (plain, snapshot)] {
+            var candidate = current
+            candidate.sources[key] = head
+            let evidence = HeadOnlyRuntimeSourceEvidence(baseRevision: "base", headRevision: "head", changedPaths: [path],
+                sourcePaths: [path], regularSourcePaths: [path], sourceBlobIDs: [path: try #require(head.sourceBlobIDs?.first)],
+                structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
+            var retained: [String: String] = [:]
+            #expect(XCTestSelectorDispatch.blocker(module: "UI", current: candidate, base: [key: base], evidence: evidence,
+                names: ["oldHelper"], excluded: Set(tests.dropFirst()), retainedByRuntime: &retained)?.contains("SDK cleanup") == true)
+        }
+        var legacy = snapshot
+        legacy.parserVersion = 30
+        #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: legacy, path: key)?.contains("SDK cleanup") == true)
+    }
+    #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: plain, path: key) == nil)
+}
+
+@Test func cacheAliasesAndDelegateHooksRetainLifetimeCoverage() {
+    for declaration in [
+        "typealias Cache = NSCache<NSString, NSObject>",
+        "typealias Cache = Foundation.NSCache<NSString, NSObject>",
+        "let create = NSCache<NSString, NSObject>.init",
+        "final class Observer: NSObject, NSCacheDelegate {}",
+        "final class Observer: NSObject { @objc(cache:willEvictObject:) func evicted(_ owner: AnyObject, value: AnyObject) {} }",
+        "let callback = observer.cache(_:willEvictObject:)",
+        "let callback = observer.cache(_:`willEvictObject`:)"
+    ] {
+        let file = SwiftSourceSnapshot.parse("import Foundation\n" + declaration, path: "Cache.swift", module: "UI")
+        #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: file, path: "Cache.swift")?.contains("SDK cleanup") == true)
+    }
+    let file = SwiftSourceSnapshot.parse("import Foundation\nlet cachePolicy = URLRequest.CachePolicy.useProtocolCachePolicy", path: "CachePolicy.swift", module: "UI")
+    #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: file, path: "CachePolicy.swift") == nil)
+}
+
 @Test func ownershipExclusionsRequireSDKCleanupFreeRunnerRevisions() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

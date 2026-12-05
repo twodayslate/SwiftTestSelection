@@ -1999,6 +1999,10 @@ references, including Dispatch APIs re-exported by Foundation.
 Foundation file handles, pipes and stream owners retain fallback coverage as
 well. Releasing a writer can close its descriptor and invoke a separately
 registered reader callback without a captured call edge.
+Cache owners and eviction delegates also retain fallback coverage: destroying
+an `NSCache` can invoke its delegate while evicting retained entries. The check
+covers aliases, constructor references and eviction hooks in either runner
+revision, including caches erased to `Any` or stored in collections.
 Releasing an SDK object can invoke a cleanup callback registered by another
 test, even when the releasing test makes no SDK call. Plain Core Graphics
 geometry values remain supported.
