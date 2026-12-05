@@ -27,6 +27,7 @@ public enum GraphArchive {
         var manifestNamedImplementations: Set<String>?
         var compilerImplicitImports: [String: Set<String>]?
         var assertionFormattingSites: [String: Set<String>]?
+        var fileOperandCallees: [Int: Set<String>]?
         var captureModules: [String: Set<String>]?
         var dynamicDeclarationModules: [String: [String: Set<String>]]?
         var modeledDiscoveryBodies: Set<Int>?
@@ -84,6 +85,11 @@ public enum GraphArchive {
             manifestNamedImplementations = graph.manifestNamedImplementations
             compilerImplicitImports = graph.compilerImplicitImports
             assertionFormattingSites = graph.functions.compactMapValues(\.assertionFormattingSites)
+            // Intern the node key even for an audited empty inventory. A missing
+            // map or individual entry must still decode to unknown.
+            fileOperandCallees = Dictionary(uniqueKeysWithValues: graph.functions.compactMap { key, node in
+                node.fileOperandCallees.map { (ids[key]!, $0) }
+            })
             modeledDiscoveryBodies = Set(graph.functions.values.filter { $0.hasModeledDiscoveryInstructions == true }.map { ids[$0.id]! })
             nominalTypeContexts = graph.functions.compactMapValues(\.nominalTypeContext)
             testVTableEntries = graph.testVTableEntries
@@ -204,6 +210,7 @@ public enum GraphArchive {
                 node.swiftTestingDeferredConditions = swiftTestingConditionsByFunction?[node.id]
                 node.captureModules = captureModules?[node.id]
                 node.assertionFormattingSites = assertionFormattingSites?[node.id]
+                node.fileOperandCallees = fileOperandCallees?[row[0]]
                 node.dynamicDeclarationModules = dynamicDeclarationModules?[node.id]
                 graph.functions[node.id] = node
             }

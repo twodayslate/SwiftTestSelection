@@ -1,0 +1,150 @@
+{
+  "version": 3,
+  "fixtures": {
+    "calendarSnapshots": [
+      "ChainOfCustodyUITests/CalendarSnapshotUITests/testDenseActivityTimeline()",
+      "ChainOfCustodyUITests/CalendarSnapshotUITests/testLandscapeCalendarSplit()",
+      "ChainOfCustodyUITests/CalendarSnapshotUITests/testLandscapeList()",
+      "ChainOfCustodyUITests/CalendarSnapshotUITests/testPortraitCalendarSplit()",
+      "ChainOfCustodyUITests/CalendarSnapshotUITests/testPortraitDayTimeline()",
+      "ChainOfCustodyUITests/CalendarSnapshotUITests/testPortraitDayTimelineAtTopHour()",
+      "ChainOfCustodyUITests/CalendarSnapshotUITests/testPortraitList()",
+      "ChainOfCustodyUITests/CalendarSnapshotUITests/testPortraitSearchResults()"
+    ],
+    "possibleNoteObservers": [
+      "ChainOfCustodyUITests/AppLaunchAndRecoveryUITests",
+      "ChainOfCustodyUITests/AppearanceUITests",
+      "ChainOfCustodyUITests/CalendarContentUITests",
+      "ChainOfCustodyUITests/CalendarCustomIconUITests",
+      "ChainOfCustodyUITests/CalendarDetentTransitionUITests",
+      "ChainOfCustodyUITests/CalendarExpirationUITests",
+      "ChainOfCustodyUITests/CalendarFilterUITests",
+      "ChainOfCustodyUITests/CalendarGroupedFilterUITests",
+      "ChainOfCustodyUITests/CalendarLayoutUITests",
+      "ChainOfCustodyUITests/CalendarModeTransitionUITests",
+      "ChainOfCustodyUITests/CalendarNavigationUITests",
+      "ChainOfCustodyUITests/CalendarPermissionUITests",
+      "ChainOfCustodyUITests/CalendarReturnToTodayUITests",
+      "ChainOfCustodyUITests/CalendarSearchRegressionUITests",
+      "ChainOfCustodyUITests/CalendarSearchRestorationUITests",
+      "ChainOfCustodyUITests/CalendarSheetUITests",
+      "ChainOfCustodyUITests/CalendarTimelineSearchUITests",
+      "ChainOfCustodyUITests/CalendarUndatedInboxUITests",
+      "ChainOfCustodyUITests/CalendarUntimedEditingUITests",
+      "ChainOfCustodyUITests/CalendarUntimedHeaderUITests",
+      "ChainOfCustodyUITests/ChainOfCustodyLandscapeUITests",
+      "ChainOfCustodyUITests/CheckSettingsUITests",
+      "ChainOfCustodyUITests/DepotAndDurationUITests",
+      "ChainOfCustodyUITests/DepotSearchUITests",
+      "ChainOfCustodyUITests/DepotVideoPlaybackUITests",
+      "ChainOfCustodyUITests/EditorAndAccessibilityUITests",
+      "ChainOfCustodyUITests/EvidenceVideoPlaybackUITests",
+      "ChainOfCustodyUITests/HolderRequestUITests",
+      "ChainOfCustodyUITests/ItemHistoryUITests",
+      "ChainOfCustodyUITests/LocalCheckWorkflowUITests",
+      "ChainOfCustodyUITests/NoteCommentUnreadUITests",
+      "ChainOfCustodyUITests/NoteCommentsUITests",
+      "ChainOfCustodyUITests/NoteConversionUITests",
+      "ChainOfCustodyUITests/NoteConvertedBlockUITests",
+      "ChainOfCustodyUITests/NoteEmptyStateUITests",
+      "ChainOfCustodyUITests/NoteEromeConversionUITests",
+      "ChainOfCustodyUITests/NoteLinksUITests",
+      "ChainOfCustodyUITests/NoteMediaDownloadUITests",
+      "ChainOfCustodyUITests/NoteMediaInformationUITests",
+      "ChainOfCustodyUITests/NoteParentInspectorUITests",
+      "ChainOfCustodyUITests/NoteRedditConversionUITests",
+      "ChainOfCustodyUITests/NoteTabMinimizationUITests",
+      "ChainOfCustodyUITests/NoteURLPreviewUITests",
+      "ChainOfCustodyUITests/NoteVideoEditingUITests",
+      "ChainOfCustodyUITests/NoteWebConversionUITests",
+      "ChainOfCustodyUITests/NoteXConversionUITests",
+      "ChainOfCustodyUITests/NotificationHubUITests",
+      "ChainOfCustodyUITests/NotificationSettingsUITests",
+      "ChainOfCustodyUITests/NotificationSmokeUITests",
+      "ChainOfCustodyUITests/NotificationUITests",
+      "ChainOfCustodyUITests/PairingNoteActivityUITests",
+      "ChainOfCustodyUITests/PairingNoteRichTextUITests",
+      "ChainOfCustodyUITests/PairingNotesBlockOperationsUITests",
+      "ChainOfCustodyUITests/PairingNotesContainerUITests",
+      "ChainOfCustodyUITests/PairingNotesEditingUITests",
+      "ChainOfCustodyUITests/PairingNotesInspectorUITests",
+      "ChainOfCustodyUITests/PairingNotesMediaUITests",
+      "ChainOfCustodyUITests/PairingNotesNavigationUITests",
+      "ChainOfCustodyUITests/PairingNotesRotationUITests",
+      "ChainOfCustodyUITests/PairingNotesSearchAndSortUITests",
+      "ChainOfCustodyUITests/PairingNotesTagManagementUITests",
+      "ChainOfCustodyUITests/PairingNotesTagPresentationUITests",
+      "ChainOfCustodyUITests/PairingNotesTagRowUITests",
+      "ChainOfCustodyUITests/PairingSettingsUITests",
+      "ChainOfCustodyUITests/RecurringEventUITests",
+      "ChainOfCustodyUITests/ScheduleDraftUITests",
+      "ChainOfCustodyUITests/ScheduleEditorUITests",
+      "ChainOfCustodyUITests/ScheduleTimeZoneUITests",
+      "ChainOfCustodyUITests/SettingsLayoutUITests",
+      "ChainOfCustodyUITests/ShareImportConversionUITests",
+      "ChainOfCustodyUITests/SharingPeopleUITests",
+      "ChainOfCustodyUITests/SubmissionUploadUITests",
+      "ChainOfCustodyUITests/TabBarBadgeUITests",
+      "ChainOfCustodyUITests/VideoFullscreenPlaybackUITests"
+    ]
+  },
+  "fixtureStates": {
+    "converted note read receipts and launch state": {
+      "readerGroups": [
+        "possibleNoteObservers"
+      ],
+      "neverReadsGroups": [
+        "calendarSnapshots"
+      ],
+      "resetBeforeReadGroups": [],
+      "rationale": "Calendar snapshot methods initialize calendar data, disable note badges and do not observe this note fixture state."
+    },
+    "note editor layout and scroll state": {
+      "readerGroups": [
+        "possibleNoteObservers"
+      ],
+      "neverReadsGroups": [
+        "calendarSnapshots"
+      ],
+      "resetBeforeReadGroups": [],
+      "rationale": "Calendar snapshot methods initialize calendar data, disable note badges and do not observe this note fixture state."
+    }
+  },
+  "helperOwnershipRules": [
+    {
+      "callers": [
+        "ChainOfCustodyUITests/NoteConvertedBlockUITests"
+      ],
+      "declarations": [
+        "NoteConvertedBlockUITests.testConvertedRowBadgesTrackSourceAndConverterVisitsIndependently",
+        "NoteConvertedBlockUITests.testParentInspectorAcknowledgesOnlyVisitedBlockActivity",
+        "NoteConvertedBlockUITests.checkConvertedRowBadges",
+        "NoteConvertedBlockUITests.checkConvertedRowReading"
+      ],
+      "rationale": "Each named calendar snapshot launches its own calendar fixture with note badges disabled. Retain all other suites for note, launch and persisted state.",
+      "source": "ChainOfCustodyUITests/NoteConversionUITests.swift",
+      "target": "ChainOfCustodyUITests",
+      "excludingGroups": [
+        "calendarSnapshots"
+      ],
+      "writesFixtureState": [
+        "converted note read receipts and launch state"
+      ]
+    },
+    {
+      "callers": [
+        "ChainOfCustodyUITests/PairingNotesEditingUITests"
+      ],
+      "declaration": "PairingNotesEditingUITests.testAddBlockButtonShrinksAndExpandsWithScrollAndTap",
+      "rationale": "Each named calendar snapshot launches its own calendar fixture with note badges disabled. Retain all other suites for note, launch and persisted state.",
+      "source": "ChainOfCustodyUITests/PairingNotesUITests.swift",
+      "target": "ChainOfCustodyUITests",
+      "excludingGroups": [
+        "calendarSnapshots"
+      ],
+      "writesFixtureState": [
+        "note editor layout and scroll state"
+      ]
+    }
+  ]
+}

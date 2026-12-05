@@ -24,9 +24,609 @@ private struct SourceRepository {
     func write(_ path: String, _ text: String) throws {
         try Data(text.utf8).write(to: root.appendingPathComponent(path))
     }
-    func commit() throws -> String {
-        _ = try git(["add", "."]); _ = try git(["commit", "-qm", "fixture"])
+    func commit(message: String = "fixture") throws -> String {
+        _ = try git(["add", "."]); _ = try git(["commit", "-qm", message])
         return try git(["rev-parse", "HEAD"])
+    }
+}
+
+@Test func ownershipChecksExportedBuildInputsAndResetDirectories() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    for directory in ["Ignored/More", "IgnoredSlash/More", "Included"] {
+        try FileManager.default.createDirectory(at: repo.root.appendingPathComponent(directory), withIntermediateDirectories: true)
+        try repo.write(directory + "/Reset.swift", "func reset() {}")
+    }
+    try repo.write(".gitattributes", "Ignored export-ignore\nIgnoredSlash/ export-ignore\n*.xcconfig export-subst\nApp.swift export-subst\n")
+    let config = "Target Inputs.xcconfig"
+    try repo.write(config, "EXCLUDED_SOURCE_FILE_NAMES = $Format:%H$.swift")
+    try repo.write("App.swift", "let identifier = \"$Format:%H$\"")
+    try repo.write("Plain.xcconfig", "SWIFT_VERSION = 6")
+    try repo.write("Subject.xcconfig", "INPUT = $Format:%s$")
+    try repo.write("BaseOnly.swift", "// $Format:%s$\n")
+    try repo.write(".git/info/attributes", "BaseOnly.swift export-subst\nwindows.bat text eol=crlf\n")
+    try repo.write("windows.bat", "@echo off\r\n")
+    let base = try repo.commit()
+    try repo.write("BaseOnly.swift", "// plain\n")
+    try repo.write("Added.swift", "struct Added {}")
+    let head = try repo.commit(message: "$Format:%s$")
+    // The working checkout is irrelevant to both pinned exports.
+    try repo.write(".gitattributes", "")
+    let cache = try XcodeBaseSourceCache(root: repo.root, base: base)
+    let headExport = repo.root.appendingPathComponent("head-export")
+    try GitChanges.export(base: head, from: repo.root, into: headExport)
+    let receipt = try CapturedGitExport.capture(root: repo.root, revision: head, baseRevision: base, source: headExport)
+    #expect(Set(receipt.revisionDependent ?? []) == [config, "App.swift", "Subject.xcconfig"])
+    #expect(Set(receipt.modified) == [config, "App.swift", "windows.bat"])
+    let evidence = try cache.ownershipEvidence(headRevision: head, capturedExport: receipt)
+    #expect(evidence.unverifiedArchiveSources == ["App.swift", "BaseOnly.swift", "Ignored/More/Reset.swift", "IgnoredSlash/More/Reset.swift"])
+    #expect(evidence.archiveBuildInputs == ["BaseOnly.swift", config, "App.swift", "Subject.xcconfig"])
+    #expect(evidence.ownershipValidationFailure(ignoringDocumentation: [], allowingAdditions: ["Added.swift"])?.contains("App.swift") == true)
+    let export = repo.root.appendingPathComponent("export")
+    try GitChanges.export(base: base, from: repo.root, into: export)
+    let archive = try cache.exportedInputs()
+    for path in ["Ignored/More/Reset.swift", "IgnoredSlash/More/Reset.swift", "Included/Reset.swift"] {
+        #expect(archive.verifies(path) == FileManager.default.fileExists(atPath: export.appendingPathComponent(path).path))
+    }
+    let settings = try String(contentsOf: export.appendingPathComponent(config), encoding: .utf8)
+    #expect(settings.contains(base))
+    try repo.write(".git/info/attributes", "* -export-subst\nIgnored -export-ignore\nIgnoredSlash/ -export-ignore\n")
+    let other = try XcodeBaseSourceCache(root: repo.root, base: base)
+    let replay = try other.ownershipEvidence(headRevision: head, capturedExport: receipt)
+    #expect(replay.archiveBuildInputs?.contains("BaseOnly.swift") == true)
+    #expect(replay.archiveBuildInputs?.contains("windows.bat") == false)
+    var legacy = receipt
+    legacy.comparison = nil
+    #expect(try other.ownershipEvidence(headRevision: head, capturedExport: legacy).archiveFailure != nil)
+    #expect(replay.archiveBuildInputs?.contains(config) == true)
+    #expect(replay.archiveBuildInputs?.contains("Subject.xcconfig") == true)
+    #expect(replay.unverifiedArchiveSources.contains("Ignored/More/Reset.swift"))
+    #expect(try other.ownershipEvidence(headRevision: head, capturedExport: nil).archiveFailure != nil)
+    let failed = CapturedGitExport.unavailable(baseRevision: base)
+    #expect(try other.ownershipEvidence(headRevision: head, capturedExport: failed).archiveFailure != nil)
+    let differentBase = try XcodeBaseSourceCache(root: repo.root, base: head)
+    #expect(try differentBase.ownershipEvidence(headRevision: head, capturedExport: receipt).archiveFailure != nil)
+    try repo.write(".git/info/attributes", "windows.bat filter=unset\nPlain.xcconfig filter=Asset.Local\nAdded.swift filter=cleanOnly\nIncluded/Reset.swift filter=processOnly\n")
+    _ = try repo.git(["config", "filter.unset.smudge", "cat"])
+    _ = try repo.git(["config", "filter.cleanOnly.clean", "cat"])
+    _ = try repo.git(["config", "filter.processOnly.process", "example"])
+    let filtered = try XcodeBaseSourceCache(root: repo.root, base: head)
+    let drivers = try filtered.exportedInputs()
+    #expect(drivers.revisionDependent.contains("windows.bat"))
+    #expect(drivers.revisionDependent.contains("Included/Reset.swift"))
+    #expect(!drivers.transformed.contains("Plain.xcconfig"))
+    #expect(!drivers.transformed.contains("Added.swift"))
+    _ = try repo.git(["config", "filter.Asset.Local.smudge", "cat"])
+    _ = try repo.git(["config", "--add", "filter.Asset.Local.smudge", ""])
+    let disabled = try XcodeBaseSourceCache(root: repo.root, base: head)
+    #expect(try !disabled.exportedInputs().transformed.contains("Plain.xcconfig"))
+    _ = try repo.git(["config", "filter.Asset.Local.required", "true"])
+    let composed = "Caf\u{00e9}", decomposed = "Cafe\u{0301}"
+    try repo.write(".git/info/attributes", "Plain.xcconfig filter=Asset.Local\nAdded.swift filter=" + composed + "\nwindows.bat filter=" + decomposed + "\n")
+    // Set the raw subsection spelling directly because some Git clients normalize argv.
+    let configFile = repo.root.appendingPathComponent(".git/config")
+    var contents = try Data(contentsOf: configFile)
+    contents.append(Data(("\n[filter \"" + decomposed + "\"]\n  smudge = cat\n").utf8))
+    try contents.write(to: configFile)
+    let required = try XcodeBaseSourceCache(root: repo.root, base: head)
+    let configured = try required.exportedInputs()
+    #expect(configured.revisionDependent.contains("Plain.xcconfig"))
+    #expect(configured.revisionDependent.contains("windows.bat"))
+    #expect(!configured.transformed.contains("Added.swift"))
+}
+
+@Test func archiveEvidencePreservesGitPathBytes() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    _ = try repo.git(["config", "core.precomposeunicode", "false"])
+    let setting = "Caf\u{00e9}.xcconfig", source = "Re\u{0301}sume.swift", converted = "literal [*]\nCaf\u{00e9}.bat"
+    try repo.write(".gitattributes", "*.xcconfig export-subst\n*.swift ident\n*.bat text eol=crlf\n")
+    try repo.write(setting, "#include? \"$Format:%s$.xcconfig\"\n")
+    try repo.write(source, "// $Id$\n")
+    try repo.write(converted, "@echo off\n")
+    let base = try repo.commit(message: "Historical")
+    try repo.write("extra", "head")
+    let head = try repo.commit(message: "$Format:%s$")
+
+    let exported = repo.root.appendingPathComponent("export")
+    try GitChanges.export(base: head, from: repo.root, into: exported)
+    // A macOS checkout can apply either argument precomposition setting to this same tree.
+    for precompose in ["true", "false"] {
+        _ = try repo.git(["config", "core.precomposeunicode", precompose])
+        let cache = try XcodeBaseSourceCache(root: repo.root, base: base)
+        #expect(try cache.content(path: source) == Data("// $Id$\n".utf8))
+        let receipt = try CapturedGitExport.capture(root: repo.root, revision: head, baseRevision: base, source: exported)
+        #expect(receipt.comparison?.buildInputs == [setting])
+        #expect(receipt.comparison?.unverifiedSources == [source])
+        // A pre-fix capture could have called these same inputs unchanged.
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(receipt)) as? [String: Any])
+        var pair = try #require(json["comparison"] as? [String: Any])
+        for version: Int? in [nil, 2, CapturedGitExport.Comparison.currentVersion + 1] {
+            pair["version"] = version
+            pair["buildInputs"] = []
+            json["comparison"] = pair
+            let legacy = try JSONDecoder().decode(CapturedGitExport.self, from: JSONSerialization.data(withJSONObject: json))
+            let replay = try cache.ownershipEvidence(headRevision: head, capturedExport: legacy)
+            #expect(replay.archiveFailure != nil && replay.archiveBuildInputs == nil)
+        }
+    }
+}
+
+@Test func archiveAuthenticatesEachRevisionsSourceBytes() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    try repo.write("Unchanged.swift", "// Café\n")
+    try repo.write("Edited.swift", "// original\n")
+    try repo.write("Converted.swift", "// Café\n")
+    try repo.write("BaseOnly.swift", "// Café\n")
+    try repo.write("Input.xcconfig", "VALUE = ¥Format:%s¥\n")
+    let base = try repo.commit(message: "historical")
+    try repo.write("Edited.swift", "// edited\n")
+    try repo.write("BaseOnly.swift", "// plain ASCII\n")
+    let head = try repo.commit(message: "¥Format:%s¥")
+    try repo.write(".git/info/attributes", """
+        Unchanged.swift working-tree-encoding=UTF-8
+        Edited.swift working-tree-encoding=US-ASCII
+        Converted.swift working-tree-encoding=ISO-8859-1
+        BaseOnly.swift working-tree-encoding=ISO-8859-1
+        Input.xcconfig working-tree-encoding=ISO646-CN export-subst
+        """)
+    let export = repo.root.appendingPathComponent("export")
+    try GitChanges.export(base: head, from: repo.root, into: export)
+    let receipt = try CapturedGitExport.capture(root: repo.root, revision: head, baseRevision: base, source: export)
+    #expect(receipt.comparison?.version == CapturedGitExport.Comparison.currentVersion)
+    #expect(receipt.comparison?.unverifiedSources == ["BaseOnly.swift", "Converted.swift"])
+    #expect(receipt.comparison?.buildInputs == ["BaseOnly.swift", "Input.xcconfig"])
+}
+
+@Test func onlyCompleteGitMarkersAffectArchiveEvidence() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    let contents = [
+        "Prefix.xcconfig": "// A dollar $ before the prefix doesn't close it: $Format:\n",
+        "Multiline.xcconfig": "$Format:first\n%H$",
+        "Binary.xcconfig": "\0$Format:%H\0$",
+        "Empty.xcconfig": "$Format:$",
+        "Encoded.xcconfig": "// $Format:%H日",
+        "Prefix.swift": "// $Identity\n// $Id:\n// $",
+        "Foreign.swift": "// $Id: other system 123 $",
+        "Later.swift": "// $Identifier followed by $Id$",
+        "Expanded.swift": "// $Id: original $",
+    ]
+    for (path, text) in contents { try repo.write(path, text) }
+    // Stage raw blobs before enabling conversions. ISO-2022-JP introduces a dollar
+    // when switching character sets, which closes the historical format marker.
+    _ = try repo.git(["add", "."])
+    try repo.write(".gitattributes", "Encoded.xcconfig working-tree-encoding=ISO-2022-JP\n")
+    _ = try repo.git(["add", ".gitattributes"])
+    _ = try repo.git(["commit", "-qm", "encoded"])
+    let base = try repo.git(["rev-parse", "HEAD"])
+    _ = try repo.git(["rm", ".gitattributes"])
+    _ = try repo.git(["commit", "-qm", "raw"])
+    let head = try repo.git(["rev-parse", "HEAD"])
+    try repo.write(".git/info/attributes", "*.xcconfig export-subst\n*.swift ident\n")
+    let output = repo.root.appendingPathComponent("archive")
+    try GitChanges.export(base: head, from: repo.root, into: output)
+    let changed = Set(try contents.filter { path, text in
+        try Data(contentsOf: output.appendingPathComponent(path)) != Data(text.utf8)
+    }.keys)
+    #expect(changed == ["Multiline.xcconfig", "Binary.xcconfig", "Empty.xcconfig", "Later.swift", "Expanded.swift"])
+    let evidence = try XcodeBaseSourceCache(root: repo.root, base: head).exportedInputs()
+    #expect(evidence.transformed == changed)
+    #expect(evidence.revisionDependent == changed.filter { $0.hasSuffix(".xcconfig") })
+    let historical = repo.root.appendingPathComponent("base-export")
+    try GitChanges.export(base: base, from: repo.root, into: historical)
+    let encoded = try Data(contentsOf: historical.appendingPathComponent("Encoded.xcconfig"))
+    #expect(encoded.range(of: Data(base.utf8)) != nil)
+    let receipt = try CapturedGitExport.capture(root: repo.root, revision: head, baseRevision: base, source: output)
+    #expect(receipt.comparison?.buildInputs?.contains("Encoded.xcconfig") == true)
+}
+
+@Test func filterDriverNamesRemainDistinctFromGitAttributeStates() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    let directory = repo.root.appendingPathComponent("Inputs")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    for name in ["A", "B", "C", "D", "E", "F", "G"] { try repo.write("Inputs/" + name, name) }
+    let baseRules = "A -filter\nB filter=unset\nC filter\nD filter=set\nE !filter\nF filter=unspecified\n"
+    try repo.write("Inputs/.gitattributes", baseRules)
+    let base = try repo.commit()
+    try repo.write("Inputs/.gitattributes", "A filter=unset\nB -filter\nC filter=set\nD filter\n")
+    let head = try repo.commit()
+    try repo.write("Inputs/.gitattributes", "* -filter\n")
+    _ = try repo.git(["add", "Inputs/.gitattributes"])
+    try repo.write("Inputs/.gitattributes", "* filter=unset\n")
+    // The original checkout's local override participates at both revisions.
+    try repo.write(".git/info/attributes", "Inputs/E filter=unspecified\n")
+    for name in ["unset", "set", "unspecified"] { _ = try repo.git(["config", "filter." + name + ".smudge", "cat"]) }
+    try repo.write("extra-attributes", "Inputs/G filter=unset\n")
+    _ = try repo.git(["config", "core.attributesFile", "extra-attributes"])
+    let index = try repo.git(["write-tree"])
+    try repo.write(".git/hooks/post-index-change", "#!/bin/sh\ntouch index-hook-ran\n")
+    try FileManager.default.setAttributes([.posixPermissions: 0o755],
+        ofItemAtPath: repo.root.appendingPathComponent(".git/hooks/post-index-change").path)
+    _ = try repo.git(["config", "core.hooksPath", ".git/hooks"])
+    let prior = try XcodeBaseSourceCache(root: repo.root, base: base).exportedInputs()
+    let current = try XcodeBaseSourceCache(root: repo.root, base: head).exportedInputs()
+    #expect(prior.revisionDependent == ["Inputs/B", "Inputs/D", "Inputs/E", "Inputs/F", "Inputs/G"])
+    #expect(current.revisionDependent == ["Inputs/A", "Inputs/C", "Inputs/E", "Inputs/G"])
+    #expect(!FileManager.default.fileExists(atPath: repo.root.appendingPathComponent("index-hook-ran").path))
+    #expect(try repo.git(["write-tree"]) == index)
+}
+
+@Test func literalSetDoesNotEnableArchiveAttributes() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    for directory in ["Kept", "Hidden"] {
+        try FileManager.default.createDirectory(at: repo.root.appendingPathComponent(directory), withIntermediateDirectories: true)
+        try repo.write(directory + "/Reset.swift", "// $Id$\n")
+    }
+    try repo.write(".gitattributes", "Kept/ export-ignore=set\nHidden/ export-ignore\n*.swift ident=set\nSettings.xcconfig export-subst=set\n")
+    try repo.write("Settings.xcconfig", "VALUE = $Format:%s$\n")
+    try repo.write("Visible.swift", "let value = 1\n")
+    let base = try repo.commit()
+    try repo.write("readme", "head")
+    let head = try repo.commit()
+    let exported = repo.root.appendingPathComponent("head-export")
+    try GitChanges.export(base: head, from: repo.root, into: exported)
+    let pair = try CapturedGitExport.capture(root: repo.root, revision: head, baseRevision: base, source: exported)
+    #expect(pair.omitted == ["Hidden/Reset.swift"] && pair.modified.isEmpty)
+    #expect(pair.comparison?.buildInputs == [])
+    #expect(pair.comparison?.unverifiedSources == ["Hidden/Reset.swift"])
+    // An unchanged blob can have a different omission at base when the attributes changed.
+    try repo.write(".gitattributes", "Kept/ export-ignore\nHidden/ export-ignore\n")
+    let hidden = try repo.commit()
+    let other = try CapturedGitExport.capture(root: repo.root, revision: head, baseRevision: hidden, source: exported)
+    #expect(other.comparison?.buildInputs?.contains("Kept/Reset.swift") == true)
+    // The excluded spelling may still resolve to a different file on disk.
+    _ = try repo.git(["config", "core.ignorecase", "false"])
+    let blob = try repo.git(["rev-parse", "HEAD:Visible.swift"])
+    _ = try repo.git(["update-index", "--add", "--cacheinfo", "100644," + blob + ",visible.swift"])
+    _ = try repo.git(["commit", "-qm", "two spellings"])
+    try repo.write(".git/info/attributes", "visible.swift export-ignore\n")
+    let revision = try repo.git(["rev-parse", "HEAD"])
+    let output = repo.root.appendingPathComponent("case-export")
+    try GitChanges.export(base: revision, from: repo.root, into: output)
+    let actual = try CapturedGitExport.capture(root: repo.root, revision: revision, baseRevision: revision, source: output)
+    #expect(actual.omitted.contains("visible.swift"))
+    #expect(!actual.omitted.contains("Visible.swift"))
+
+}
+
+@Test func archiveOmissionsOnlyChangeInputsWhenTheOtherRevisionExportsThePath() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    let ignored = repo.root.appendingPathComponent("Ignored")
+    try FileManager.default.createDirectory(at: ignored, withIntermediateDirectories: false)
+    try repo.write("Visible.swift", "struct Visible {}")
+    try repo.write("Hidden.swift", "struct Hidden {}")
+    try repo.write("Ignored/Old.swift", "struct Old {}")
+    try FileManager.default.createSymbolicLink(atPath: ignored.appendingPathComponent("old-link").path,
+                                              withDestinationPath: "../Visible.swift")
+    try repo.write(".gitattributes", "Ignored/ export-ignore\nHidden.swift export-ignore\n")
+    let base = try repo.commit()
+    _ = try repo.git(["rm", "Ignored/Old.swift", "Ignored/old-link"])
+    try FileManager.default.createDirectory(at: ignored, withIntermediateDirectories: true)
+    try repo.write("Ignored/New.swift", "struct New {}")
+    try FileManager.default.createSymbolicLink(atPath: ignored.appendingPathComponent("new-link").path,
+                                              withDestinationPath: "../Visible.swift")
+    try repo.write(".gitattributes", "Ignored/ export-ignore\nVisible.swift export-ignore\n")
+    let head = try repo.commit()
+
+    for (old, new) in [(base, head), (head, base)] {
+        let output = repo.root.appendingPathComponent(new)
+        try GitChanges.export(base: new, from: repo.root, into: output)
+        let receipt = try CapturedGitExport.capture(root: repo.root, revision: new, baseRevision: old, source: output)
+        #expect(receipt.comparison?.buildInputs == ["Hidden.swift", "Visible.swift"])
+        #expect(receipt.comparison?.unverifiedSources == ["Hidden.swift", "Ignored/New.swift", "Ignored/Old.swift", "Visible.swift"])
+    }
+    // Replay a receipt written before ignored additions were distinguished
+    // from paths present at base. A historical conversion still needs evidence.
+    let legacy = CapturedGitExport(omitted: ["Ignored/New.swift", "Visible.swift"],
+        comparison: .init(version: 3, baseRevision: base, unverifiedSources: ["Ignored/New.swift", "Visible.swift"],
+                          buildInputs: ["Ignored/New.swift", "Visible.swift", "converted.xcconfig"]))
+    let evidence = try XcodeBaseSourceCache(root: repo.root, base: base).ownershipEvidence(headRevision: head, capturedExport: legacy)
+    #expect(evidence.archiveBuildInputs == ["Visible.swift", "converted.xcconfig"])
+}
+
+@Test func ownershipAuditUsesOnlyProvenArchiveOmissionsForTreeChanges() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    let hidden = repo.root.appendingPathComponent("Hidden")
+    try FileManager.default.createDirectory(at: hidden, withIntermediateDirectories: false)
+    try repo.write(".git/info/attributes", "Hidden/ export-ignore\n")
+    try repo.write("Hidden/Removed.swift", "struct Removed {}")
+    try repo.write("Hidden/old", "moved")
+    try repo.write("Hidden/Removed.xcconfig", "VALUE = base")
+    try repo.write("Hidden/edited.xcconfig", "VALUE = before")
+    try repo.write("Hidden/type", "original")
+    try repo.write("Hidden/unchanged", "same")
+    try repo.write("Owned.swift", "struct Owned {}")
+    let base = try repo.commit()
+    _ = try repo.git(["mv", "Hidden/old", "Hidden/new"])
+    _ = try repo.git(["rm", "Hidden/Removed.swift", "Hidden/Removed.xcconfig"])
+    try repo.write("Hidden/edited.xcconfig", "VALUE = after")
+    _ = try repo.git(["rm", "Hidden/type"])
+    try FileManager.default.createSymbolicLink(atPath: hidden.appendingPathComponent("type").path, withDestinationPath: "missing")
+    try FileManager.default.createSymbolicLink(atPath: hidden.appendingPathComponent("link").path, withDestinationPath: "missing")
+    let head = try repo.commit()
+    let output = repo.root.appendingPathComponent("export")
+    try GitChanges.export(base: head, from: repo.root, into: output)
+    let original = try CapturedGitExport.capture(root: repo.root, revision: head, baseRevision: base, source: output)
+    let absent = ["Hidden/Removed.swift", "Hidden/Removed.xcconfig", "Hidden/edited.xcconfig", "Hidden/link", "Hidden/new", "Hidden/old", "Hidden/type"]
+    #expect(original.comparison?.omittedTreeChanges == absent)
+    try repo.write(".git/info/attributes", "Hidden/ -export-ignore\n")
+    let cache = try XcodeBaseSourceCache(root: repo.root, base: base)
+    let evidence = try cache.ownershipEvidence(headRevision: head, capturedExport: original)
+    #expect(evidence.failure != nil)
+    #expect(evidence.mappingReviewEvidence.ownershipValidationFailure(ignoringDocumentation: []) == nil)
+
+    let pair = try #require(original.comparison)
+    var old = original
+    old.comparison = .init(version: 3, baseRevision: base, unverifiedSources: pair.unverifiedSources, buildInputs: absent)
+    let legacy = try cache.ownershipEvidence(headRevision: head, capturedExport: old).mappingReviewEvidence
+    #expect(legacy.omittedTreeChanges == ["Hidden/new"])
+    #expect(legacy.ownershipValidationFailure(ignoringDocumentation: []) != nil)
+
+    // A visible endpoint of a rename, a real deletion or an exported link still blocks the audit.
+    for visible in ["Hidden/old", "Hidden/Removed.swift", "Hidden/Removed.xcconfig", "Hidden/link", "Hidden/edited.xcconfig", "Hidden/type"] {
+        var partial = original
+        partial.comparison?.omittedTreeChanges = absent.filter { $0 != visible }
+        let audit = try cache.ownershipEvidence(headRevision: head, capturedExport: partial).mappingReviewEvidence
+        #expect(audit.failure != nil)
+    }
+}
+
+@Test(arguments: ["hidden", "empty", "populated"])
+func replacedLeavesRequireHistoricalEvidenceOnlyForVisibleDirectories(directory: String) throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    try repo.write("File.swift", "content")
+    try FileManager.default.createSymbolicLink(atPath: repo.root.appendingPathComponent("Link.swift").path, withDestinationPath: "File.swift")
+    let visible = directory != "hidden"
+    let attribute = visible ? "-export-ignore" : "export-ignore"
+    try repo.write(".git/info/attributes", "File.swift export-ignore\nLink.swift export-ignore\nFile.swift/ \(attribute)\nLink.swift/ \(attribute)\n" +
+        (directory == "populated" ? "" : "*/child export-ignore\n"))
+    let leaves = try repo.commit()
+    _ = try repo.git(["rm", "File.swift", "Link.swift"])
+    for path in ["File.swift", "Link.swift"] {
+        try FileManager.default.createDirectory(at: repo.root.appendingPathComponent(path), withIntermediateDirectories: false)
+        try repo.write(path + "/child", path)
+    }
+    let directories = try repo.commit()
+    for (base, head) in [(leaves, directories), (directories, leaves)] {
+        let output = repo.root.appendingPathComponent(head)
+        try GitChanges.export(base: head, from: repo.root, into: output)
+        let archived = try FileManager.default.contentsOfDirectory(atPath: output.path).sorted()
+        #expect(archived == (visible && head == directories ? ["File.swift", "Link.swift"] : []))
+        var receipt = try CapturedGitExport.capture(root: repo.root, revision: head, baseRevision: base, source: output)
+        var absent = directory == "populated" ? [] : ["File.swift/child", "Link.swift/child"]
+        if !visible { absent = (absent + ["File.swift", "Link.swift"]).sorted() }
+        #expect(receipt.comparison?.omittedTreeChanges == absent)
+        let pair = try #require(receipt.comparison)
+        let cache = try XcodeBaseSourceCache(root: repo.root, base: base)
+        let audit = try cache.ownershipEvidence(headRevision: head, capturedExport: receipt).mappingReviewEvidence
+        #expect((audit.ownershipValidationFailure(ignoringDocumentation: []) != nil) == visible)
+        // Older v5 receipts captured empty directory changes but never listed
+        // a replaced leaf in omittedTreeChanges, even beneath an ignored folder.
+        receipt.comparison?.omittedTreeChanges = absent.filter { $0.hasSuffix("/child") }
+        let earlier = try cache.ownershipEvidence(headRevision: head, capturedExport: receipt).mappingReviewEvidence
+        #expect((earlier.ownershipValidationFailure(ignoringDocumentation: []) != nil) == visible)
+        #expect(earlier.omittedTreeChanges.contains("File.swift") == !visible)
+        receipt.comparison = .init(version: 3, baseRevision: base, unverifiedSources: pair.unverifiedSources, buildInputs: ["File.swift", "Link.swift"])
+        let evidence = try cache.ownershipEvidence(headRevision: head, capturedExport: receipt)
+        #expect(evidence.omittedTreeChanges.isDisjoint(with: ["File.swift", "Link.swift"]))
+        #expect(evidence.archiveBuildInputs?.isSuperset(of: ["File.swift", "Link.swift"]) == true)
+        if directory != "populated" {
+            #expect(evidence.archiveBuildInputs == ["File.swift", "Link.swift", "File.swift/", "Link.swift/"])
+        }
+    }
+}
+
+@Test func ownershipReplaysChangesToEmptyResourceDirectories() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    let resources = repo.root.appendingPathComponent("Resources")
+    for name in ["Removed", "Hidden", "Stable", "Toggled"] {
+        try FileManager.default.createDirectory(at: resources.appendingPathComponent(name), withIntermediateDirectories: true)
+        try repo.write("Resources/" + name + "/placeholder", name)
+    }
+    try repo.write("Resources/anchor", "copied resource")
+    try repo.write(".git/info/attributes", ".gitattributes export-ignore\nplaceholder export-ignore\nHidden/ export-ignore\n")
+    try repo.write(".gitattributes", "Resources/Toggled/ export-ignore\n")
+    let before = try repo.commit()
+    _ = try repo.git(["rm", "Resources/Removed/placeholder", "Resources/Hidden/placeholder", ".gitattributes"])
+    let after = try repo.commit()
+    for (base, head) in [(before, after), (after, before)] {
+        let output = repo.root.appendingPathComponent(head)
+        try GitChanges.export(base: head, from: repo.root, into: output)
+        let receipt = try CapturedGitExport.capture(root: repo.root, revision: head, baseRevision: base, source: output)
+        #expect(receipt.comparison?.buildInputs == ["Resources/Removed/", "Resources/Toggled/"])
+        let cache = try XcodeBaseSourceCache(root: repo.root, base: base)
+        for version in [3, 4, CapturedGitExport.Comparison.currentVersion] {
+            var saved = receipt
+            if version < CapturedGitExport.Comparison.currentVersion {
+                saved.comparison = .init(version: version, baseRevision: base, unverifiedSources: [], buildInputs: [],
+                                         omittedTreeChanges: receipt.comparison?.omittedTreeChanges)
+            }
+            let audit = try cache.ownershipEvidence(headRevision: head, capturedExport: saved).mappingReviewEvidence
+            #expect(audit.archiveBuildInputs?.isSuperset(of: ["Resources/Removed/", "Resources/Toggled/"]) == true)
+            #expect(audit.ownershipValidationFailure(ignoringDocumentation: []) != nil)
+        }
+    }
+}
+
+@Test func submoduleDiffConfigurationCannotHideSelectionInputs() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    try repo.write("tracked", "initial")
+    let commit = try repo.commit()
+    try repo.write(".gitmodules", "[submodule \"Fixture\"]\npath = Fixture\nurl = ../Fixture\nignore = all\n")
+    _ = try repo.git(["add", ".gitmodules"])
+    _ = try repo.git(["update-index", "--add", "--cacheinfo", "160000," + commit + ",Fixture"])
+    _ = try repo.git(["commit", "-qm", "copied fixture"])
+    let base = try repo.git(["rev-parse", "HEAD"])
+    _ = try repo.git(["update-index", "--force-remove", "Fixture"])
+    _ = try repo.git(["commit", "-qm", "removed fixture"])
+    let head = try repo.git(["rev-parse", "HEAD"])
+    _ = try repo.git(["config", "diff.submodule", "log"])
+    for setting in ["dirty", "all"] {
+        _ = try repo.git(["config", "diff.ignoreSubmodules", setting])
+        for revision: String? in [nil, head] {
+            let changes = try GitChanges.readComparison(base: base, head: revision, at: repo.root)
+            #expect(changes.map(\.path) == ["Fixture"])
+            #expect(changes.first?.absentRevision == .head)
+        }
+        let evidence = try XcodeBaseSourceCache(root: repo.root, base: base).runtimeEvidence(headRevision: head)
+        #expect(evidence.changedPaths == ["Fixture"])
+        #expect(evidence.failure?.contains("Fixture") == true)
+    }
+}
+
+@Test func exportedEmptyDirectoryRenamesPreserveGitPathSpelling() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    try repo.write("anchor", "content")
+    _ = try repo.commit()
+    let blob = try repo.git(["rev-parse", "HEAD:anchor"])
+    let original = "Caf\u{00e9}", renamed = "Cafe\u{0301}"
+    try repo.write(".git/info/attributes", "placeholder export-ignore\n")
+    var revisions: [String] = []
+    for name in [original, renamed] {
+        var records = Data()
+        if !revisions.isEmpty {
+            records.append(Data(("0 " + String(repeating: "0", count: blob.count) + "\t" + original + "/placeholder\0").utf8))
+        }
+        records.append(Data(("100644 " + blob + "\t" + name + "/placeholder\0").utf8))
+        _ = try CommandRunner.run("git", ["update-index", "-z", "--index-info"], at: repo.root, input: records)
+        _ = try repo.git(["commit", "-qm", "resource directory"])
+        revisions.append(try repo.git(["rev-parse", "HEAD"]))
+    }
+    let base = revisions[0], head = revisions[1], output = repo.root.appendingPathComponent("export")
+    try GitChanges.export(base: head, from: repo.root, into: output)
+    var receipt = try CapturedGitExport.capture(root: repo.root, revision: head, baseRevision: base, source: output)
+    #expect(receipt.comparison?.buildInputs == [original + "/"])
+    receipt.comparison = .init(version: 4, baseRevision: base, unverifiedSources: [], buildInputs: [], omittedTreeChanges: [])
+    let replay = try XcodeBaseSourceCache(root: repo.root, base: base).ownershipEvidence(headRevision: head, capturedExport: receipt)
+    #expect(replay.archiveBuildInputs == [original + "/"])
+}
+
+@Test func archiveAttributesFollowGitPathComponentsBesideCombiningCharacters() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    let parent = "Resources\u{0600}", child = "\u{0301}Flag"
+    let directory = parent + "/" + child, source = directory + "/\u{0301}Reset.swift"
+    try FileManager.default.createDirectory(at: repo.root.appendingPathComponent(directory), withIntermediateDirectories: true)
+    try repo.write(source, "struct Reset {}")
+    try repo.write(".git/info/attributes", "*.swift export-ignore\n.gitattributes export-ignore\n")
+    try repo.write(parent + "/.gitattributes", child + "/ export-ignore\n")
+    let hidden = try repo.commit()
+    try repo.write(parent + "/.gitattributes", "")
+    let visible = try repo.commit()
+    let output = repo.root.appendingPathComponent("export")
+    try GitChanges.export(base: visible, from: repo.root, into: output)
+    let receipt = try CapturedGitExport.capture(root: repo.root, revision: visible, baseRevision: hidden, source: output)
+    #expect(receipt.comparison?.buildInputs == [directory + "/"])
+    let cache = try XcodeBaseSourceCache(root: repo.root, base: hidden)
+    var legacy = receipt
+    legacy.comparison = .init(version: 4, baseRevision: hidden, unverifiedSources: [source], buildInputs: [])
+    #expect(try cache.ownershipEvidence(headRevision: visible, capturedExport: legacy).archiveBuildInputs?.contains(directory + "/") == true)
+    try repo.write(".git/info/attributes", "")
+    #expect(try cache.exportedInputs().omitted.contains(source))
+}
+
+@Test func legacySymlinkOmissionsRequireTheOriginalSealedManifest() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    try repo.write("file", "base")
+    let base = try repo.commit()
+    for link in ["hidden", "visible"] {
+        try FileManager.default.createSymbolicLink(atPath: repo.root.appendingPathComponent(link).path, withDestinationPath: "missing")
+    }
+    _ = try repo.git(["add", "hidden", "visible"])
+    _ = try repo.git(["update-index", "--add", "--cacheinfo", "160000," + base + ",module"])
+    _ = try repo.git(["commit", "-qm", "links"])
+    let head = try repo.git(["rev-parse", "HEAD"])
+    let cache = try XcodeBaseSourceCache(root: repo.root, base: head)
+    let retained = repo.root.appendingPathComponent("retained")
+    try FileManager.default.createDirectory(at: retained.appendingPathComponent("SILCapture"), withIntermediateDirectories: true)
+    let artifact = XcodeBuildArtifact(revision: head, context: [:], toolchain: "fixture", buildLogDigest: "log", buildSettingsDigest: "settings",
+        productsDirectory: retained.appendingPathComponent("DerivedData/Build/Products").path, xctestrun: "fixture", products: ["fixture": "product"])
+    let manifest = retained.appendingPathComponent("source-export.json")
+    let receipt = CapturedGitExport(comparison: .init(version: 3, baseRevision: base, unverifiedSources: [], buildInputs: ["hidden"]))
+    let data = try JSONSerialization.data(withJSONObject: ["revision": head, "files": ["visible": "symlink:missing"]])
+    try data.write(to: manifest)
+    let seal: [String: Any] = ["schemaVersion": 1, "toolchain": artifact.toolchain, "root": repo.root.path, "revision": head,
+        "buildLogDigest": "log", "buildSettingsDigest": "settings", "products": artifact.products, "manifests": [:], "inventory": [:],
+        "sourceExportDigest": XcodeGraphCache.digest(data)]
+    try JSONSerialization.data(withJSONObject: seal).write(to: retained.appendingPathComponent("SILCapture/build.json"))
+    let candidates: Set<String> = ["hidden", "visible", "module"]
+    #expect(try receipt.legacyOmittedSymlinks(among: candidates, artifact: artifact, head: cache) == ["hidden"])
+    try JSONSerialization.data(withJSONObject: ["revision": head, "files": [:]]).write(to: manifest)
+    #expect(try receipt.legacyOmittedSymlinks(among: candidates, artifact: artifact, head: cache).isEmpty)
+}
+
+@Test func submoduleArchiveVisibilityUsesDirectoryAttributesAndSurvivesReplay() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    try repo.write("tracked", "base")
+    let link = try repo.commit()
+    try repo.write(".git/info/attributes", ".gitattributes export-ignore\nElsewhere/Module/ export-ignore\nGroup/RemovedModule export-ignore\n")
+    try FileManager.default.createDirectory(at: repo.root.appendingPathComponent("Group"), withIntermediateDirectories: false)
+    try repo.write("Group/.gitattributes", "Module/ export-ignore\n")
+    _ = try repo.git(["add", "Group/.gitattributes"])
+    for path in ["Group/Module", "Elsewhere/Module", "Group/RemovedModule"] {
+        _ = try repo.git(["update-index", "--add", "--cacheinfo", "160000," + link + "," + path])
+    }
+    _ = try repo.git(["commit", "-qm", "hidden submodule"])
+    let base = try repo.git(["rev-parse", "HEAD"])
+    _ = try repo.git(["rm", "Group/.gitattributes"])
+    _ = try repo.git(["update-index", "--force-remove", "Group/RemovedModule"])
+    _ = try repo.git(["commit", "-qm", "visible submodule"])
+    let head = try repo.git(["rev-parse", "HEAD"])
+    for revision in [base, head] {
+        let directory = repo.root.appendingPathComponent(revision)
+        try GitChanges.export(base: revision, from: repo.root, into: directory)
+        #expect(FileManager.default.fileExists(atPath: directory.appendingPathComponent("Group/Module").path) == (revision == head))
+    }
+    var receipt = try CapturedGitExport.capture(root: repo.root, revision: head, baseRevision: base, source: repo.root.appendingPathComponent(head))
+    let pair = try #require(receipt.comparison)
+    #expect(pair.buildInputs == ["Group/Module"])
+    #expect(pair.omittedTreeChanges == ["Group/.gitattributes", "Group/RemovedModule"])
+    try repo.write(".git/info/attributes", "Group/Module/ -export-ignore\n")
+    let cache = try XcodeBaseSourceCache(root: repo.root, base: base)
+    for version in [3, CapturedGitExport.Comparison.currentVersion] {
+        if version == 3 {
+            receipt.comparison = .init(version: 3, baseRevision: base, unverifiedSources: [], buildInputs: ["Elsewhere/Module"], omittedTreeChanges: pair.omittedTreeChanges)
+        } else { receipt.comparison = pair }
+        let evidence = try cache.ownershipEvidence(headRevision: head, capturedExport: receipt).mappingReviewEvidence
+        #expect(evidence.archiveBuildInputs == ["Group/Module"])
+        #expect(evidence.ownershipValidationFailure(ignoringDocumentation: [])?.contains("Group/Module") == true)
+    }
+}
+
+@Test func historicalArchiveVisibilityUsesGitWithoutRunningContentFilters() throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    let directory = repo.root.appendingPathComponent("Inputs")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    try repo.write("Inputs/file", "payload")
+    try FileManager.default.createSymbolicLink(atPath: directory.appendingPathComponent("link").path,
+                                              withDestinationPath: "missing")
+    try repo.write(".gitattributes", "Inputs/ export-ignore=set\nInputs/file filter=driver\n")
+    let visible = try repo.commit()
+    try repo.write(".gitattributes", "Inputs/ export-ignore\nInputs/file filter=driver\n")
+    let hidden = try repo.commit()
+    _ = try repo.git(["config", "filter.driver.smudge", "touch filter-ran && cat"])
+    let marker = repo.root.appendingPathComponent("filter-ran")
+    for (old, new) in [(visible, hidden), (hidden, visible)] {
+        let output = repo.root.appendingPathComponent(new)
+        try GitChanges.export(base: new, from: repo.root, into: output)
+        #expect(FileManager.default.fileExists(atPath: marker.path) == (new == visible))
+        if new == visible { try FileManager.default.removeItem(at: marker) }
+        let capture = try CapturedGitExport.capture(root: repo.root, revision: new, baseRevision: old, source: output)
+        #expect(capture.comparison?.buildInputs == ["Inputs/file", "Inputs/link"])
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
     }
 }
 
@@ -61,6 +661,72 @@ private struct SourceRepository {
     #expect(graph.sources[key]?.units[index].conditionalBranch == native.units[index].conditionalBranch)
     #expect(SwiftSourceSnapshot.legacyConditionalPaths(in: graph.sources, touching: [path]).isEmpty)
     #expect(graph.sources[key]?.parserVersion == 4)
+}
+
+@Test(arguments: [59, 60, 65, 66, 73, 74, 75]) func legacyOwnershipRecoversEvidenceInUnchangedRunnerSources(_ version: Int) throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    let path = "Runner.swift", key = "UI:Runner.swift"
+    let call: String
+    switch version {
+    case 75: call = "CGDataProvider(filename: (u as URL).path)"
+    case 74: call = "CGDataProvider(url: u)"
+    default: call = "CFReadStreamCreateWithFile(nil, u)"
+    }
+    let text = """
+    let order = NSSortDescriptor(key: "testInner", ascending: true)
+    struct Choice {}
+    typealias Alias = Choice
+    extension Alias: Equatable {}
+    func request() { let method = { "GET" }; _ = method() }
+    func dispatch() { DispatchWorkItem(block: {}).perform() }
+    func reader(_ u: CFURL) { var a = [1]; a.append(contentsOf: [2]); _ = \(call) }
+    func array() { var a = [1]; a.append(contentsOf: [2]) }
+    """
+    try repo.write(path, text)
+    let head = try repo.commit()
+    var archived = SwiftSourceSnapshot.parse(text, path: path, module: "UI")
+    archived.parserVersion = version
+    archived.ownershipPredicateAudit = nil
+    archived.ownershipTypeBindings = nil
+    archived.ownershipMayLookupMethod = true
+    archived.ownershipPerformUse = nil
+    let reader = try #require(archived.units.firstIndex { $0.helperCallableName == "reader" })
+    let array = try #require(archived.units.firstIndex { $0.helperCallableName == "array" })
+    let arraySites = try #require(archived.units[array].fileObservationAppendSites)
+    if version >= 73 {
+        // The old parser classified both units as append-only, and the index
+        // recorded both Swift.Array calls at their actual source positions.
+        let oldSyntax = SwiftSourceSnapshot.parse(text.replacingOccurrences(of: call, with: "make(u)"),
+                                                  path: path, module: "UI")
+        let sites = try #require(oldSyntax.units[reader].fileObservationAppendSites)
+        archived.units[reader].fileObservationAppendSites = sites
+        archived.indexedArrayAppendSites = sites.union(arraySites)
+    }
+    var graph = XcodeTestGraph(targets: [], tests: [])
+    graph.sources[key] = archived
+    graph.mappings = .init(features: [])
+    graph.mappings?.helperOwnershipRules = [.init(target: "UI", source: "Tests.swift", declaration: "Tests.effect",
+        callers: [], sharedState: [], excluding: [], rationale: "Separate fixture.")]
+    try repo.write(path, text + " // different bytes")
+    let other = try repo.commit()
+    try graph.refreshLegacyComparisonSyntax(paths: ["Tests.swift"], revision: other, root: repo.root)
+    #expect(graph.sources[key]?.ownershipPredicateAudit?.keys == nil)
+    #expect(graph.sources[key]?.ownershipTypeBindings == nil)
+    #expect(graph.sources[key]?.ownershipMayLookupMethod == true)
+    #expect(graph.sources[key]?.ownershipPerformUse == nil)
+    try graph.refreshLegacyComparisonSyntax(paths: ["Tests.swift"], revision: head, root: repo.root)
+    #expect(graph.sources[key]?.ownershipPredicateAudit?.keys == ["testInner"])
+    let refreshed = try #require(graph.sources[key])
+    #expect(OwnershipTypeIndex([refreshed], module: "UI").conformingTypes() == ["UI.Choice"])
+    #expect(refreshed.ownershipMayLookupMethod == false)
+    #expect(refreshed.ownershipPerformUse == .workItem)
+    if version >= 73 {
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: ["Tests.swift"], repositoryModules: ["UI"])
+        #expect(inputs.record(base: nil, head: refreshed, path: path) == nil)
+        #expect(inputs.observesSource(.init(id: "reader", module: "UI", name: "reader", regions: [refreshed.units[reader].region])))
+        #expect(!inputs.observesSource(.init(id: "array", module: "UI", name: "array", regions: [refreshed.units[array].region])))
+    }
 }
 
 @Test func legacySourceKeysRequireIndependentModuleOwnership() throws {

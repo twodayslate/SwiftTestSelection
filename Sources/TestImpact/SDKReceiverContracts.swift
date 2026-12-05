@@ -9,6 +9,7 @@ import Foundation
 /// protocol dispatch on an arbitrary user type is not a trusted primitive.
 enum SDKReceiverContracts {
     static let objectBridge = "$ss27_bridgeAnythingToObjectiveCyyXlxlF"
+    static let arrayBridge = "$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF"
     static let unreachableNil = "@unreachable-literal-nil"
     // Concrete SDK values and XCTest assertions. Explicit callback references stay in the caller graph.
     static let primitives: Set<String> = [
@@ -120,7 +121,7 @@ enum SDKReceiverContracts {
         // static (extension in Foundation):Swift.Dictionary._unconditionallyBridgeFromObjectiveC(__C.NSDictionary?) -> [A : B]
         "$sSD10FoundationE36_unconditionallyBridgeFromObjectiveCySDyxq_GSo12NSDictionaryCSgFZ",
         // (extension in Foundation):Swift.Array._bridgeToObjectiveC() -> __C.NSArray
-        "$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF",
+        arrayBridge,
         // Swift.Optional.map<A, B where A1: Swift.Error, B1: ~Swift.Copyable>((A) throws(A1) -> B1) throws(A1) -> B1?
         "$sSq3mapyqd_0_Sgqd_0_xqd__YKXEqd__YKs5ErrorRd__Ri_d_0_r0_lF",
         // Swift._bridgeAnythingToObjectiveC<A>(A) -> Swift.AnyObject
@@ -154,6 +155,7 @@ enum SDKReceiverContracts {
         // These operations invoke protocols; custom substituted conformances remain unproven.
         "$sSSySSxcs25LosslessStringConvertibleRzlufC", "$sSS10describingSSx_tclufC",
         "$sSS10describingSSx_tcs23CustomStringConvertibleRzlufC",
+        "$sSS10describingSSx_tcs23CustomStringConvertibleRzs20TextOutputStreamableRzlufC",
         "$sSy10FoundationE8containsySbqd__SyRd__lF",
         "$sSy10FoundationE32localizedCaseInsensitiveContainsySbqd__SyRd__lF",
         "$sSlsSQ7ElementRpzrlE5split9separator9maxSplits25omittingEmptySubsequencesSay11SubSequenceQzGAB_SiSbtF",
@@ -174,6 +176,7 @@ enum SDKReceiverContracts {
 
     static let declarations = primitives.union(transport).union(collections).union(values)
     static let generic = transport.union(collections).union(values)
+    private static let objectiveCBridges = Set(transport.filter { $0 == objectBridge || $0.contains("bridgeToObjectiveC") })
     /// These SDK bodies can format a caught Error through runtime protocols.
     /// Default-message closures do not evaluate or catch input expressions.
     static let errorFormatting = Set(declarations.filter {
@@ -217,6 +220,235 @@ enum SDKReceiverContracts {
         "$s6XCTest24XCTAssertLessThanOrEqual___4file4lineyxyKXK_xyKXKSSyXKs12StaticStringVSutSLRzlF",
         "$s6XCTest27XCTAssertGreaterThanOrEqual___4file4lineyxyKXK_xyKXKSSyXKs12StaticStringVSutSLRzlF"
     ]
+    private static let equalityAssertions = Set(["14XCTAssertEqual", "17XCTAssertNotEqual"].map {
+        "$s6XCTest" + $0 + "___4file4lineyxyKXK_xyKXKSSyXKs12StaticStringVSutSQRzlF"
+    })
+    private static let accuracyAssertions = Set(["14XCTAssertEqual", "17XCTAssertNotEqual"].flatMap { name in
+        ["SF", "Sj"].map { "$s6XCTest" + name + "__8accuracy_4file4lineyxyKXK_xyKXKxSSyXKs12StaticStringVSut" + $0 + "RzlF" }
+    } + ["$s6XCTest26XCTAssertEqualWithAccuracy__8accuracy_4file4lineyxyKXK_xyKXKxSSyXKs12StaticStringVSutSFRzlF",
+         "$s6XCTest29XCTAssertNotEqualWithAccuracy____4file4lineyxyKXK_xyKXKxSSyXKs12StaticStringVSutSFRzlF"])
+    static let comparisonConsumers = relationalAssertions.union(equalityAssertions).union(accuracyAssertions).union([
+        "$ss3minyxx_xtSLRzlF", "$ss3maxyxx_xtSLRzlF", "$ss3minyxx_xxxdtSLRzlF", "$ss3maxyxx_xxxdtSLRzlF"
+    ])
+
+    private enum CollectionWitness {
+        case elementEquality, elementOrdering, iteration, equality, ordering, set, dictionaryKey, dictionaryEquality, collectionValue
+    }
+
+    private enum CollectionProtocol: String, CaseIterable {
+        case sequence = "ST", collection = "Sl", bidirectional = "SK", randomAccess = "Sk", mutable = "SM", rangeReplaceable = "Sm"
+
+        var prefix: String { "$s" + rawValue + "s" }
+
+        func allows(_ receiver: String) -> Bool {
+            let arrays: Set<String> = ["Array", "ArraySlice", "ContiguousArray"]
+            switch self {
+            case .sequence, .collection: return true // traversalTypes has already verified storage and range bounds.
+            case .bidirectional: return arrays.union(["String", "Substring", "Range", "ClosedRange"]).contains(receiver)
+            case .randomAccess: return arrays.union(["Range", "ClosedRange"]).contains(receiver)
+            case .mutable: return arrays.contains(receiver) || receiver == "Dictionary.Values"
+            case .rangeReplaceable: return arrays.union(["String", "Substring"]).contains(receiver)
+            }
+        }
+    }
+
+    /// Standard-library ABI substitutions identify the receiver and extension's
+    /// conformance even when an older capture contains only the symbol and its
+    /// generic apply operands. Group by those constraints, independently of the
+    /// method name (contains, firstIndex, elementsEqual, sorted, and others).
+    private static func collectionWitness(_ symbol: String) -> CollectionWitness? {
+        for requirement in CollectionProtocol.allCases where symbol.hasPrefix(requirement.prefix) {
+            let prefix = requirement.prefix
+            let extensionContext = symbol.dropFirst(prefix.count)
+            if extensionContext.hasPrefix("SQ7ElementRpzrlE") || extensionContext.hasPrefix("SH7ElementRpzrlE") { return .elementEquality }
+            if extensionContext.hasPrefix("SL7ElementRpzrlE") || extensionContext.hasPrefix("SkRzSL7ElementSTRpzrlE") { return .elementOrdering }
+            if extensionContext.hasPrefix("SkRzrlE") || extensionContext.hasPrefix("E") { return .iteration }
+        }
+        if symbol.hasPrefix("$sSD") || symbol.hasPrefix("$sSh") {
+            // Reading storage metadata does not consult stored keys or values.
+            let member = symbol.dropFirst(4)
+            if ["5countSivg", "7isEmptySbvg", "8capacitySivg", "4keysSD4KeysVyxq__Gvg",
+                "6valuesSD6ValuesVyxq__Gvg", "15minimumCapacityShyxGSi_tcfC",
+                "15minimumCapacitySDyxq_GSi_tcfC"].contains(member) { return nil }
+            if symbol.hasPrefix("$sSDsSQR") || symbol.hasPrefix("$sSDsSHR") { return .dictionaryEquality }
+            if symbol.hasPrefix("$sSD"), ["yq_Sgxc", "5index6forKey", "11removeValue6forKey",
+                "11updateValue_6forKey", "17dictionaryLiteral"].contains(where: member.hasPrefix) { return .dictionaryKey }
+            if symbol.hasPrefix("$sSh"), ["8contains", "6insert", "6remove", "2eeoi", "yShyxGqd", "10isDisjoint",
+                "5union", "9formUnion", "12intersection", "16formIntersection", "8subtract", "11subtracting"].contains(where: member.hasPrefix) { return .set }
+            // Other operations can use the value as well as the key, including
+            // its formatting witnesses. Verify every substitution in that case.
+            return .collectionValue
+        }
+        if symbol.hasPrefix("$sSn") || symbol.hasPrefix("$sSN") || symbol.hasPrefix("$sSLsE") { return .ordering }
+        if ["$sSasSQR", "$sSasSHR", "$ss10ArraySliceVsSQR", "$ss10ArraySliceVsSHR", "$ss15ContiguousArrayVsSQR",
+            "$ss15ContiguousArrayVsSHR", "$sSqsSQR", "$sSqsSHR", "$sSQsE", "$sSHsE"].contains(where: symbol.hasPrefix) {
+            return .equality
+        }
+        return nil
+    }
+
+    private static let sequenceInitializers = Set(["$sSaySayxGqd__c", "$ss10ArraySliceVyAByxGqd__c", "$ss15ContiguousArrayVyAByxGqd__c"].map {
+        $0 + "7ElementQyd__RszSTRd__lufC"
+    })
+    private static let stringSequenceInitializer = "$sSSySSxcSTRzSJ7ElementRtzlufC"
+    private static let hasherCombine = "$ss6HasherV7combineyyxSHRzlF"
+    // The element substitution does not identify the stored iterator or
+    // collection implementation. Even AnyIterator<Int>.next() can enter a
+    // project witness hidden behind the standard library's erasure box.
+    private static let erasedWitnessConsumers = [
+        "AnyHashable", "AnySequence", "AnyIterator", "AnyCollection",
+        "AnyBidirectionalCollection", "AnyRandomAccessCollection"
+    ].map { "$ss" + String($0.utf8.count) + $0 + "V" }
+    private static let unlockedFormattingConsumers = ["_print_unlocked", "_debugPrint_unlocked"].map {
+        "$ss" + String($0.utf8.count) + $0
+    }
+    private static let containerDescriptions: [String: String] = [
+        "$sSa11descriptionSSvg": "Array", "$sSa16debugDescriptionSSvg": "Array",
+        "$ss10ArraySliceV11descriptionSSvg": "ArraySlice", "$ss10ArraySliceV16debugDescriptionSSvg": "ArraySlice",
+        "$ss15ContiguousArrayV11descriptionSSvg": "ContiguousArray", "$ss15ContiguousArrayV16debugDescriptionSSvg": "ContiguousArray",
+        "$sSq16debugDescriptionSSvg": "Optional"
+    ]
+
+    static func consumesComparisonWitness(_ symbol: String) -> Bool {
+        comparisonConsumers.contains(symbol) || sequenceInitializers.contains(symbol) || symbol == stringSequenceInitializer || collectionWitness(symbol) != nil
+    }
+
+    /// Formatting can dynamically open Any and choose a runtime conformance.
+    /// A direct function reference to print is not an edge to the printed
+    /// value's TextOutputStreamable/description/reflection implementation.
+    static func consumesRuntimeWitness(_ symbol: String) -> Bool {
+        consumesComparisonWitness(symbol) || consumesFormattingWitness(symbol) || symbol == hasherCombine || objectiveCBridges.contains(symbol) ||
+            erasedWitnessConsumers.contains(where: symbol.hasPrefix) ||
+            // SDK varargs APIs erase the encoding witness into [any CVarArg].
+            // Constructing a project argument is not an edge to its encoding
+            // witness. The protocol in the ABI does not close that operand.
+            (symbol.contains("s7CVarArg") &&
+             ["$ss", "$sSS10FoundationE", "$sSo", "$s10Foundation"].contains(where: symbol.hasPrefix)) ||
+            // Foundation invokes the supplied FormatStyle/ParseStrategy inside
+            // its generic body. The value being formatted is not the callback.
+            ((symbol.hasPrefix("$s10Foundation") || symbol.contains("10FoundationE")) &&
+             (symbol.contains("9formatted") || symbol.contains("8strategy") ||
+              symbol.hasPrefix("$s10Foundation11FormatStyleP") || symbol.hasPrefix("$s10Foundation13ParseStrategyP")))
+    }
+
+    private static func consumesFormattingWitness(_ symbol: String) -> Bool {
+        containerDescriptions[symbol] != nil ||
+            unlockedFormattingConsumers.contains(where: symbol.hasPrefix) ||
+            ["$sSS10describing", "$sSS10reflecting", "$sSSySSxcs25LosslessStringConvertible",
+             "$ss26DefaultStringInterpolationV06appendC0", "$ss5print", "$ss10debugPrint",
+             "$ss4dump", "$ss6MirrorV10reflecting"].contains(where: symbol.hasPrefix)
+    }
+
+    static let comparisonBindingNames = bindingNames.union(nestedBindingNames).union(["ArraySlice", "ContiguousArray", "SystemRandomNumberGenerator", "Swift"])
+    static let dictionaryViewNames: Set<String> = ["Keys", "Values"]
+
+    private static func collectionTypeNames(_ arguments: String, for symbol: String, witness: CollectionWitness,
+                                            formattingExtensions: Set<String>?) -> Set<String>? {
+        guard let operands = typeComponents(arguments[...]), let first = operands.first else { return nil }
+        // Each SDK protocol must already have its own built-in conformance.
+        // A project can add MutableCollection to Set, or RandomAccessCollection
+        // to String, without changing the receiver's nominal SDK identity.
+        let receiverProtocol = CollectionProtocol.allCases.first { symbol.hasPrefix($0.prefix) }
+        if let receiverProtocol {
+            guard let receiver = traversalTypes(first), receiverProtocol.allows(receiver.first),
+                  CollectionProtocol.allCases.filter({ symbol.contains($0.rawValue + "Rz") })
+                    .allSatisfy({ $0.allows(receiver.first) }) else { return nil }
+        }
+        // Only constraints in the member signature introduce another operand.
+        // MutableCollection.sort() constrains Self to RandomAccessCollection.
+        let member = symbol.range(of: "rlE").map { symbol[$0.upperBound...] } ?? symbol[...]
+        let sequenceProtocols = CollectionProtocol.allCases.filter { member.contains($0.rawValue + "Rd") }
+        let sequenceOperand = !sequenceProtocols.isEmpty || member.contains("SXRd")
+        let randomOperand = member.contains("SGRd")
+        var names = Set<String>()
+        if randomOperand {
+            guard !sequenceOperand, operands.count == 2, let generator = parsedTypes(String(operands[1])),
+                  generator.parameters.count == 1,
+                  generator.parameters[0].scalar(in: ["SystemRandomNumberGenerator", "Swift.SystemRandomNumberGenerator"]) else { return nil }
+            names.formUnion(generator.names)
+        }
+        let sequences: ArraySlice<Substring>
+        switch witness {
+        case .elementEquality, .elementOrdering:
+            guard operands.count == (sequenceOperand ? 2 : 1) else { return nil }
+            sequences = operands[...]
+        case .iteration:
+            guard !sequenceOperand || operands.count >= 2 else { return nil }
+            sequences = sequenceOperand ? operands[...] : operands.prefix(1)
+        case .dictionaryKey, .dictionaryEquality, .set:
+            let stored = witness == .set ? 1 : 2
+            guard sequenceOperand ? operands.count > stored : operands.count == stored else { return nil }
+            // Key lookup never calls a value witness. Dictionary equality needs both.
+            for operand in operands.prefix(witness == .dictionaryEquality ? 2 : 1) {
+                guard let type = parsedTypes(String(operand)), type.parameters.count == 1,
+                      closedEquality(type.parameters[0]) else { return nil }
+                names.formUnion(type.names)
+            }
+            sequences = operands.dropFirst(stored)
+        case .collectionValue:
+            guard let types = parsedTypes(arguments), types.parameters.count == (symbol.hasPrefix("$sSh") ? 1 : 2),
+                  types.parameters.allSatisfy(closedEquality), formattingExtensions?.isDisjoint(with: types.names) == true else { return nil }
+            return types.names
+        case .ordering, .equality:
+            guard operands.count == 1, let types = parsedTypes(String(first)), let type = types.parameters.first,
+                  witness == .ordering ? type.scalar(in: comparableScalars) : closedEquality(type) else { return nil }
+            return types.names
+        }
+        for index in sequences.indices {
+            guard let types = traversalTypes(sequences[index], requiring: witness),
+                  (index == 0 && receiverProtocol != nil) || sequenceProtocols.allSatisfy({ $0.allows(types.first) }) else { return nil }
+            names.formUnion(types.names)
+        }
+        return names
+    }
+
+    /// These SDK implementations call a conformance without a direct SIL edge
+    /// from the caller. Its printed substitution still requires a source binding.
+    static func runtimeWitnessTypeNames(_ arguments: String, for symbol: String, formattingExtensions: Set<String>?) -> Set<String>? {
+        // Bridging Any, Error or collection elements can discover CustomNSError,
+        // LocalizedError or _ObjectiveCBridgeable inside the runtime. Reuse the
+        // closed bridge contract; erasure is not a witness proof.
+        if objectiveCBridges.contains(symbol) {
+            return allows(arguments, for: symbol) ? requiredTypeIdentities(arguments, for: symbol) : nil
+        }
+        if symbol == hasherCombine || containerDescriptions[symbol] != nil {
+            guard let types = parsedTypes(arguments), types.parameters.count == 1,
+                  closedEquality(types.parameters[0]) else { return nil }
+            let names = types.names.union(containerDescriptions[symbol].map { [$0] } ?? [])
+            guard containerDescriptions[symbol] == nil || formattingExtensions?.isDisjoint(with: names) == true else { return nil }
+            return names
+        }
+        if consumesFormattingWitness(symbol) {
+            // Erased/variadic print, debugPrint, dump and reflection have no
+            // closed generic value operand. Do not authenticate them using a
+            // stream's specialization or a type name printed as Any.
+            guard values.contains(symbol), let types = parsedTypes(arguments),
+                  valueWitnesses(types.parameters, symbol: symbol) else { return nil }
+            return types.names
+        }
+        if symbol == stringSequenceInitializer {
+            guard let operands = typeComponents(arguments[...]), operands.count == 1,
+                  let names = traversalTypes(operands[0])?.names else { return nil }
+            return names.union(["String"])
+        }
+        if sequenceInitializers.contains(symbol) {
+            // The first substitution is the result Element. Only the second
+            // supplies the iterator, including for tuples and closure elements.
+            guard let operands = typeComponents(arguments[...]), operands.count == 2 else { return nil }
+            return traversalTypes(operands[1])?.names
+        }
+        if let witness = collectionWitness(symbol) {
+            return collectionTypeNames(arguments, for: symbol, witness: witness, formattingExtensions: formattingExtensions)
+        }
+        guard let types = parsedTypes(arguments), types.parameters.count == 1, let type = types.parameters.first else { return nil }
+        // An assertion can print either value on failure. These scalar values
+        // already implement the standard text-output witness.
+        if symbol.hasPrefix("$s6XCTest"), !type.scalar(in: textOutputScalars),
+           formattingExtensions?.isDisjoint(with: types.names) != true { return nil }
+        if equalityAssertions.contains(symbol) { return closedEquality(type) ? types.names : nil }
+        if accuracyAssertions.contains(symbol) { return type.scalar(in: symbol.hasSuffix("SFRzlF") ? floating : numbers) ? types.names : nil }
+        return comparisonConsumers.contains(symbol) && type.scalar(in: comparableScalars) ? types.names : nil
+    }
 
     /// Keep nesting and argument roles: a flat set of builtin names cannot prove
     /// a conditional conformance (or distinguish Optional<Int> from Int).
@@ -305,6 +537,7 @@ enum SDKReceiverContracts {
         func one(_ names: Set<String>) -> Bool { types.count == 1 && types[0].scalar(in: names) }
         switch symbol {
         case "$sSS10describingSSx_tclufC", "$ss26DefaultStringInterpolationV06appendC0yyxlF",
+             "$sSS10describingSSx_tcs23CustomStringConvertibleRzs20TextOutputStreamableRzlufC",
              "$ss26DefaultStringInterpolationV06appendC0yyxs06CustomB11ConvertibleRzs20TextOutputStreamableRzlF":
             return one(textOutputScalars)
         case "$sSS10describingSSx_tcs23CustomStringConvertibleRzlufC",
@@ -338,35 +571,78 @@ enum SDKReceiverContracts {
 
     static func typeNames(_ arguments: String) -> Set<String>? { parsedTypes(arguments)?.names }
 
+    /// Split only at the outer type level, respecting SIL function arrows.
+    private static func typeComponents(_ text: Substring, separatedBy separator: Character = ",") -> [Substring]? {
+        guard text.utf8.count <= 4096 else { return nil }
+        var parts = [Substring](), closers = [Character](), start = text.startIndex, previous: Character?
+        for index in text.indices {
+            let c = text[index]
+            switch c {
+            case "<": closers.append(">")
+            case "[": closers.append("]")
+            case "(": closers.append(")")
+            case ">" where previous == "-": break
+            case ">", "]", ")": guard closers.popLast() == c else { return nil }
+            case separator where closers.isEmpty:
+                parts.append(text[start..<index])
+                start = text.index(after: index)
+            default: break
+            }
+            previous = c
+        }
+        guard closers.isEmpty else { return nil }
+        parts.append(text[start...])
+        return parts.allSatisfy { $0.contains { !$0.isWhitespace } } ? parts : nil
+    }
+
+    /// Only the source storage supplies an iterator. Ordering and equality also
+    /// use the element, which is the key or value for a dictionary projection.
+    private static func traversalTypes(_ operand: Substring, requiring witness: CollectionWitness = .iteration) -> Types? {
+        var type = Substring(operand.trimmingCharacters(in: .whitespaces))
+        let view = [".Keys", ".Values"].first(where: type.hasSuffix)
+        if let view { type = type.dropLast(view.count) }
+        let root: String, arguments: [Substring]
+        if type.first == "[", type.last == "]" {
+            guard let parts = typeComponents(type.dropFirst().dropLast(), separatedBy: ":"), parts.count <= 2 else { return nil }
+            root = parts.count == 2 ? "Dictionary" : "Array"
+            arguments = parts
+        } else if let open = type.firstIndex(of: "<"), type.last == ">" {
+            root = String(type[..<open])
+            guard let parts = typeComponents(type[type.index(after: open)...].dropLast()) else { return nil }
+            arguments = parts
+            switch root {
+            case "Range", "ClosedRange":
+                guard view == nil, parts.count == 1, let types = parsedTypes(String(type)),
+                      types.parameters.first?.arguments.first?.scalar(in: integers) == true else { return nil }
+                return types
+            case "Array", "ArraySlice", "ContiguousArray", "Set": guard parts.count == 1 else { return nil }
+            case "Dictionary": guard parts.count == 2 else { return nil }
+            default: return nil
+            }
+        } else {
+            guard view == nil, type == "String" || type == "Substring" else { return nil }
+            return ([String(type)], String(type), [Nominal(name: String(type))])
+        }
+        guard view == nil || root == "Dictionary" else { return nil }
+        let receiver = root + (view ?? "")
+        // A project extension can introduce its own Dictionary.Keys or Values.
+        // SIL prints the same qualified name as the standard library view.
+        var names: Set<String> = [receiver]
+        if witness == .elementOrdering || witness == .elementEquality {
+            guard root != "Dictionary" || view != nil,
+                  let element = parsedTypes(String(arguments[view == ".Values" ? 1 : 0])), element.parameters.count == 1,
+                  witness == .elementOrdering ? element.parameters[0].scalar(in: comparableScalars) : closedEquality(element.parameters[0]) else { return nil }
+            names.formUnion(element.names)
+        }
+        return (names, receiver, [Nominal(name: receiver)])
+    }
+
     private static func relevantTypes(_ arguments: String, for symbol: String) -> Types? {
         guard collections.contains(symbol) else { return parsedTypes(arguments) }
-        // Collection traversal invokes only the concrete collection's witnesses.
-        // Callback result/error substitutions may be closures or project values;
-        // their producers remain explicit edges in the caller graph.
-        var depth = 0, first = "", previous: Character?
-        var dictionary = false
-        for c in arguments {
-            if c == "," && depth == 0 { break }
-            if c == ":" && depth == 1 && first.first == "[" { dictionary = true }
-            if c == "<" || c == "[" || c == "(" { depth += 1 }
-            if (c == ">" && previous != "-") || c == "]" || c == ")" { depth -= 1 }
-            guard depth >= 0 else { return nil }
-            first.append(c); previous = c
-        }
-        first = first.trimmingCharacters(in: .whitespaces)
-        guard depth == 0, !first.isEmpty else { return nil }
-        let root: String
-        if first.first == "[", first.last == "]" { root = dictionary ? "Dictionary" : "Array" }
-        else {
-            root = String(first.prefix { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "." })
-            let rest = first.dropFirst(root.count).trimmingCharacters(in: .whitespaces)
-            guard rest.isEmpty || (rest.first == "<" && rest.last == ">" && rest.count > 2) else { return nil }
-        }
-        guard collectionRoots.contains(root) else { return nil }
-        if ["Range", "ClosedRange"].contains(root) { return parsedTypes(first) }
-        // Stored elements may themselves be closures, existentials, or project
-        // values. Standard storage iteration never invokes their conformances.
-        return ([root], root, [Nominal(name: root)])
+        // The remaining substitutions can be callbacks, thrown errors or results.
+        guard let first = typeComponents(arguments[...])?.first, let types = traversalTypes(first),
+              collectionRoots.contains(types.first) else { return nil }
+        return types
     }
 
     static func requiredTypeIdentities(_ arguments: String, for symbol: String) -> Set<String>? {

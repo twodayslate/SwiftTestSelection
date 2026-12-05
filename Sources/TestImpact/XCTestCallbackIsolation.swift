@@ -29,11 +29,16 @@ enum XCTestCallbackIsolation {
                         unownedBase: [String: SwiftSourceSnapshot]) -> String? {
         guard !current.hasUninspectedSwiftInputs() else { return "Uninspected source inputs can register XCTest callbacks" }
         let revisions = [Array(current.sources.values), Array(base.values) + Array(unownedBase.values)]
+        return blocker(revisions: revisions)
+    }
+
+    static func blocker(revisions: [[SwiftSourceSnapshot]]) -> String? {
+        let canonicalName = SDKTestHelperSyntax.canonicalName
         for sources in revisions {
             for source in sources {
                 guard source.diagnostics.isEmpty, let names = source.identifierNames,
                       source.dispatchMembers != nil, source.dispatchOverrides != nil,
-                      source.superclasses != nil, source.typeAliases != nil else {
+                      source.superclasses != nil, source.typeAliases != nil, source.ownershipElementDispatch != nil else {
                     return "Missing XCTest callback evidence; refresh source proofs"
                 }
                 if let name = observation.sorted().first(where: { names.contains($0) || names.contains("`" + $0 + "`") }) {
@@ -73,6 +78,18 @@ enum XCTestCallbackIsolation {
                 if related.contains(parts.dropLast().joined(separator: ".")),
                    let member = parts.last, !boundLifecycle.contains(String(member)) {
                     return "Unproven XCTest framework callback effects: " + declaration
+                }
+            }
+            let aliasNames: [String] = sources.flatMap { $0.typeAliases! }
+            let aliases = Set(aliasNames.compactMap { canonicalName($0).split(separator: ".").last.map { String($0) } })
+            let selectors: [String] = sources.flatMap { $0.ownershipElementDispatch?.selectors ?? [] }
+            for selector in selectors.map(canonicalName).sorted() {
+                let parts = selector.split(separator: ".").map(String.init)
+                let owner = parts.dropLast().joined(separator: ".")
+                if let type = parts.dropLast().last, let member = parts.last,
+                   owners.contains(type) || aliases.contains(type) || related.contains(where: { $0 == owner || $0.hasSuffix("." + owner) }),
+                   !boundLifecycle.contains(member) {
+                    return "Unproven XCTest Objective-C callback effects: " + selector
                 }
             }
         }

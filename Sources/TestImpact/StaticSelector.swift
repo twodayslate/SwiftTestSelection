@@ -35,6 +35,7 @@ public struct ImpactReport: Codable, Sendable {
     public var ignoredChanges: [String] = []
     public var uiMappingCoverage: UIMappingCoverage?
     public var uiConditionDecisions: [UIConditionDecision]? = nil
+    public var helperOwnershipDecisions: [HelperOwnershipDecision]? = nil
     public var helperContractDecisions: [HelperContractDecision]? = nil
     public var helperBindingReviewContext: HelperBindingReviewContext? = nil
     public var helperBindingDecisions: [HelperBindingDecision]? = nil

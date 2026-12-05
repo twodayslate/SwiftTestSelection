@@ -135,7 +135,10 @@ enum XcodeSourceOwnership {
         var sources = graph.sources
         CompilerMacroInputs.annotate(&sources, invocations: invocations, root: root, freshDerived: derived)
         guard sources.allSatisfy({ $0.value.usesUnmodeledMacroPlugin == graph.sources[$0.key]?.usesUnmodeledMacroPlugin &&
-            $0.value.indexedActor == graph.sources[$0.key]?.indexedActor }) else {
+            $0.value.indexedActor == graph.sources[$0.key]?.indexedActor &&
+            $0.value.indexedFileInitializers == graph.sources[$0.key]?.indexedFileInitializers &&
+            $0.value.indexedArrayTypeSites == graph.sources[$0.key]?.indexedArrayTypeSites &&
+            $0.value.indexedArrayAppendSites == graph.sources[$0.key]?.indexedArrayAppendSites }) else {
             return false
         }
         func boundaries(_ values: [String: [GeneratedSourceBoundary]]) -> [String: [GeneratedSourceBoundary]] {

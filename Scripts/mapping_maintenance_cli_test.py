@@ -4,6 +4,7 @@
 """Exercise read-only mapping maintenance, including partially stale features."""
 import argparse
 import json
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -60,4 +61,91 @@ with tempfile.TemporaryDirectory(prefix='mapping-review-') as directory:
         assert audit['errors'] == []
         assert audit['graphDiagnostics'] == [diagnostic]
     assert broken_graph.read_bytes() == broken_bytes and candidate.read_bytes() == proposed
+
+    repository = root / 'consumer'
+    config = repository / 'Config'
+    config.mkdir(parents=True)
+    subprocess.run(['git', 'init', '-q', repository], check=True)
+    active = config / 'policy.json'
+    active.write_bytes(proposed)
+    alias = root / 'policy-link.json'
+    alias.symlink_to(active)
+    capture = json.loads(original)
+    capture['buildArtifact'] = dict(schemaVersion=1, id='fixture', revision='HEAD', toolchain='fixture',
+        context=dict(container='project', path='Fixture.xcodeproj', scheme='Fixture',
+                     destination='fixture', mappings='Config/policy.json'),
+        buildLogDigest='log', buildSettingsDigest='settings', productsDirectory='', xctestrun='', products={})
+    graph.write_text(json.dumps(capture))
+    retained = root / 'retained'
+    seal = retained / 'SILCapture/build.json'
+    source = retained / 'source/App.swift'
+    manifest = retained / 'source-export.json'
+    settings = retained / 'build-settings.json'
+    log = retained / 'build.log'
+    depfile = retained / 'DerivedData/Build/Intermediates.noindex/Module.d'
+    retained_inputs = [seal, source, manifest, settings, log, depfile]
+    for file in retained_inputs:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b'retained input')
+    capture['buildArtifact']['productsDirectory'] = str(retained / 'DerivedData/Build/Products')
+    graph.write_text(json.dumps(capture))
+    source_alias = root / 'exported-source'
+    source_alias.symlink_to(source.parent, target_is_directory=True)
+    hardlink = root / 'same-source.swift'
+    os.link(source, hardlink)
+    for output in [*retained_inputs, source_alias / source.name, source_alias / 'missing.json',
+                   source_alias / '..' / manifest.name, hardlink]:
+        rejected = subprocess.run(command + ['--repository', str(repository), '--base', 'HEAD', '--mappings',
+                                  str(candidate), '--output', str(output)], text=True, capture_output=True)
+        assert rejected.returncode != 0 and 'Review output must differ' in rejected.stderr, (output, rejected.stderr)
+    assert all(file.read_bytes() == b'retained input' for file in retained_inputs)
+    # A manual capture may use DerivedData inside the checkout. Its parent
+    # remains a normal location for an audit report.
+    manual = root / 'manual.json'
+    manual_capture = json.loads(graph.read_bytes())
+    manual_capture['buildArtifact']['productsDirectory'] = str(repository / 'DerivedData/Build/Products')
+    manual.write_text(json.dumps(manual_capture))
+    manual_report = repository / 'reports/manual-review.json'
+    subprocess.run([command[0], 'mapping-review', '--graph', str(manual), '--output', str(manual_report)], check=True)
+    assert 'valid' in json.loads(manual_report.read_bytes())['current']
+    base_graph = root / 'base.json'
+    base_bundle = root / 'retained-base'
+    base_source = base_bundle / 'source/Historical.swift'
+    base_source.parent.mkdir(parents=True)
+    base_source.write_text('struct Historical {}')
+    base_capture = json.loads(graph.read_bytes())
+    base_capture['buildArtifact']['productsDirectory'] = str(base_bundle / 'DerivedData/Build/Products')
+    base_graph.write_text(json.dumps(base_capture))
+    paired = command + ['--repository', str(repository), '--base', 'HEAD', '--mappings', str(candidate), '--base-graph', str(base_graph)]
+    rejected = subprocess.run(paired + ['--output', str(base_source)], text=True, capture_output=True)
+    assert rejected.returncode != 0 and 'Review output must differ' in rejected.stderr
+    assert base_source.read_text() == 'struct Historical {}'
+    rejected = subprocess.run(paired + ['--changes', str(root / 'unused.json')], text=True, capture_output=True)
+    assert rejected.returncode != 0 and 'Omit --changes' in rejected.stderr
+    outputs = [active, alias]
+    case_alias = active.with_name('POLICY.json')
+    case_insensitive = case_alias.exists() and case_alias.samefile(active)
+    if case_insensitive:
+        outputs.append(case_alias)
+    for output in outputs:
+        rejected = subprocess.run(command + ['--repository', str(config), '--base', 'HEAD', '--mappings',
+                                  str(candidate), '--output', str(output)], text=True, capture_output=True)
+        assert rejected.returncode != 0 and 'Review output must differ' in rejected.stderr, rejected.stderr
+        assert active.read_bytes() == proposed
+    active.unlink()
+    directory_alias = root / 'config-link'
+    directory_alias.symlink_to(config, target_is_directory=True)
+    for output in [active, active / 'report.json', case_alias, directory_alias / case_alias.name]:
+        result = subprocess.run(command + ['--repository', str(config), '--base', 'HEAD', '--mappings',
+                                str(candidate), '--output', str(output)], text=True, capture_output=True)
+        conflicts = output == active or active in output.parents or case_insensitive
+        assert ('Review output must differ' in result.stderr) == conflicts, (output, result.stderr)
+        assert not active.exists()
+    active.symlink_to('future/policy.json')
+    for name, conflicts in [('policy.json', True), ('POLICY.json', case_insensitive), ('report.json', False)]:
+        output = config / 'future' / name
+        result = subprocess.run(command + ['--repository', str(config), '--base', 'HEAD', '--mappings',
+                                str(candidate), '--output', str(output)], text=True, capture_output=True)
+        assert ('Review output must differ' in result.stderr) == conflicts, (output, result.stderr)
+        assert active.is_symlink() and not active.exists()
 print('PASS: mapping review finds stale entries and source failures, validates repairs, and preserves inputs')

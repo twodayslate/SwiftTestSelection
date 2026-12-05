@@ -26,6 +26,9 @@ USAGE
   its tests, and retains unresolved predictions. --run executes the combined result.
   swift-test-impact mapping-review --graph FILE [--mappings PROPOSED.json]
                            [--base-graph FILE --changes FILE.json] [--output FILE]
+  swift-test-impact mapping-review --graph HEAD.json --mappings PROPOSED.json
+                           --repository DIR --base REV [--base-graph FILE] [--selection-scopes FILE]
+                           [--before-tiers FILE --after-tiers FILE] [--output FILE]
   swift-test-impact inline-audit --graph FILE [--output FILE]
   swift-test-impact inline-proposal --source FILE --module MODULE --suite CLASS
                            [--method 'testName()'] --payload FILE.json [--output FILE]
@@ -374,6 +377,77 @@ private func log(_ message: String) {
     FileHandle.standardError.write(Data((message + "\n").utf8))
 }
 
+/// A missing report or policy has no file identifier. Compare its remaining
+/// path components using the naming rules of the nearest existing ancestor.
+private struct ReviewFileLocation {
+    let ancestor: URL
+    let attributes: URLResourceValues
+    let missingComponents: [String]
+
+    init(_ url: URL) throws {
+        // Resolve directory links before interpreting "..", including for new reports.
+        var existing = URL(fileURLWithPath: "/", isDirectory: true)
+        var remaining = Array(url.pathComponents.reversed())
+        var links = 0
+        while let component = remaining.popLast() {
+            switch component {
+            case "/", ".": continue
+            case "..": existing.deleteLastPathComponent()
+            default:
+                let child = existing.appendingPathComponent(component)
+                if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: child.path) {
+                    links += 1
+                    guard links <= 40 else { throw ImpactError("Too many symbolic links in review path: " + url.path) }
+                    if target.hasPrefix("/") { existing = URL(fileURLWithPath: "/", isDirectory: true) }
+                    remaining.append(contentsOf: target.split(separator: "/").reversed().map(String.init))
+                } else { existing = child }
+            }
+        }
+        var missing: [String] = []
+        while !FileManager.default.fileExists(atPath: existing.path) {
+            missing.append(existing.lastPathComponent)
+            existing.deleteLastPathComponent()
+        }
+        ancestor = existing
+        attributes = try ancestor.resourceValues(forKeys: [.fileResourceIdentifierKey, .volumeSupportsCaseSensitiveNamesKey])
+        missingComponents = missing.reversed()
+    }
+
+    var resolvedPath: String {
+        missingComponents.reduce(ancestor) { $0.appendingPathComponent($1) }.path
+    }
+
+    /// Also protect children reached through directory aliases and existing hard links.
+    func conflictsWithContents(of directory: URL) throws -> Bool {
+        let root = try Self(directory)
+        if conflicts(with: root) { return true }
+        guard root.missingComponents.isEmpty else { return false }
+        var parent = ancestor
+        while parent.path != "/" {
+            if try root.conflicts(with: Self(parent)) { return true }
+            parent.deleteLastPathComponent()
+        }
+        if missingComponents.isEmpty,
+           (try FileManager.default.attributesOfItem(atPath: ancestor.path)[.referenceCount] as? NSNumber)?.intValue ?? 0 > 1,
+           let files = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.fileResourceIdentifierKey]) {
+            for case let file as URL in files {
+                if try conflicts(with: Self(file)) { return true }
+            }
+        }
+        return false
+    }
+
+    func conflicts(with other: Self) -> Bool {
+        let otherID = other.attributes.fileResourceIdentifier
+        guard ancestor == other.ancestor || (otherID != nil && attributes.fileResourceIdentifier?.isEqual(otherID) == true)
+        else { return false }
+        // A matching prefix would create a directory where a file belongs.
+        return zip(missingComponents, other.missingComponents).allSatisfy { left, right in
+            left == right || (attributes.volumeSupportsCaseSensitiveNames != true && left.caseInsensitiveCompare(right) == .orderedSame)
+        }
+    }
+}
+
 private func write(_ data: Data, to path: String?) throws {
     if let path {
         let url = URL(fileURLWithPath: path)
@@ -460,25 +534,70 @@ if arguments.isEmpty || arguments.contains("--help") || arguments.contains("-h")
             var cursor = 1
             while cursor < arguments.count {
                 let key = arguments[cursor]
-                guard ["--graph", "--mappings", "--base-graph", "--changes", "--output"].contains(key),
+                guard ["--graph", "--mappings", "--base-graph", "--changes", "--repository", "--base", "--selection-scopes", "--before-tiers", "--after-tiers", "--output"].contains(key),
                       values[key] == nil, cursor + 1 < arguments.count else { throw ImpactError("Invalid mapping-review option: " + key) }
                 values[key] = arguments[cursor + 1]; cursor += 2
             }
-            guard let path = values["--graph"], (values["--base-graph"] == nil) == (values["--changes"] == nil) else {
+            guard let path = values["--graph"] else { throw ImpactError("mapping-review requires --graph") }
+            if values["--repository"] == nil, (values["--base-graph"] == nil) != (values["--changes"] == nil) {
                 throw ImpactError("mapping-review requires --graph and both --base-graph/--changes for a comparison")
             }
-            if let output = values["--output"] {
-                let destination = URL(fileURLWithPath: output).standardizedFileURL.resolvingSymlinksInPath()
-                guard values.filter({ $0.key != "--output" }).values.allSatisfy({ URL(fileURLWithPath: $0).standardizedFileURL.resolvingSymlinksInPath() != destination }) else {
-                    throw ImpactError("Review output must differ from every input")
-                }
+            if values["--repository"] != nil, values["--changes"] != nil {
+                throw ImpactError("Repository-backed mapping review reads changes from Git. Omit --changes.")
             }
             func data(_ path: String) throws -> Data { try Data(contentsOf: URL(fileURLWithPath: path)) }
             let graph = try GraphArchive.decode(data(path))
-            let proposed = try values["--mappings"].map { try JSONDecoder().decode(UIFeatureMappings.self, from: data($0)) }
             let base = try values["--base-graph"].map { try GraphArchive.decode(data($0)) }
+            if let output = values["--output"] {
+                let fileOptions = ["--graph", "--mappings", "--base-graph", "--changes", "--selection-scopes", "--before-tiers", "--after-tiers"]
+                var inputs = fileOptions.compactMap { values[$0] }.map { URL(fileURLWithPath: $0) }
+                if let repository = values["--repository"], let mappings = graph.buildArtifact?.context["mappings"] {
+                    let root = try GitChanges.repositoryRoot(at: URL(fileURLWithPath: repository))
+                    inputs.append(root.appendingPathComponent(mappings))
+                }
+                let destination = try ReviewFileLocation(URL(fileURLWithPath: output))
+                values["--output"] = destination.resolvedPath
+                for artifact in [graph.buildArtifact, base?.buildArtifact].compactMap({ $0 }) {
+                    guard let workspace = artifact.retainedWorkspace else { continue }
+                    // Manual captures can use <checkout>/DerivedData too. Only an
+                    // owned bundle reserves the whole parent directory for capture.
+                    let bundle = artifact.headOnlyBuildEvidence != nil || ["complete.json", "head-graph.json"].allSatisfy {
+                        FileManager.default.fileExists(atPath: workspace.appendingPathComponent($0).path)
+                    }
+                    let directories = bundle ? [workspace] : ["source", "DerivedData", "SILCapture"].map { workspace.appendingPathComponent($0) }
+                    for directory in directories where try destination.conflictsWithContents(of: directory) {
+                        throw ImpactError("Review output must differ from retained build inputs: " + directory.path)
+                    }
+                    if !bundle {
+                        inputs += ["build.log", "build-settings.json", "source-export.json"].map { workspace.appendingPathComponent($0) }
+                    }
+                }
+                for input in inputs {
+                    if try destination.conflicts(with: ReviewFileLocation(input)) {
+                        throw ImpactError("Review output must differ from every input: " + input.path)
+                    }
+                }
+            }
+            let proposed = try values["--mappings"].map { try JSONDecoder().decode(UIFeatureMappings.self, from: data($0)) }
             let changes = try values["--changes"].map { try JSONDecoder().decode([FileChange].self, from: data($0)) }
-            let review = MappingMaintenance.review(current: graph, proposed: proposed, previous: base, changes: changes)
+            let review: MappingMaintenance
+            if let repository = values["--repository"] {
+                guard let revision = values["--base"], let proposed,
+                      (values["--before-tiers"] == nil) == (values["--after-tiers"] == nil) else {
+                    throw ImpactError("Repository-backed mapping review requires --base and --mappings. Supply execution tiers in pairs.")
+                }
+                let scopes = try values["--selection-scopes"].map { try JSONDecoder().decode(SelectionScopes.self, from: data($0)) }
+                func tiers(_ flag: String) throws -> [String: [String]]? {
+                    try values[flag].map { try JSONDecoder().decode([String: [String]].self, from: data($0)) }
+                }
+                review = try MappingMaintenance.reviewHeadOnly(graph: graph, proposed: proposed, repository: URL(fileURLWithPath: repository),
+                    base: revision, scopes: scopes, tiersBefore: tiers("--before-tiers"), tiersAfter: tiers("--after-tiers"), baseGraph: base)
+            } else {
+                guard ["--base", "--selection-scopes", "--before-tiers", "--after-tiers"].allSatisfy({ values[$0] == nil }) else {
+                    throw ImpactError("Head-only mapping review options require --repository")
+                }
+                review = MappingMaintenance.review(current: graph, proposed: proposed, previous: base, changes: changes)
+            }
             let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
             try write(encoder.encode(review), to: values["--output"])
             exit(0)

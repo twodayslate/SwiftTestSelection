@@ -168,8 +168,9 @@ extension XcodeBaseSourceCache {
         let documentation = Set(audit.documentation).filter { path in
             !owned.contains(path) && path.hasSuffix(".md") && current.mappings?.ignoredDocumentation?.contains { UIFeatureMappings.matches(path, pattern: $0) } == true
         }
-        guard evidence.buildInputPaths.isSubset(of: documentation), let basePaths = try paths(), allBaseSwiftSourcesRegular,
-              basePaths.filter({ $0.hasSuffix(".swift") }).isSubset(of: evidence.regularSourcePaths) else { return false }
+        guard evidence.buildInputPaths.isSubset(of: documentation), let baseTree = try sourceTree(),
+              !baseTree.nonRegularPaths.contains(where: { $0.hasSuffix(".swift") }),
+              Set(baseTree.regularSwiftBlobs.keys).isSubset(of: evidence.regularSourcePaths) else { return false }
         let byPath = Dictionary(grouping: current.sources, by: { $0.value.sourceIdentity(storedAs: $0.key)?.path })
         for path in evidence.changedPaths.subtracting(documentation) {
             guard FileChange.isSwiftImplementation(path), !path.contains(".xcassets/"),
@@ -178,7 +179,7 @@ extension XcodeBaseSourceCache {
             for (key, head) in files {
                 guard head.sourceBlobIDs?.contains(blob) == true, head.diagnostics.isEmpty,
                       let id = head.sourceIdentity(storedAs: key) else { return false }
-                guard basePaths.contains(path) else { continue }
+                guard baseTree.paths.contains(path) else { continue }
                 guard let old = try snapshot(path: path, module: id.module), old.diagnostics.isEmpty else { return false }
                 func imports(_ file: SwiftSourceSnapshot) -> Set<String> {
                     Set(file.units.filter { $0.kind == "import" }.map { $0.comparisonFingerprint(.diagnostic) })

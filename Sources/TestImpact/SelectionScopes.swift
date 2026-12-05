@@ -39,6 +39,7 @@ extension XcodeHeadOnlySelector {
                               baseRevision: String, headRevision: String, root: URL, mappingPath: String,
                               documentation: Set<String>, buildEvidenceFailure: String?, retainedGraphPath: String? = nil,
                               sourceCache: XcodeBaseSourceCache? = nil, digestCache: HelperBindingDigestCache? = nil,
+                              reviewPolicy: UIFeatureMappings? = nil,
                               measurement: (XcodeAnalysisEvent) -> Void = { _ in }) throws -> [ScopedImpactReport] {
         try requests.validate()
         let digestCache = digestCache?.matching(current) ?? HelperBindingDigestCache(current: current)
@@ -71,7 +72,7 @@ extension XcodeHeadOnlySelector {
             // can change the compiler invocation even when written in Swift.
             let onlyCompiledInputsOmitted = omittedInputs.isSubset(of: compiledSources)
             var source = try XcodeHeadOnlySources.read(current: current, changes: filtered, base: baseRevision, root: root,
-                mappingPath: mappingPath, cache: sourceCache, allowHistoricalCallerProofs: onlyCompiledInputsOmitted)
+                mappingPath: mappingPath, cache: sourceCache, allowHistoricalCallerProofs: onlyCompiledInputsOmitted, reviewPolicy: reviewPolicy)
             if !onlyCompiledInputsOmitted {
                 // A binary module or build setting outside the scope can remove
                 // a historical macro while leaving the import spelling unchanged.

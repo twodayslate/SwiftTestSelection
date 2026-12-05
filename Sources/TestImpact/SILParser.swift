@@ -25,6 +25,7 @@ public struct SILModule: Codable, Sendable {
 /// A deliberately conservative reader of textual SIL. It retains function
 /// references even when they only escape as values and flags indirect execution.
 public enum SILParser {
+    static let unparsedFunctionReference = "Unrecognized SIL function reference"
     /// In-memory convenience API. File consumers should use `parse(file:module:sourceRoot:)`.
     public static func parse(_ text: String, module: String, sourceRoot: URL) -> SILModule {
         let state = State(module: module, sourceRoot: sourceRoot)
@@ -297,6 +298,7 @@ public enum SILParser {
                     current = FunctionNode(id: match[0], module: module, name: pendingName.isEmpty ? match[0] : pendingName)
                     testingFactoryLines = line.hasSuffix("-> @out Test {") ? [] : nil
                     current!.captureModules = [module]
+                    current!.fileOperandCallees = []
                     current!.dynamicCallSignatures = []
                     current!.dynamicCallSites = []
                     current!.receiverErrorEffects = []
@@ -480,11 +482,29 @@ public enum SILParser {
             } else if line.containsASCII("value_metatype ") || line.containsASCII("existential_metatype ") {
                 current!.receiverTypeOrigins?.insert("dynamic")
             }
-            if line.containsASCII("function_ref "), let match = Pattern.groups(Expressions.reference, in: line) {
-                knownValues.insert(match[0])
-                current!.dependencies.insert(match[1])
-                directReferences[match[0]] = match[1]
-                if SwiftTestingDiscoveryRoots.isStringFormatting(match[1]) { pendingFormatters.insert(match[0]) }
+            if line.containsASCII("function_ref") {
+                if let match = Pattern.groups(Expressions.reference, in: line) {
+                    knownValues.insert(match[0])
+                    current!.dependencies.insert(match[1])
+                    directReferences[match[0]] = match[1]
+                    if !line.containsASCII(" : $") || !line.containsASCII(" -> ") {
+                        current!.fileOperandCallees = nil
+                    } else if line.containsASCII("URL") || line.containsASCII("Pointer<"),
+                              let type = line.range(of: " : $") {
+                        let end = line.range(of: ", loc ", range: type.upperBound..<line.endIndex)?.lowerBound ?? line.endIndex
+                        let signature = line[type.upperBound..<end]
+                        if let hasFileInput = XCTestSourceFileAccess.takesFileOperand(signature) {
+                            if hasFileInput { current!.fileOperandCallees?.insert(match[1]) }
+                        } else { current!.fileOperandCallees = nil }
+                    }
+                    if SwiftTestingDiscoveryRoots.isStringFormatting(match[1]) { pendingFormatters.insert(match[0]) }
+                } else if line.hasPrefix("%"), let assignment = line.firstIndex(of: "="),
+                          let opcode = line[line.index(after: assignment)...].split(separator: " ", maxSplits: 1).first,
+                          ["function_ref", "dynamic_function_ref", "previous_dynamic_function_ref"].contains(opcode) {
+                    // No callee identity is available for the legacy per-reference audit.
+                    current!.fileOperandCallees = nil
+                    current!.uncertainties.insert(SILParser.unparsedFunctionReference)
+                }
             }
             if line.containsASCII("apply"), let match = Expressions.genericApply.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) {
                 let text = line as NSString
@@ -557,7 +577,7 @@ public enum SILParser {
                     let signature = String(line[start.upperBound..<end.lowerBound])
                     let call = match[0] + " " + match[1] + signature
                     current!.dynamicCallSignatures?.insert(call)
-                    if ExternalHelperEffects.tracksReceiverCallSite(declaration) {
+                    if ExternalHelperEffects.tracksReceiverCallSite(declaration) || XCTestFoundationCallbacks.coders[declaration] != nil {
                         if let point = location(line), let fields = Pattern.groups(Expressions.location, in: line),
                            let column = Int(fields[2]), column > 0 {
                             current!.dynamicCallSites?.insert(call + "\t" + point.path + "\t" + String(point.startLine) + "\t" + String(column))

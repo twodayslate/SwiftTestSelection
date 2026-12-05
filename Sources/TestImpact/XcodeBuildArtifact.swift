@@ -19,6 +19,14 @@ public struct XcodeBuildArtifact: Codable, Sendable {
     public var productsDirectory: String
     public var xctestrun: String
     public var products: [String: String]
+    /// Retained bundles publish Products under DerivedData/Build beside the sealed source export.
+    package var retainedWorkspace: URL? {
+        guard productsDirectory.hasPrefix("/") else { return nil }
+        let products = URL(fileURLWithPath: productsDirectory, isDirectory: true).standardizedFileURL
+        guard products.pathComponents.suffix(3) == ["DerivedData", "Build", "Products"] else { return nil }
+        return products.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    }
+
     var macroDeclarations: CompilerMacroDeclarations? = nil
     public var helperBindingBuildFailure: String? = nil
     public var headOnlyBuildEvidence: HeadOnlyBuildEvidence? = nil
@@ -232,7 +240,7 @@ extension XcodeAnalysis {
     }
 
     func validateArtifactGraph(_ graph: XcodeTestGraph, root: URL) throws -> XcodeBuildArtifact {
-        guard [2, 3, 4].contains(graph.schemaVersion), graph.mappings?.version != 2 || graph.schemaVersion >= 3, graph.analysisKind == "xcode-sil-and-ui-mappings", graph.dependencies != nil,
+        guard graph.hasSupportedMappingSchema, graph.analysisKind == "xcode-sil-and-ui-mappings", graph.dependencies != nil,
               !graph.tests.isEmpty, let artifact = graph.buildArtifact, artifact.schemaVersion == 1,
               !artifact.id.isEmpty, !artifact.toolchain.isEmpty, artifact.context["sdkAndArchitecture"]?.isEmpty == false,
               !artifact.products.isEmpty, artifact.products[artifact.xctestrun] != nil,

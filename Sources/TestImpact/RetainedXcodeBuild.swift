@@ -71,8 +71,11 @@ enum RetainedXcodeBuild {
         do {
             let log = try String(contentsOf: logFile, encoding: .utf8)
             let source = workspace.appendingPathComponent("source")
+            let clang = XcodeResourceInputs.ClangImporter(derived: workspace.appendingPathComponent("DerivedData"))
             let evidence = try HelperBindingBuildEvidence.capture(log: log, source: source,
-                sourceInputs: ArtifactFiles.sourceInputs(log: log, directory: source), artifact: graph.buildArtifact!)
+                sourceInputs: ArtifactFiles.sourceInputs(log: log, directory: source), artifact: graph.buildArtifact!,
+                inspectClangImports: clang.record)
+            graph.buildArtifact?.headOnlyBuildEvidence?.hasOnlySystemClangInputs = clang.onlySystemInputs
             graph.buildArtifact?.helperBindingBuild = evidence
             graph.buildArtifact?.helperBindingInputs = evidence.fingerprint
             if let capture, capture.diagnostics.isEmpty, let headOnlyEvidence, headOnlyEvidence.uncertainty == nil {

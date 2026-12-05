@@ -1913,6 +1913,232 @@ ownership and diagnostic ordering. Extra staging I/O is the tradeoff; start with
 
 See [release measurements and validation](Documentation/Benchmarks/FastSelection.md).
 
+### Excluding specific tests from a UI helper fallback
+
+A consumer can add `helperOwnershipRules` to its mapping file when it has
+reviewed a helper's callers and the tests that can observe its side effects.
+Use the same rule in the base and head revisions. For example, the following
+rule describes an editor helper and one calendar test with an independent fixture.
+
+```json
+{
+  "version": 1,
+  "features": [],
+  "helperOwnershipRules": [{
+    "target": "AppUITests",
+    "source": "AppUITests/EditorTests.swift",
+    "declaration": "EditorTests.checkSelection",
+    "callers": ["AppUITests/EditorTests"],
+    "sharedState": [{
+      "name": "saved selection",
+      "observers": ["AppUITests/EditorRelaunchTests"]
+    }],
+    "excluding": ["AppUITests/CalendarTests/testToday()"],
+    "rationale": "The calendar fixture starts with its own data and never reads the editor selection."
+  }]
+}
+```
+
+`callers` and `observers` accept exact suites or method IDs. Each exclusion must
+be an exact method in the named UI target, and every compiler root for that
+method must resolve. Unlisted and newly discovered tests retain their fallback
+coverage. The consumer is responsible for identifying runtime state shared
+across tests and for reviewing this
+assertion when its fixtures or dependencies change.
+
+Use `select --head-only --retain-build` to capture the head, or `--head-graph`
+to query that capture. The rule applies to `head_only_helper_callee_effects`
+and `head_only_declaration_change` for the named member. The selector checks
+the Git comparison, build evidence, declaration, base and head references, and
+compiled callers. If one XCTest method calls another, `callers` must cover
+the entire chain, including calls present only in the base revision.
+A test can read a changed Swift file's bytes when Xcode copies the file or
+processes a folder containing it, such as an asset catalog data set. The
+selector keeps fallback coverage in both cases. The same applies when a proposed
+exclusion can read source bytes at runtime, for example with `Data(contentsOf:)`
+and `#filePath`. A helper with a `file: String = #filePath` default also
+receives its caller's path and can observe changes such as the file's size.
+A test that can launch an app through XCTest also stays selected. The app can
+read the checkout in a separate process using a path from its environment or
+bundle. The retained build has no inventory of those runtime reads.
+Clang dependency files can identify files embedded at compile
+time. Native compilation also retains coverage when an assembler could have
+read other files. An external resource path whose original target cannot be
+verified keeps fallback coverage.
+Implicit Swift calls such as `callAsFunction` and unresolved Objective-C
+selector dispatch in the UI runner retain fallback coverage. The audit checks
+both source revisions and the compiled paths from the proposed exclusions.
+Ownership exclusions also require positive effect evidence for every reachable
+external function and dynamic call. An SDK receiver or scalar return does not
+prove that a call cannot invoke a stored delegate or handler. Unknown calls
+retain fallback coverage, including consumers whose callbacks were registered
+by another test. Narrow value-operation contracts preserve ordinary literals
+and immediate collection closures; missing bodies, indirect callbacks and
+incomplete archived proof retain coverage. Archived source proof is refreshed
+only from authenticated Git blobs. XCTest observer registrations retain runner
+coverage because test events can invoke them outside a test's compiled graph.
+Swift values can retain lazy Cocoa storage. Value-operation contracts therefore
+also require a closed project class hierarchy in both runner revisions; an SDK
+subclass can supply getters invoked later by a cached String or collection.
+Runtime metadata operations invalidate that hierarchy proof. Plain geometry
+and native literal/storage construction retain their separate narrow contracts.
+Runner revisions with a project deinitializer retain fallback coverage. A
+collection operation or an erased value can run that code without a captured
+call edge; the current capture does not prove typed destruction effects.
+The same restriction applies to opaque Core Foundation and Core Graphics
+owners, Foundation no-copy buffer deallocators and pointer collections, and
+unmanaged or unsafe pointer construction in either complete runner revision.
+KVO observation handles also retain coverage: their release can invoke an
+observed object's `removeObserver` override. The check includes registration
+references, inferred handle types and Objective-C selector aliases in both
+revisions. Async stream iterators retain coverage too because destruction can
+invoke their termination handlers. Dispatch I/O channels also retain coverage:
+releasing the last reference runs the registered cleanup handler. This check
+covers Swift and Clang owner names, the C API family, aliases and constructor
+references, including Dispatch APIs re-exported by Foundation.
+Foundation file handles, pipes and stream owners retain fallback coverage as
+well. Releasing a writer can close its descriptor and invoke a separately
+registered reader callback without a captured call edge.
+Cache owners and eviction delegates also retain fallback coverage: destroying
+an `NSCache` can invoke its delegate while evicting retained entries. The check
+covers aliases, constructor references and eviction hooks in either runner
+revision, including caches erased to `Any` or stored in collections.
+Legacy map/hash-table factories, copies and callback structs also retain
+coverage, including inferred C callback structs and erased owners created by
+`NSCreateMapTable` or its zoned variant.
+Releasing an SDK object can invoke a cleanup callback registered by another
+test, even when the releasing test makes no SDK call. Plain Core Graphics
+geometry values remain supported.
+Missing declaration or identifier inventories also prevent this lifetime proof.
+Erased printing, descriptions and reflection retain coverage unless every runtime
+witness has a closed compiler operand. Hashing, erased AnyHashable operations,
+and container descriptions require the same witness checks. Erased sequence,
+iterator and collection wrappers retain coverage because their element type
+does not identify the stored implementation. Unlocked printing and SDK
+`CVarArg`, `FormatStyle` and `ParseStrategy` consumers also require callback
+coverage. Bridging Foundation objects into Swift values can invoke subclass
+accessors and retains coverage too. NSCache, Core Foundation
+object collections and toll-free-bridged value operations retain coverage
+because they can invoke project methods, including primitive accessors such
+as an `NSString` subclass's `length` getter.
+Inherited Foundation value operations, Core Graphics data-provider consumers,
+and bridges between `Error` and `NSError` require the same callback coverage.
+Foundation formatters and measurement operations retain coverage because their
+operands can contain project accessors or unit converters. Progress operations
+also retain coverage for stored cancellation, pausing and resuming handlers,
+including propagation between progress objects. The audit checks these owner
+families through dynamic calls, imported or Swift function references, and
+operand evidence for protocol witnesses and generic adapters. Older witnesses
+without operand evidence retain coverage. Registration in another test does not
+establish independence for the consumer.
+Erased `AnyObject` and generic collection bridges retain coverage unless their
+generic operands have verified SDK bridging implementations. Objective-C
+collection literals also require callback coverage for their erased elements.
+Forwarding initializers with erased arguments require both complete runner
+revisions to rule out project bridges across every runner module. Missing
+capture origins retain coverage.
+Nested XCTest execution, such as calling another case’s `defaultTestSuite.run()`,
+retains fallback coverage because XCTest discovers the nested entries at runtime.
+Taking a reference to a key-value lookup such as `value(forKey:)` also retains
+coverage because the lookup can invoke a test method by name. Foundation
+predicate formats receive the same check on both revisions. For example,
+`NSPredicate(format: "testSource == nil").evaluate(with: self)` invokes
+`testSource()` through key-value coding. Computed formats, dynamic keys such
+as `%K`, and formats outside the supported literal comparisons retain coverage.
+The audit checks the predicate supplied to `evaluate(with:)`. A predicate can
+invoke a method on a bound substitution variable even when its evaluation
+argument is an `XCUIElement`. Direct evaluations and XCTest expectations
+accept audited literal or block constructors, including `Foundation.NSPredicate`.
+For a typed array of UI conditions, the audit checks the immutable `element`
+and `predicate` fields and their memberwise initializer inputs across the runner. It also checks Foundation key-path expressions, including
+expressions evaluated inside a collection filter, and the string keys of
+`NSSortDescriptor`. A predicate passed to an XCTest expectation must have a
+visible constructor, either at the call or in an immutable local binding.
+An archived or caller-supplied predicate retains coverage. For a format such as
+`"value == %@"`, Foundation can evaluate an `NSExpression` supplied as the
+argument. The audit requires evidence that substitutions are scalar values. It checks for
+shadowed names such as `typealias String = NSPredicate` before accepting string
+formatting. It recognizes a Swift struct's own `evaluate(with:)` and collection
+methods such as `filtered(using:)`, including on structs conforming to `Sendable`. Ordinary Swift
+formatting functions can omit defaulted arguments at the call site.
+Supported members are private instance helpers or test methods in final classes.
+Swift backticks are optional when naming a declaration in the mapping.
+Calls in lazy initializers, computed properties, or other contexts that can defer
+evaluation retain coverage of the proposed exclusions. Ambiguity, escaping helper references, stale rules,
+and conflicting callers retain the fallback. A removed XCTest entry requires
+coverage of its whole surviving suite.
+
+Primary and scoped reports record each evaluated rule in
+`helperOwnershipDecisions`, including the reason and `excludedFromFallback`.
+The optional `retainedByRuntime` dictionary names each candidate kept by the compiled runtime check and gives its reason. Other candidates in the same group can still be excluded.
+An ID in `excludedFromFallback` can still appear in `selectedTests` through another
+helper, fixture, lifecycle dependency, or runtime fallback.
+
+#### Sharing reviewed groups and fixture state
+
+In version 3, helpers in the same source and target with identical callers,
+state, exclusions and rationale can share a rule. Use either `declaration` or
+a nonempty list such as `"declarations": ["Notes.seedReceipts", "Notes.clearReceipts"]`.
+Each exact member receives its own caller checks and report decision. A
+declaration may occur only once for a given source and target. Base and head
+may use different spellings of the same expanded policy.
+
+Version 3 mappings can use the existing `fixtures` dictionary to share lists
+between rules. An `excludingGroups` entry must expand to exact method IDs.
+An `observerGroups` entry inside `sharedState` may also expand to suite IDs.
+For a fixture with persistent state, name the state written by the helper and
+declare the methods whose setup isolates them from that write.
+
+```json
+{
+  "version": 3,
+  "features": [],
+  "fixtures": {
+    "calendar": ["UI/Calendar/testDay()", "UI/Calendar/testWeek()"],
+    "receiptReaders": ["UI/Notes", "UI/Calendar/testWeek()"],
+    "noReceipts": ["UI/Calendar/testDay()"],
+    "freshReceipts": ["UI/Calendar/testWeek()"]
+  },
+  "fixtureStates": {
+    "noteReceipts": {
+      "readerGroups": ["receiptReaders"],
+      "neverReadsGroups": ["noReceipts"],
+      "resetBeforeReadGroups": ["freshReceipts"],
+      "resetSources": {"UI/CalendarSetup.swift": "0f33c3cf38f48de474fbcfb2c7a431a81511be44"},
+      "rationale": "Day never opens notes. Week clears the receipt store before launching the app and reading notes."
+    }
+  },
+  "helperOwnershipRules": [{
+    "target": "UI",
+    "source": "UI/Notes.swift",
+    "declaration": "Notes.seedReceipts",
+    "callers": ["UI/Notes"],
+    "writesFixtureState": ["noteReceipts"],
+    "excludingGroups": ["calendar"],
+    "rationale": "These calendar cases have independently reviewed receipt setup."
+  }]
+}
+```
+
+A method must be explicitly listed for exclusion and have a reviewed
+`neverReadsGroups` or `resetBeforeReadGroups` entry for **every** state the
+helper writes. Reset groups contain exact reader methods whose setup resets
+the state before any observation, including across app relaunches. Pin the
+reviewed setup and reset implementation files in `resetSources` using their
+Git blob IDs (`git rev-parse HEAD:UI/CalendarSetup.swift`). Changing a pinned
+file anywhere in the comparison restores coverage for reset-dependent methods.
+Unknown
+readers and methods with unknown reset behavior keep their fallback. Direct
+callers and unconditional `sharedState` observers remain protected. The selector
+checks the compiled paths of the methods still eligible for exclusion. It
+compares expanded declarations across Git revisions and checks exact exclusions
+against the compiled head inventory. The consumer supplies the fixture lifecycle
+evidence in the rationale. A fixture name or launch argument alone establishes
+no isolation.
+
+Use [mapping review](Documentation/MappingMaintenance.md#reviewing-head-only-rules-and-execution-tiers)
+to inspect group membership and compare final execution lists.
+
 ### Independent selection scopes for execution tiers
 
 Head-only selection accepts `--selection-scopes /absolute/path/scopes.json`:

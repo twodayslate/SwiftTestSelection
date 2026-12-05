@@ -56,6 +56,98 @@ private func maintenanceGraph(value: Int = 1) -> XcodeTestGraph {
     _ = try JSONDecoder().decode(MappingMaintenance.self, from: JSONEncoder().encode(review))
 }
 
+@Test func mappingMaintenanceRequiresUniqueUISourceForOwnershipRule() throws {
+    var graph = maintenanceGraph()
+    var proposed = try #require(graph.mappings)
+    let rule = HelperOwnershipRule(target: "UI", source: "UI.swift", declaration: "Checkout.removedHelper",
+        callers: ["UI/Checkout"], sharedState: [], excluding: ["UI/Login/testLogin()"], rationale: "Independent fixtures.")
+    proposed.helperOwnershipRules = [rule]
+    let headOnly = try #require(MappingMaintenance.review(current: graph, proposed: proposed).proposed)
+    #expect(headOnly.valid)
+    #expect(headOnly.suggestions.contains { $0.contains(rule.declaration) })
+    var base = graph
+    #expect(MappingMaintenance.review(current: graph, proposed: proposed, previous: base).proposed?.valid == false)
+    base.sources["UI:UI.swift"] = .parse("class Checkout { func removedHelper() {} }", path: "UI.swift", module: "UI")
+    #expect(MappingMaintenance.review(current: graph, proposed: proposed, previous: base).proposed?.valid == true)
+    var external = base
+    external.unsupportedSourceInputs = ["UI": ["/external/Extra.swift"]]
+    let uninspected = try #require(MappingMaintenance.review(current: graph, proposed: proposed, previous: external).proposed)
+    #expect(!uninspected.valid)
+    #expect(uninspected.errors.contains { $0.contains(rule.declaration) && $0.contains("/external/Extra.swift") })
+    external.unsupportedSourceInputs = ["App": ["/external/Extra.swift"]]
+    #expect(MappingMaintenance.review(current: graph, proposed: proposed, previous: external).proposed?.valid == true)
+    base.targets[1].sourceFiles.insert("Support.swift")
+    base.targets[1].sourceFiles.insert("Aliases.swift")
+    base.sources["UI:Aliases.swift"] = .parse("typealias BaseCase = Checkout; class Other {}",
+                                             path: "Aliases.swift", module: "UI")
+    for (aliases, owner, valid) in [("", "Checkout", false), ("", "UI.Checkout", false),
+                                    ("private typealias Case = BaseCase", "Case", false),
+                                    ("typealias Case<T> = T", "Case<Checkout>", false),
+                                    ("private typealias Case = Other", "Case", true),
+                                    ("", "Int", true), ("", "Swift.Int", true),
+                                    ("typealias Int = Checkout", "Swift.Int", true),
+                                    ("enum Swift { typealias Int = Checkout }", "Swift.Int", false),
+                                    ("import struct Support.Swift", "Swift.Int", false)] {
+        base.sources["UI:Support.swift"] = .parse(aliases + "\nextension " + owner + " { func removedHelper(_ n: Int) {} }",
+                                                 path: "Support.swift", module: "UI")
+        let sibling = try #require(MappingMaintenance.review(current: graph, proposed: proposed, previous: base).proposed)
+        #expect(sibling.valid == valid, "\(owner) \(sibling.errors)")
+        #expect(sibling.errors.contains { $0.contains("Support.swift") && $0.contains(rule.declaration) } == !valid)
+    }
+    base.sources["UI:Support.swift"] = .parse("extension Checkout { func removedHelper() {} }", path: "Support.swift", module: "UI")
+    var legacy = base
+    var sibling = try #require(legacy.sources["UI:Support.swift"])
+    for index in sibling.units.indices { sibling.units[index].helperCallableName = nil }
+    legacy.sources["UI:Support.swift"] = sibling
+    let missingNames = try #require(MappingMaintenance.review(current: graph, proposed: proposed, previous: legacy).proposed)
+    #expect(!missingNames.valid)
+    #expect(missingNames.errors.contains { $0.contains("Missing member names in Support.swift") && $0.contains(rule.declaration) })
+    var moved = base
+    moved.targets[1].sourceFiles.remove(rule.source)
+    moved.sources["UI:UI.swift"] = nil
+    let conflict = try #require(MappingMaintenance.review(current: graph, proposed: proposed, previous: moved).proposed)
+    #expect(conflict.errors.contains { $0.contains("Support.swift") && $0.contains(rule.declaration) })
+    var incomplete = base
+    incomplete.sources["UI:Support.swift"] = nil
+    #expect(MappingMaintenance.review(current: graph, proposed: proposed, previous: incomplete).proposed?.valid == false)
+    base.targets[1].sourceFiles.remove("Aliases.swift")
+    base.targets[1].sourceFiles.remove("Support.swift")
+    base.sources["UI:UI.swift"] = .parse("class Checkout { func removedHelper() {}; func removedHelper(_ n: Int) {} }", path: "UI.swift", module: "UI")
+    let ambiguous = try #require(MappingMaintenance.review(current: graph, proposed: proposed, previous: base).proposed)
+    #expect(!ambiguous.valid)
+    #expect(ambiguous.errors.contains { $0.contains("Ambiguous") && $0.contains(rule.declaration) })
+    for path in ["Missing.swift", "App.swift", "UI.swift"] {
+        if path == "UI.swift" { graph.targets[0].sourceFiles.insert(path) }
+        proposed.helperOwnershipRules?[0].source = path
+        let audit = try #require(MappingMaintenance.review(current: graph, proposed: proposed).proposed)
+        #expect(!audit.valid)
+        #expect(audit.errors.contains { $0.contains(path) && $0.contains(rule.declaration) })
+    }
+    graph.targets[0].sourceFiles.remove("UI.swift")
+    graph.targets[1].productType = "com.apple.product-type.bundle.unit-test"
+    #expect(MappingMaintenance.review(current: graph, proposed: proposed).proposed?.valid == false)
+}
+
+@Test func mappingMaintenanceValidatesResetPinsAgainstCapturedHashes() throws {
+    var graph = maintenanceGraph()
+    var policy = try #require(graph.mappings)
+    policy.version = 3
+    policy.fixtures?["readers"] = ["UI/Login/testLogin()"]
+    let hashes = try #require(graph.sources["App:App.swift"]?.sourceBlobIDs)
+    let expected = try #require(hashes.first { $0.count == 40 })
+    graph.buildArtifact = .init(revision: String(repeating: "a", count: 40), context: [:], toolchain: "fixture",
+        buildLogDigest: "", buildSettingsDigest: "", productsDirectory: "", xctestrun: "", products: [:])
+    for (path, pin) in [("App.swift", expected), ("App.swift", try #require(hashes.first { $0.count == 64 })),
+                        ("Missing.swift", expected), ("App.swift", String(repeating: "0", count: 40))] {
+        policy.fixtureStates = ["login": .init(readerGroups: ["readers"], neverReadsGroups: [], resetBeforeReadGroups: ["readers"],
+            rationale: "The fixture resets before reading.", resetSources: [path: pin])]
+        let audit = try #require(MappingMaintenance.review(current: graph, proposed: policy).proposed)
+        let matches = path == "App.swift" && pin == expected
+        #expect(audit.valid == matches)
+        #expect(audit.errors.contains { $0.contains(path) && $0.contains(pin) } == !matches)
+    }
+}
+
 @Test func mappingMaintenancePreviewsWideningNarrowingAndExplainsSharedPaths() throws {
     var base = maintenanceGraph(), head = maintenanceGraph(value: 2)
     let newSuite = UIFeatureMappings.Feature(name: "new-suite", symbols: ["App.shared()"], tests: ["UI/NewSuite"])
@@ -110,4 +202,40 @@ private func maintenanceGraph(value: Int = 1) -> XcodeTestGraph {
             #expect(report.diagnostics.contains { $0.code == "incomplete_graph" && $0.message == message })
         }
     }
+}
+
+@Test func mappingReviewDistinguishesLocalScopeAndExecutionTierRemovals() throws {
+    let graph = maintenanceGraph()
+    let tests = graph.tests.sorted(), retained = tests[0], removed = tests[1], moved = tests[2]
+    var before = ImpactReport(baseRevision: "base", totalTests: 3, selectedTests: tests, explanations: [],
+        fullRunReasons: [], changedFiles: [], unreferencedChanges: [], limitations: [])
+    var after = before
+    after.selectedTests = [retained, moved]
+    after.explanations = [.init(test: retained, reason: "Independent checkout fixture", revision: "head", path: [], kind: "explicitMapping")]
+    let scope = SelectionScope(name: "regression", paths: [])
+    before.selectionScopes = [.init(scope: scope, report: before)]
+    var scoped = after
+    scoped.selectedTests = [moved]
+    scoped.explanations = []
+    after.selectionScopes = [.init(scope: scope, report: scoped)]
+    let comparison = try MappingRunComparison(before: before, after: after, candidates: Set(tests),
+        tiersBefore: ["base": [retained, moved], "regression": [moved, removed]],
+        tiersAfter: ["base": [retained], "regression": [moved]], inventory: Set(tests))
+    #expect(comparison.primary.delta.removed == [removed])
+    #expect(comparison.primary.retainedCandidates[retained]?.first?.kind == "explicitMapping")
+    #expect(comparison.scopes["regression"]?.delta.removed == [retained, removed])
+    #expect(comparison.executionTiers?["base"]?.removed == [moved])
+    #expect(comparison.finalExecution?.beforeCount == 3)
+    #expect(comparison.finalExecution?.removed == [removed])
+    #expect(comparison.retainedByExecutionTiers?[moved] == ["regression"])
+    #expect(throws: ImpactError.self) {
+        try MappingRunComparison(before: before, after: after, candidates: [], tiersBefore: [:],
+                                 tiersAfter: ["base": ["stale"]], inventory: Set(tests))
+    }
+    var proposed = try #require(graph.mappings)
+    proposed.fixtures?["checkout"] = [retained]
+    let changed = MappingMaintenance.review(current: graph, proposed: proposed)
+    #expect(changed.groupChanges?["checkout"]?.selectors.removed == ["UI/Checkout"])
+    #expect(changed.groupChanges?["checkout"]?.selectors.added == [retained])
+    #expect(changed.groupChanges?["checkout"]?.methods.removed.isEmpty == true)
 }

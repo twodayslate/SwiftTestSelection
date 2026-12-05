@@ -226,7 +226,7 @@ final class XcodeGraphCache {
 
     func load(_ identity: [String: String], onMiss: (String) -> Void = { _ in }) throws -> XcodeTestGraph? {
         try load(identity, as: XcodeTestGraph.self, onMiss: onMiss) { graph in
-            guard graph.schemaVersion == 4, graph.analysisKind == "xcode-sil-and-ui-mappings", graph.dependencies != nil,
+            guard (4...5).contains(graph.schemaVersion), graph.hasSupportedMappingSchema, graph.analysisKind == "xcode-sil-and-ui-mappings", graph.dependencies != nil,
                   !graph.tests.isEmpty, graph.buildArtifact == nil else { throw ImpactError("unsupported or incomplete graph") }
         }
     }
@@ -370,6 +370,11 @@ extension XcodeAnalysis {
             try timed("sourceExport", revision: revision) {
                 try GitChanges.export(base: revision, from: root, into: source)
             }
+            var gitExport: CapturedGitExport?
+            if headOnly && keepBuild {
+                gitExport = (try? CapturedGitExport.capture(root: root, revision: revision, baseRevision: comparison.base, source: source))
+                    ?? .unavailable(baseRevision: comparison.base)
+            }
             var options = self.options; options.path = source.appendingPathComponent(context["path"]!)
             // Resolve settings/packages before lookup. No build, enumeration, or
             // compiler extraction occurs on a hit. Locked resolution cannot float.
@@ -472,15 +477,18 @@ extension XcodeAnalysis {
             try captured?.validateFiles()
             if headOnly {
                 try timed("headBuildEvidence", revision: revision) {
-                    let evidence = try XcodeBuildEvidence(log: buildText, root: source, derived: derived, captured: captured)
+                    let evidence = try XcodeBuildEvidence(log: buildText, root: source, derived: derived, captured: captured, captureResourceDependencies: true)
                     try evidence.validate(log: buildText, boundaries: result.generatedSourceBoundaries?.values.flatMap { $0 } ?? [])
                     let compiler = try CommandRunner.run("xcrun", ["--find", "swiftc"], at: source).text.trimmingCharacters(in: .whitespacesAndNewlines)
                     let files = try XcodeBuildEvidence.repositoryInputFiles(root: source, derived: derived)
                     let proof = evidence.documentationEvidence(files: files, compiler: compiler)
                     headDocumentation = Set(proof.allowed)
                     if !proof.uncertainty.isEmpty { headBuildUncertainty = proof.uncertainty.joined(separator: "; ") }
+                    let resources = evidence.resourceInputs(settings: settings)
                     headOnlyEvidence = .init(buildLogDigest: XcodeGraphCache.digest(Data(buildText.utf8)),
-                        buildSettingsDigest: XcodeGraphCache.digest(settings), documentation: proof.allowed, uncertainty: headBuildUncertainty)
+                        buildSettingsDigest: XcodeGraphCache.digest(settings), documentation: proof.allowed, uncertainty: headBuildUncertainty,
+                        gitExport: gitExport, resourceInputs: resources?.paths, resourceCoverage: resources?.coverage,
+                        hasOnlySystemClangInputs: nil)
                 }
             }
             if keepBuild, let captured {

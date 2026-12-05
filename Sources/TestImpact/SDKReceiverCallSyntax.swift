@@ -10,6 +10,11 @@ enum SDKReceiverCallSyntax {
         evidence(in: node).shapes
     }
 
+    static func point(for token: TokenSyntax, locations: SourceLocationConverter, path: String) -> String {
+        let location = locations.location(for: token.positionAfterSkippingLeadingTrivia)
+        return path + "\t" + String(location.line) + "\t" + String(location.column)
+    }
+
     /// Collect both proofs in one token walk. Physical token positions pair
     /// labels with exact compiler uses, including same-line calls and closures.
     static func evidence(in node: Syntax, locations: SourceLocationConverter? = nil, path: String = "")
@@ -32,8 +37,7 @@ enum SDKReceiverCallSyntax {
             }
             shapes[name, default: []].insert(labels)
             if let locations {
-                let point = locations.location(for: token.positionAfterSkippingLeadingTrivia)
-                sites[path + "\t" + String(point.line) + "\t" + String(point.column)] = [name] + labels
+                sites[point(for: token, locations: locations, path: path)] = [name] + labels
             }
         }
         return (shapes, sites)
