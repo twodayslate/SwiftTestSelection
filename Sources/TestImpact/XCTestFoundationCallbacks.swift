@@ -69,6 +69,38 @@ enum XCTestFoundationCallbacks {
         return "$s10Foundation" + String(owner.count) + owner + "C" + String(method.count) + method
     }
 
+    // These owners can invoke callbacks stored in the receiver or its operands.
+    // A Progress can propagate changes to another progress object; a formatter
+    // or measurement can enter a UnitConverter hidden in a cached unit. Keep
+    // the entire owner boundary opaque rather than listing individual methods.
+    private static func ownsCallbacks(_ owner: String) -> Bool {
+        owner == "Progress" || owner == "NSProgress" || owner == "Measurement" || owner == "NSMeasurement" ||
+            owner == "Dimension" || owner == "NSDimension" || owner.hasPrefix("Unit") || owner.hasPrefix("NSUnit") ||
+            owner.hasSuffix("Formatter")
+    }
+
+    private static func ownedCallbackReference(_ symbol: String) -> Bool {
+        // Measurement's generic operations are Swift function_refs. Imported
+        // allocating/forwarding thunks and method references carry the Clang
+        // owner instead, including NSMeasurementFormatter's Swift overlays.
+        let encoded: Substring
+        if symbol.hasPrefix("$sSo") { encoded = symbol.dropFirst(4) }
+        else if symbol.hasPrefix("$s10Foundation") { encoded = symbol.dropFirst(14) }
+        else { return false }
+        let digits = encoded.prefix(while: \.isNumber)
+        guard let count = Int(digits), count > 0, encoded.count > digits.count + count else { return false }
+        let owner = encoded.dropFirst(digits.count).prefix(count)
+        let kind = encoded.dropFirst(digits.count + count).first
+        guard kind == "C" || kind == "V" else { return false }
+        return ownsCallbacks(String(owner))
+    }
+
+    private static func mentionsCallbackType(_ type: String) -> Bool {
+        // This is a veto, never a proof of SDK identity: a shadowed spelling
+        // may retain extra coverage but cannot make an exclusion safe.
+        type.split { !$0.isLetter && !$0.isNumber && $0 != "_" }.contains { ownsCallbacks(String($0)) }
+    }
+
     struct CodingSite: Codable, Hashable, Sendable {
         let call: String
         let bindings: Set<String>
@@ -198,10 +230,21 @@ enum XCTestFoundationCallbacks {
 
     static func mayInvokeCallback(_ node: FunctionNode, verifiedCodingSites sites: Set<String>, noncopyingArrays: Bool = false) -> Bool {
         if !node.dynamicDeclarations.isDisjoint(with: callbacks) { return true }
+        // Operators such as Measurement.== and < lower to protocol witnesses,
+        // losing the Foundation owner in the declaration. Inspect their
+        // metatypes and generic substitutions, including a generic project
+        // adapter whose own body only records an unconstrained T witness.
+        if node.receiverTypeOrigins?.contains(where: mentionsCallbackType) == true ||
+            node.receiverGenericCalls?.contains(where: { call in
+                let fields = call.split(separator: "\t", maxSplits: 1)
+                return fields.count == 2 && mentionsCallbackType(String(fields[1]))
+            }) == true { return true }
+        if node.dynamicCallSignatures?.contains(where: { $0.hasPrefix("witness_method ") }) == true,
+           node.receiverTypeOrigins == nil || node.receiverGenericCalls == nil { return true }
         for decl in node.dynamicDeclarations {
             let parts = decl.split(separator: ".", maxSplits: 1).map(String.init)
             guard parts.count == 2 else { continue }
-            if primitiveValueOwners.contains(parts[0]) { return true }
+            if primitiveValueOwners.contains(parts[0]) || ownsCallbacks(parts[0]) { return true }
             if codingOwners.contains(parts[0]), codingMethods.contains(parts[1]) { return true }
             if codingOwners.contains(parts[0]), parts[1] == "encode",
                mayUseArgument(" -> (Any", in: decl, node: node) { return true }
@@ -220,7 +263,7 @@ enum XCTestFoundationCallbacks {
             if coders[decl] != nil, !verifiedCoder(decl, node: node, sites: sites) { return true }
         }
         return (node.compilerReferences ?? node.dependencies).contains { symbol in
-            coreFoundationCallback(symbol) || errorBridgeSymbols.contains(where: symbol.hasPrefix) ||
+            ownedCallbackReference(symbol) || coreFoundationCallback(symbol) || errorBridgeSymbols.contains(where: symbol.hasPrefix) ||
                 // Bridging NSString/NSData/etc. into Swift can enter a
                 // subclass's primitive getters inside Foundation. The result
                 // being a Swift value does not close the input object's type.

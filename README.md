@@ -1991,6 +1991,14 @@ because they can invoke project methods, including primitive accessors such
 as an `NSString` subclass's `length` getter.
 Inherited Foundation value operations, Core Graphics data-provider consumers,
 and bridges between `Error` and `NSError` require the same callback coverage.
+Foundation formatters and measurement operations retain coverage because their
+operands can contain project accessors or unit converters. Progress operations
+also retain coverage for stored cancellation, pausing and resuming handlers,
+including propagation between progress objects. The audit checks these owner
+families through dynamic calls, imported or Swift function references, and
+operand evidence for protocol witnesses and generic adapters. Older witnesses
+without operand evidence retain coverage. Registration in another test does not
+establish independence for the consumer.
 Erased `AnyObject` and generic collection bridges retain coverage unless their
 generic operands have verified SDK bridging implementations. Objective-C
 collection literals also require callback coverage for their erased elements.

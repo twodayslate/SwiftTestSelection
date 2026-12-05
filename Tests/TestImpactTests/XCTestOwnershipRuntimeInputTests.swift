@@ -5,6 +5,134 @@ import Foundation
 import Testing
 @testable import TestImpact
 
+@Test func measurementConsumersRequireConverterCoverage() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = "Cases.swift", key = "UI:" + path
+    let source = """
+    import XCTest
+    import Foundation
+    func observeSource() { _ = try? String(contentsOfFile: #filePath, encoding: .utf8) }
+    final class Converter: UnitConverter {
+        override func baseUnitValue(fromValue value: Double) -> Double { observeSource(); return value }
+        override func value(fromBaseUnitValue value: Double) -> Double { observeSource(); return value }
+    }
+    var cached: Measurement<UnitLength>?
+    var other: Measurement<UnitLength>?
+    var cachedNumber: NSNumber?
+    func compare<T: Equatable>(_ lhs: T, _ rhs: T) -> Bool { lhs == rhs }
+    final class Cases: XCTestCase {
+        func testSeed() {
+            cached = Measurement(value: 42, unit: UnitLength(symbol: "custom", converter: Converter()))
+            other = Measurement(value: 42, unit: .meters)
+            cachedNumber = NSNumber(value: 42)
+        }
+        func testFormat() { _ = MeasurementFormatter().string(from: cached!) }
+        func testFormatFunction() {
+            let render: (Measurement<UnitLength>) -> String = MeasurementFormatter().string
+            _ = render(cached!)
+        }
+        func testConvert() { _ = cached!.converted(to: .meters) }
+        func testConvertFunction() { let convert = cached!.converted; _ = convert(.meters) }
+        func testMutate() { cached!.convert(to: .meters) }
+        func testEqual() { _ = cached! == other! }
+        func testUnequal() { _ = cached! != other! }
+        func testCompare() { _ = cached! < other! }
+        func testAdd() { _ = cached! + other! }
+        func testSubtract() { _ = cached! - other! }
+        func testGenericCompare() { _ = compare(cached!, other!) }
+        func testNumberFormat() { _ = NumberFormatter().string(from: cachedNumber!) }
+        func testNumberFormatFunction() {
+            let render: (NSNumber) -> String? = NumberFormatter().string(from:)
+            _ = render(cachedNumber!)
+        }
+        func testIndependent() { _ = CGRect.zero; _ = [1, 2].count }
+    }
+    """
+    let tests = ["Format", "FormatFunction", "Convert", "ConvertFunction", "Mutate", "Equal", "Unequal", "Compare", "Add", "Subtract", "GenericCompare", "NumberFormat", "NumberFormatFunction", "Independent", "Seed"]
+        .map { "UI/Cases/test" + $0 + "()" }
+    let consumers = Set(tests.dropLast(2))
+    let captured = try boundaryGraph([path: source], tests: tests, root: root)
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let graph = try #require(current.dependencies), snapshot = try #require(current.sources[key])
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["UI"], formattingExtensions: [])
+        try #require(inputs.record(base: snapshot, head: snapshot, path: path) == nil)
+        var legacy = graph
+        for id in legacy.functions.keys {
+            legacy.functions[id]?.compilerReferences = nil
+            legacy.functions[id]?.receiverTypeOrigins = nil
+            legacy.functions[id]?.receiverGenericCalls = nil
+        }
+        for compiled in [graph, legacy] {
+            for test in consumers {
+                #expect(XCTestSelectorDispatch.compilerBlocker(for: test, graph: compiled, fileInputs: inputs) != nil, "\(test)")
+            }
+            #expect(XCTestSelectorDispatch.compilerBlocker(for: tests[tests.count - 2], graph: compiled, fileInputs: inputs) == nil)
+        }
+        let evidence = HeadOnlyRuntimeSourceEvidence(baseRevision: "base", headRevision: "head", changedPaths: [path],
+            sourcePaths: [path], regularSourcePaths: [path], sourceBlobIDs: [path: try #require(snapshot.sourceBlobIDs?.first)],
+            structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
+        var retained: [String: String] = [:]
+        #expect(XCTestSelectorDispatch.blocker(module: "UI", current: current, base: current.sources, evidence: evidence,
+            names: ["oldHelper"], excluded: Set(tests.dropLast()), retainedByRuntime: &retained) == nil)
+        #expect(Set(retained.keys) == consumers)
+    }
+}
+
+@Test func progressConsumersRetainStoredHandlers() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = "Cases.swift", key = "UI:" + path
+    let source = """
+    import XCTest
+    import Foundation
+    func observeSource() { _ = try? String(contentsOfFile: #filePath, encoding: .utf8) }
+    var cached: Progress?
+    final class Cases: XCTestCase {
+        func testSeed() {
+            cached = Progress(totalUnitCount: 1)
+            cached!.cancellationHandler = { observeSource() }
+            cached!.pausingHandler = { observeSource() }
+            cached!.resumingHandler = { observeSource() }
+        }
+        func testCancel() { cached!.cancel() }
+        func testCancelFunction() { let cancel = cached!.cancel; cancel() }
+        func testPause() { cached!.pause() }
+        func testPauseFunction() { let pause = cached!.pause; pause() }
+        func testResume() { cached!.resume() }
+        func testResumeFunction() { let resume = cached!.resume; resume() }
+        func testChild() { cached!.addChild(Progress(totalUnitCount: 1), withPendingUnitCount: 1) }
+        func testIndependent() { _ = [1, 2].count }
+    }
+    """
+    let tests = ["Cancel", "CancelFunction", "Pause", "PauseFunction", "Resume", "ResumeFunction", "Child", "Independent", "Seed"]
+        .map { "UI/Cases/test" + $0 + "()" }
+    let consumers = Set(tests.dropLast(2))
+    let captured = try boundaryGraph([path: source], tests: tests, root: root)
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let graph = try #require(current.dependencies), snapshot = try #require(current.sources[key])
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["UI"], formattingExtensions: [])
+        try #require(inputs.record(base: snapshot, head: snapshot, path: path) == nil)
+        var legacy = graph
+        for id in legacy.functions.keys { legacy.functions[id]?.compilerReferences = nil }
+        for compiled in [graph, legacy] {
+            for test in consumers {
+                #expect(XCTestSelectorDispatch.compilerBlocker(for: test, graph: compiled, fileInputs: inputs) != nil, "\(test)")
+            }
+            #expect(XCTestSelectorDispatch.compilerBlocker(for: tests[7], graph: compiled, fileInputs: inputs) == nil)
+        }
+        let evidence = HeadOnlyRuntimeSourceEvidence(baseRevision: "base", headRevision: "head", changedPaths: [path],
+            sourcePaths: [path], regularSourcePaths: [path], sourceBlobIDs: [path: try #require(snapshot.sourceBlobIDs?.first)],
+            structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
+        var retained: [String: String] = [:]
+        #expect(XCTestSelectorDispatch.blocker(module: "UI", current: current, base: current.sources, evidence: evidence,
+            names: ["oldHelper"], excluded: Set(tests.dropLast()), retainedByRuntime: &retained) == nil)
+        #expect(Set(retained.keys) == consumers)
+    }
+}
+
 @Test func foundationPointerCleanupRequiresRunnerLifetimeCoverage() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
