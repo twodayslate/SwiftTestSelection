@@ -5,8 +5,8 @@ import Foundation
 import SwiftParser
 import SwiftSyntax
 
-/// These SDK entry points can invoke user code without a call edge to the
-/// copying, hashing, equality, localized error, operation or coding implementation.
+/// These SDK entry points can invoke project callbacks without a captured
+/// call edge to the observer, override or protocol implementation.
 enum XCTestFoundationCallbacks {
     static let coders = ["JSONDecoder.decode": "JSONDecoder", "JSONEncoder.encode": "JSONEncoder",
                          "PropertyListDecoder.decode": "PropertyListDecoder", "PropertyListEncoder.encode": "PropertyListEncoder"]
@@ -14,6 +14,9 @@ enum XCTestFoundationCallbacks {
     private static let callbacks: Set<String> = [
         "NSObject.copy", "NSObject.mutableCopy", "NSCopying.copy", "NSMutableCopying.mutableCopy",
         "Operation.start", "Operation.main", "BlockOperation.main", "OperationQueue.addOperation", "OperationQueue.addOperations",
+        // Posting can enter observers registered by a separate test root.
+        "NotificationCenter.post", "NotificationQueue.enqueue",
+        "DistributedNotificationCenter.post", "DistributedNotificationCenter.postNotificationName",
         "NSKeyedArchiver.archivedData", "NSKeyedArchiver.archiveRootObject", "NSKeyedUnarchiver.unarchiveObject",
         "NSKeyedUnarchiver.unarchivedObject", "NSKeyedUnarchiver.unarchiveTopLevelObjectWithData"
     ]
@@ -238,7 +241,7 @@ enum XCTestFoundationCallbacks {
     /// Clang-imported calls are function_refs, so checking only
     /// dynamicDeclarations misses these callbacks, including CFStringGetLength.
     /// Foundation and XCTest can re-export these APIs without an explicit CF import.
-    /// Core Graphics consumers also dispatch through their CFData operand.
+    /// Core Graphics consumers also dispatch through CFData and CFString operands.
     private static func coreFoundationCallback(_ symbol: String) -> Bool {
         let name: Substring
         if symbol.hasPrefix("$sSo") {
@@ -251,7 +254,8 @@ enum XCTestFoundationCallbacks {
             ["CFArray", "CFBag", "CFBinaryHeap", "CFDictionary", "CFSet", "CFTree",
              "CFString", "CFAttributedString", "CFData", "CFDate", "CFNumber", "CFBoolean",
              "CFCharacterSet", "CFCalendar", "CFLocale", "CFTimeZone", "CFURL", "CFError",
-             "CFReadStream", "CFWriteStream", "CFRunLoopTimer", "CGDataProvider", "CGColorSpace"].contains(where: name.hasPrefix)
+             "CFReadStream", "CFWriteStream", "CFRunLoopTimer", "CFNotificationCenter",
+             "CGDataProvider", "CGColorSpace", "CGFont"].contains(where: name.hasPrefix)
     }
 
     private static func signatures(for declaration: String, in node: FunctionNode) -> Set<String> {

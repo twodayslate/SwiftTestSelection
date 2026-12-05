@@ -426,6 +426,90 @@ import Testing
     }
 }
 
+@Test func cachedNotificationAndFontConsumersRetainCallbacks() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = """
+    import XCTest
+    import CoreGraphics
+    func observeSource() { _ = try? String(contentsOfFile: #filePath, encoding: .utf8) }
+    final class SourceString: NSString {
+        override var length: Int { observeSource(); return 5 }
+        override func character(at index: Int) -> unichar { observeSource(); return Array("Arial".utf16)[index] }
+    }
+    let reviewName = Notification.Name("ReviewCallback")
+    var observer: NSObjectProtocol?
+    var cachedText: NSString?
+    var cachedCFName: CFNotificationName?
+    final class Cases: XCTestCase {
+        func testSeed() {
+            cachedText = SourceString()
+            cachedCFName = CFNotificationName(rawValue: reviewName.rawValue as CFString)
+            observer = NotificationCenter.default.addObserver(forName: reviewName, object: nil, queue: nil) { _ in observeSource() }
+            CFNotificationCenterAddObserver(CFNotificationCenterGetLocalCenter(), nil, { _, _, _, _, _ in observeSource() },
+                cachedCFName!.rawValue, nil, .deliverImmediately)
+        }
+        func testPost() { NotificationCenter.default.post(name: reviewName, object: nil) }
+        func testNotification() { NotificationCenter.default.post(Notification(name: reviewName)) }
+        func testPostFunction() { let post = NotificationCenter.default.post(name:object:); post(reviewName, nil) }
+        func testQueue() { NotificationQueue.default.enqueue(Notification(name: reviewName), postingStyle: .now) }
+        func testCFPost() {
+            if let name = cachedCFName {
+                CFNotificationCenterPostNotification(CFNotificationCenterGetLocalCenter(), name, nil, nil, true)
+            }
+        }
+        func testDistributedPost() {
+            DistributedNotificationCenter.default().postNotificationName(reviewName, object: nil, userInfo: nil, deliverImmediately: true)
+        }
+        func testFont() { if let text = cachedText { _ = CGFont(unsafeBitCast(text, to: CFString.self)) } }
+        func testFontFunction() {
+            let create: (CFString) -> CGFont? = CGFont.init
+            if let text = cachedText { _ = create(unsafeBitCast(text, to: CFString.self)) }
+        }
+        func testIndependent() { _ = NotificationCenter.default; _ = CGAffineTransform.identity; _ = [1, 2].count }
+    }
+    """
+    let path = "Cases.swift", key = "UI:" + path
+    let methods = ["Post", "Notification", "PostFunction", "Queue", "CFPost", "DistributedPost", "Font", "FontFunction", "Independent", "Seed"]
+    let tests = methods.map { "UI/Cases/test" + $0 + "()" }
+    let consumers = Set(tests.dropLast(2))
+    let captured = try boundaryGraph([path: source], tests: tests, root: root)
+    // Registration and construction happen only in the seed root. The
+    // consumers must retain coverage through their own SDK calls.
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let graph = try #require(current.dependencies)
+        let snapshot = try #require(current.sources[key])
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["UI"], formattingExtensions: [])
+        try #require(inputs.record(base: snapshot, head: snapshot, path: path) == nil)
+        var legacy = graph
+        for id in legacy.functions.keys { legacy.functions[id]?.compilerReferences = nil }
+        for compiled in [graph, legacy] {
+            for test in consumers {
+                let reason = XCTestSelectorDispatch.compilerBlocker(for: test, graph: compiled, fileInputs: inputs)
+                #expect(reason != nil, "\(test)")
+            }
+            #expect(XCTestSelectorDispatch.compilerBlocker(for: tests[8], graph: compiled, fileInputs: inputs) == nil)
+        }
+        let evidence = HeadOnlyRuntimeSourceEvidence(baseRevision: "base", headRevision: "head", changedPaths: [path],
+            sourcePaths: [path], regularSourcePaths: [path], sourceBlobIDs: [path: try #require(snapshot.sourceBlobIDs?.first)],
+            structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
+        var retained: [String: String] = [:]
+        #expect(XCTestSelectorDispatch.blocker(module: "UI", current: current, base: current.sources, evidence: evidence,
+            names: ["oldHelper"], excluded: Set(tests.dropLast()), retainedByRuntime: &retained) == nil)
+        #expect(Set(retained.keys) == consumers)
+    }
+    for symbol in ["$sSo9CGFontRefayABSgSo08CFStringB0acfCTo", "CGFontCreateWithFontName",
+                   "CFNotificationCenterPostNotification", "CFNotificationCenterPostNotificationWithOptions"] {
+        var node = FunctionNode(id: "call", module: "UI", name: "call")
+        node.dependencies = [symbol]
+        for references: Set<String>? in [[symbol], nil] {
+            node.compilerReferences = references
+            #expect(XCTestFoundationCallbacks.mayInvokeCallback(node, verifiedCodingSites: []), "\(symbol)")
+        }
+    }
+}
+
 @Test func hashConsumersRequireClosedCompilerOperands() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
