@@ -56,6 +56,55 @@ private func artifactTemporary() throws -> URL {
     #expect(throws: ImpactError.self) { try analysis.artifactExecutionArguments(tests: [], xctestrun: root, resultBundle: root) }
 }
 
+@Test func additionalXcodebuildArgumentsPreserveTokensAcrossBuildAndExecution() throws {
+    let root = try artifactTemporary()
+    defer { try? FileManager.default.removeItem(at: root) }
+    var config = XcodeConfiguration(container: .project, path: root.appendingPathComponent("App.xcodeproj"), scheme: "App", destination: "simulator")
+    let extra = ["-skipMacroValidation", "-maximum-concurrent-test-simulator-destinations", "1", "CUSTOM_SETTING=value with spaces;$(literal)"]
+    let original = try config.arguments(action: "build-for-testing", derivedData: root)
+    #expect(!original.contains("-skipMacroValidation"))
+    config.additionalXcodebuildArguments = extra
+    for action in ["build-for-testing", "test", "test-without-building"] {
+        #expect(try Array(config.arguments(action: action, derivedData: root).suffix(extra.count)) == extra)
+    }
+    let analysis = XcodeAnalysis(options: config)
+    let args = try analysis.artifactExecutionArguments(tests: ["UI/Suite/testOne()"], xctestrun: root.appendingPathComponent("Plan.xctestrun"), resultBundle: root)
+    #expect(Array(args.dropLast().suffix(extra.count)) == extra)
+    #expect(args.last == "-only-testing:UI/Suite/testOne()")
+}
+
+@Test func additionalXcodebuildArgumentsCannotOverrideCaptureOrSelection() throws {
+    for argument in ["clean", "build", "-derivedDataPath", "-project=Other.xcodeproj", "-only-testing:UI/Suite", "-showBuildSettings",
+                     "OTHER_SWIFT_FLAGS=-O", "MTL_COMPILER_FLAGS[sdk=iphone*]=", "SWIFT_EXEC=/tmp/compiler", "@hidden-arguments", "", "bad\narg"] {
+        #expect(throws: ImpactError.self) { try XcodebuildArguments.validate([argument]) }
+    }
+}
+
+@Test func additionalXcodebuildArgumentsAreAnOrderedArtifactAndCacheIdentity() throws {
+    let root = try artifactTemporary()
+    defer { try? FileManager.default.removeItem(at: root) }
+    var config = XcodeConfiguration(container: .project, path: root.appendingPathComponent("App.xcodeproj"), scheme: "App", destination: "simulator")
+    let standard = XcodeAnalysis(options: config)
+    var legacy = try standard.artifactContext(root: root)
+    legacy["sdkAndArchitecture"] = "Debug|sdk|simulator|arm64"
+    legacy.removeValue(forKey: "xcodebuildArguments")
+    let old = capturedGraph("class Suite: XCTestCase { func testOne() {} }", revision: "head", context: legacy)
+    _ = try standard.validateArtifactGraph(old, root: root)
+    config.additionalXcodebuildArguments = ["-skipMacroValidation", "CUSTOM_SETTING=one"]
+    let optedIn = XcodeAnalysis(options: config)
+    var context = try optedIn.artifactContext(root: root)
+    context["sdkAndArchitecture"] = legacy["sdkAndArchitecture"]
+    #expect(try XcodeGraphCache.key(context) != XcodeGraphCache.key(legacy))
+    let graph = capturedGraph("class Suite: XCTestCase { func testOne() {} }", revision: "head", context: context)
+    _ = try optedIn.validateArtifactGraph(graph, root: root)
+    #expect(throws: ImpactError.self) { try standard.validateArtifactGraph(graph, root: root) }
+    #expect(throws: ImpactError.self) { try optedIn.validateArtifactGraph(old, root: root) }
+    config.additionalXcodebuildArguments.reverse()
+    let reordered = XcodeAnalysis(options: config)
+    #expect(try XcodeGraphCache.key(reordered.artifactContext(root: root)) != XcodeGraphCache.key(context))
+    #expect(throws: ImpactError.self) { try reordered.validateArtifactGraph(graph, root: root) }
+}
+
 @Test func unhostedSimulatorTestsAcceptOnlyTheToolchainXCTestAgent() throws {
     let root = try artifactTemporary()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -207,13 +256,20 @@ private func capturedGraph(_ text: String, revision: String, context: [String: S
     let root = try artifactTemporary()
     defer { try? FileManager.default.removeItem(at: root) }
     let project = root.appendingPathComponent("App.xcodeproj"), derived = root.appendingPathComponent("DerivedData")
-    let config = XcodeConfiguration(container: .project, path: project, scheme: "App", destination: "platform=iOS Simulator,name=iPhone", configuration: "Debug")
+    var config = XcodeConfiguration(container: .project, path: project, scheme: "App", destination: "platform=iOS Simulator,name=iPhone", configuration: "Debug")
     let log = """
     Command line invocation:
         /Xcode/xcodebuild build-for-testing -project "\(project.path)" -scheme App -destination "\(config.destination)" -derivedDataPath "\(derived.path)"
     ** TEST BUILD SUCCEEDED **
     """
     try ArtifactFiles.validateBuildLog(log, options: config, root: root, derived: derived)
+    let extra = ["-skipMacroValidation", "CUSTOM_SETTING=value with spaces"]
+    let customLog = log.replacingOccurrences(of: " -scheme App", with: " -skipMacroValidation \"CUSTOM_SETTING=value with spaces\" -scheme App")
+    #expect(throws: ImpactError.self) { try ArtifactFiles.validateBuildLog(customLog, options: config, root: root, derived: derived) }
+    config.additionalXcodebuildArguments = extra
+    try ArtifactFiles.validateBuildLog(customLog, options: config, root: root, derived: derived)
+    #expect(throws: ImpactError.self) { try ArtifactFiles.validateBuildLog(log, options: config, root: root, derived: derived) }
+    config.additionalXcodebuildArguments = []
     for bad in [log.replacingOccurrences(of: "-scheme App", with: "-scheme Other"), log + "\n" + log, "filtered output"] {
         #expect(throws: ImpactError.self) { try ArtifactFiles.validateBuildLog(bad, options: config, root: root, derived: derived) }
     }

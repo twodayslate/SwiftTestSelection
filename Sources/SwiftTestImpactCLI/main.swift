@@ -45,6 +45,7 @@ USAGE
                            [--extraction-workers 1...8]
                            [--base REVISION] [--head REVISION] [--merge-base]
                            [--format FORMAT] [--output FILE] [--full-suite] [--run]
+                           [-- XCODEBUILD_ARGUMENTS...]
 
 Optional UI mapping authoring (JSON output; no coverage required for selection):
   coverage plan --graph FILE --suite Target/Class --app-target App [--output FILE]
@@ -80,6 +81,13 @@ Retained directories are caller-owned; remove them explicitly after execution.
 verify-build emits the validated xctestrun path for custom runners. Empty selections
 must be skipped by those runners. --test-products relocates an intact products tree.
 select --head REV --run automatically reuses its head build, then cleans it up.
+Put additional Xcode argv tokens after --, for example:
+  select <Xcode options> --base REV --head REV -- -skipMacroValidation -jobs 3
+All analyzer options must precede --. Repeat --xcodebuild-arg ARG to pass individual
+tokens before the delimiter; the trailing tokens append to that ordered list.
+Arguments are forwarded to build/settings/discovery/execution and recorded in
+capture/cache identity. Supply the identical ordered list to saved selection,
+run and verify-build. Actions, capture paths and compiler overrides are reserved.
 
 Existing Xcode builds:
   graph <Xcode options> --derived-data PATH --build-log FILE --build-settings FILE
@@ -163,6 +171,7 @@ private struct Options {
         var destination: String?
         var configuration: String?
         var testPlan: String?
+        var xcodebuildArguments: [String] = []
         var mappings: String?
         var strictMappings = false
         var extractionWorkers = 1
@@ -183,6 +192,17 @@ private struct Options {
         while index < arguments.count {
             let flag = arguments[index]
             index += 1
+            if flag == "--" {
+                xcodebuildArguments += arguments[index...]
+                break
+            }
+            if flag == "--xcodebuild-arg" {
+                guard index < arguments.count else { throw ImpactError("Missing value: --xcodebuild-arg") }
+                xcodebuildArguments.append(arguments[index]); index += 1; continue
+            }
+            if flag.hasPrefix("--xcodebuild-arg=") {
+                xcodebuildArguments.append(String(flag.dropFirst("--xcodebuild-arg=".count))); continue
+            }
             guard seen.insert(flag).inserted else { throw ImpactError("Repeated option: \(flag)") }
             if flag == "--ai" || flag == "--no-ai" {
                 guard !(seen.contains("--ai") && seen.contains("--no-ai")) else { throw ImpactError("Choose --ai or --no-ai, not both") }
@@ -253,6 +273,7 @@ private struct Options {
             }
         }
         let aiTuning = !seen.isDisjoint(with: ["--confidence-threshold", "--ai-max-pairs", "--prompt-template", "--instructions-template"])
+        try XcodebuildArguments.validate(xcodebuildArguments)
         if aiEnabled || seen.contains("--no-ai") || aiTuning {
             guard command == "select" else { throw ImpactError("AI flags apply to normal select; use select --ai [--run]") }
             guard aiEnabled || seen.contains("--no-ai") || !aiTuning else { throw ImpactError("AI tuning options require --ai (or --no-ai to disable them)") }
@@ -364,10 +385,11 @@ private struct Options {
                                        path: URL(fileURLWithPath: container), scheme: scheme, destination: destination,
                                        configuration: configuration, testPlan: testPlan)
             xcode!.extractionWorkers = extractionWorkers
+            xcode!.additionalXcodebuildArguments = xcodebuildArguments
             xcode!.strictMappings = strictMappings
             xcode!.buildTimeSILHelper = buildTimeSIL.map { URL(fileURLWithPath: $0).standardizedFileURL.resolvingSymlinksInPath() }
             if let mappings { xcode!.mappingsPath = mappings }
-        } else if scheme != nil || destination != nil || configuration != nil || testPlan != nil || mappings != nil || seen.contains("--extraction-workers") {
+        } else if scheme != nil || destination != nil || configuration != nil || testPlan != nil || mappings != nil || !xcodebuildArguments.isEmpty || seen.contains("--extraction-workers") {
             throw ImpactError("Xcode options require --project or --workspace.")
         }
     }
@@ -514,7 +536,8 @@ private func render(_ report: ImpactReport) -> String {
 }
 
 let arguments = Array(CommandLine.arguments.dropFirst())
-if arguments.isEmpty || arguments.contains("--help") || arguments.contains("-h") {
+let analyzerArguments = arguments.prefix { $0 != "--" }
+if arguments.isEmpty || analyzerArguments.contains("--help") || analyzerArguments.contains("-h") {
     print(usage)
 } else if arguments.first == "ai" {
     do { exit(try await AICommand.run(Array(arguments.dropFirst()))) }

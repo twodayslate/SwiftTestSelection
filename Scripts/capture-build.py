@@ -20,6 +20,27 @@ import time
 import re
 
 
+def validate_xcodebuild_arguments(arguments):
+    reserved = {
+        'build', 'build-for-testing', 'test', 'test-without-building', 'clean', 'archive', 'analyze', 'install', 'installsrc', 'installhdrs', 'docbuild',
+        '-project', '-workspace', '-scheme', '-target', '-alltargets', '-configuration', '-destination', '-derivedDataPath', '-testPlan', '-xctestrun',
+        '-resultBundlePath', '-resultStreamPath', '-only-testing', '-skip-testing', '-only-test-configuration', '-skip-test-configuration',
+        '-enumerate-tests', '-test-enumeration-style', '-test-enumeration-format', '-test-enumeration-output-path',
+        '-showBuildSettings', '-showdestinations', '-showTestPlans', '-list', '-help', '-usage', '-version', '-showsdks', '-find-executable', '-find-library',
+        '-resolvePackageDependencies', '-exportArchive', '-exportNotarizedApp', '-create-xcframework', '-downloadAllPlatforms', '-downloadPlatform', '-importPlatform',
+        '-toolchain', '-sdk', '-onlyUsePackageVersionsFromResolvedFile', '--'
+    }
+    settings = {
+        'OTHER_SWIFT_FLAGS', 'MTL_COMPILER_FLAGS', 'SWIFT_EXEC', 'SWIFT_DRIVER_SWIFT_FRONTEND_EXEC',
+        'DEVELOPER_DIR', 'TOOLCHAINS', 'SDKROOT', 'SYMROOT', 'OBJROOT', 'BUILD_DIR', 'BUILD_ROOT', 'CONFIGURATION_BUILD_DIR', 'CONFIGURATION_TEMP_DIR'
+    }
+    for argument in arguments:
+        if (not argument or any(c in argument for c in '\0\n\r') or argument.startswith('@') or
+                re.split('[=:]', argument, maxsplit=1)[0] in reserved or
+                re.split(r'[=\[]', argument, maxsplit=1)[0].strip() in settings):
+            raise ValueError('Invalid or analyzer-owned xcodebuild argument: ' + argument)
+
+
 def digest(path):
     h = hashlib.sha256()
     with Path(path).open('rb') as stream:
@@ -110,6 +131,8 @@ def run(args):
 
 
 def build(args, session):
+    additional = getattr(args, 'xcodebuild_arg', [])
+    validate_xcodebuild_arguments(additional)
     # Record this before showBuildSettings can create build metadata. A first
     # partial build cannot establish a complete inventory from its log alone.
     had_build = (args.derived_data.resolve() / 'Build').exists()
@@ -162,14 +185,16 @@ def build(args, session):
     # Xcode's -MMD omits system headers, even when they are repository files.
     # Retain them so documentation exclusions can use complete Metal evidence.
     command += ['MTL_COMPILER_FLAGS=$(inherited) -Xclang -sys-header-deps']
+    command += additional
     settings_path = session / 'settings.json'
     settings = subprocess.check_output(command + ['-showBuildSettings', '-json'], cwd=root, env=env)
     helper_files = [Path(__file__), prepare, prepare.with_name('capture_swiftc.py'), prepare.with_name('capture_inputs.py')]
     helper_identity = hashlib.sha256(json.dumps({p.name: digest(p) for p in helper_files}, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-    identity = dict(helper=helper_identity, tree=tree, context=args.context, toolchain=toolchain, settings=hashlib.sha256(settings).hexdigest(), command=command)
+    identity = dict(helper=helper_identity, tree=tree, context=args.context, toolchain=toolchain, settings=hashlib.sha256(settings).hexdigest(), command=command,
+                    xcodebuildArguments=additional)
     seal_path = session / 'build.json'
     previous = json.loads(seal_path.read_text()) if seal_path.exists() else {}
-    compatible = previous.get('root') == str(root) and all(previous.get('inputIdentity', {}).get(k) == identity[k] for k in ['helper', 'toolchain', 'settings', 'command', 'context'])
+    compatible = previous.get('root') == str(root) and all(previous.get('inputIdentity', {}).get(k) == identity[k] for k in ['helper', 'toolchain', 'settings', 'command', 'context', 'xcodebuildArguments'])
     if had_build and not compatible:
         raise ValueError('No compatible complete compiler inventory; use fresh DerivedData for a new or incompatible session')
     # Invalidate the old seal before the first build mutation, including failures.
@@ -223,7 +248,7 @@ def build(args, session):
     print(json.dumps(dict(silCapture=str(session), buildLog=str(log_path), buildSettings=str(settings_path), revision=revision), indent=2))
 
 
-if __name__ == '__main__':
+def parse_arguments(arguments):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--session', type=Path, required=True)
     parser.add_argument('--context', required=True, help='Digest of external inputs, scripts and build environment')
@@ -237,6 +262,16 @@ if __name__ == '__main__':
     parser.add_argument('--configuration')
     parser.add_argument('--export-manifest', type=Path, help='Analyzer-owned revision/source manifest for a Git archive export')
     parser.add_argument('--only-use-package-versions-from-resolved-file', action='store_true')
-    try: run(parser.parse_args())
+    parser.add_argument('--xcodebuild-arg', action='append', default=[], metavar='ARG',
+                        help='Additional ordered argv token; repeat as --xcodebuild-arg=-skipMacroValidation for leading dashes')
+    parser.epilog = 'Put additional xcodebuild argv tokens after --; all helper options must come before it.'
+    separator = arguments.index('--') if '--' in arguments else len(arguments)
+    args = parser.parse_args(arguments[:separator])
+    args.xcodebuild_arg += arguments[separator + 1:]
+    return args
+
+
+if __name__ == '__main__':
+    try: run(parse_arguments(sys.argv[1:]))
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         sys.exit('capture-build: ' + str(error))

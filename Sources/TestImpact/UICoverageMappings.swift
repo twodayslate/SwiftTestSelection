@@ -163,6 +163,10 @@ public enum UICoverageMappings {
         }
         try validateAppTargets(appTargets, graph: graph)
         let build = graph.buildArtifact!
+        let additional = try build.context["xcodebuildArguments"].map {
+            try JSONDecoder().decode([String].self, from: Data($0.utf8))
+        } ?? []
+        try XcodebuildArguments.validate(additional)
         let testRun = URL(fileURLWithPath: build.productsDirectory).appendingPathComponent(build.xctestrun).path
         return UICoveragePlan(identity: identity, enabledTests: graph.tests.sorted(), appTargets: appTargets.sorted(),
             productsDirectory: build.productsDirectory, products: build.products, xctestrun: testRun,
@@ -170,7 +174,7 @@ public enum UICoverageMappings {
                 .init(id: "suite-\(index + 1)", suite: suite,
                       expectedTests: graph.tests.filter { $0.hasPrefix(suite + "/") }.sorted(),
                       arguments: ["test-without-building", "-xctestrun", testRun,
-                                  "-destination", identity["destination"]!, "-enableCodeCoverage", "YES",
+                                  "-destination", identity["destination"]!] + additional + ["-enableCodeCoverage", "YES",
                                   "-parallel-testing-enabled", "NO", "-only-testing:" + suite])
             }, buildReuse: "Reuse this single coverage-enabled build for one execution per suite; no method-by-method runs. Products must already contain app instrumentation.")
     }

@@ -42,9 +42,9 @@ import Testing
     let logDigest = try ArtifactFiles.digest(log), settingsDigest = try ArtifactFiles.digest(settings)
     seal["buildLogDigest"] = logDigest; seal["buildSettingsDigest"] = settingsDigest; seal["products"] = productManifest
     let inputs = XcodeBuildInputs(derivedData: root, buildLog: log, buildSettings: settings, xctestrun: product, revision: revision)
-    func load(context: String? = nil, helper: String? = nil) throws -> CapturedSIL {
+    func load(context: String? = nil, helper: String? = nil, arguments: [String]? = nil) throws -> CapturedSIL {
         try JSONSerialization.data(withJSONObject: seal).write(to: sealPath)
-        return try CapturedSIL.load(at: root, root: root, inputs: inputs, logDigest: logDigest, settingsDigest: settingsDigest, products: productManifest, toolchain: "compiler", expectedContext: context, expectedHelper: helper)
+        return try CapturedSIL.load(at: root, root: root, inputs: inputs, logDigest: logDigest, settingsDigest: settingsDigest, products: productManifest, toolchain: "compiler", expectedContext: context, expectedHelper: helper, expectedXcodebuildArguments: arguments)
     }
     let incomplete = try load()
     #expect(incomplete.modules.isEmpty)
@@ -70,6 +70,12 @@ import Testing
     seal["helperIdentity"] = "helper"
     seal["inputIdentity"] = ["context": "context", "helper": "helper"]
     _ = try load(context: "context", helper: "helper")
+    _ = try load(arguments: []) // Legacy captures have the default empty argument policy.
+    #expect(throws: (any Error).self) { try load(arguments: ["-skipMacroValidation"]) }
+    seal["inputIdentity"] = ["context": "context", "helper": "helper", "xcodebuildArguments": ["-skipMacroValidation", "CUSTOM_SETTING=one"]] as [String: Any]
+    _ = try load(arguments: ["-skipMacroValidation", "CUSTOM_SETTING=one"])
+    #expect(throws: (any Error).self) { try load(arguments: []) }
+    #expect(throws: (any Error).self) { try load(arguments: ["CUSTOM_SETTING=one", "-skipMacroValidation"]) }
     #expect(throws: (any Error).self) { try load(context: "stale", helper: "helper") }
     #expect(throws: (any Error).self) { try load(context: "context", helper: "changed") }
     seal["toolchain"] = "different"

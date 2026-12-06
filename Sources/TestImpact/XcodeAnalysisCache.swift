@@ -378,7 +378,7 @@ extension XcodeAnalysis {
             var options = self.options; options.path = source.appendingPathComponent(context["path"]!)
             // Resolve settings/packages before lookup. No build, enumeration, or
             // compiler extraction occurs on a hit. Locked resolution cannot float.
-            let args = options.arguments(action: "build-for-testing", derivedData: derived) + ["-onlyUsePackageVersionsFromResolvedFile"]
+            let args = try options.arguments(action: "build-for-testing", derivedData: derived) + ["-onlyUsePackageVersionsFromResolvedFile"]
             var settings = try timed("buildSettings", revision: revision) {
                 try CommandRunner.run("xcodebuild", args + ["-showBuildSettings", "-json"], at: options.path.deletingLastPathComponent()).stdout
             }

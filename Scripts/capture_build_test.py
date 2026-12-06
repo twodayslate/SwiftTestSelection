@@ -8,7 +8,31 @@ import runpy
 import tempfile
 import unittest
 
-select_manifests = runpy.run_path(str(Path(__file__).with_name('capture-build.py')))['select_manifests']
+capture = runpy.run_path(str(Path(__file__).with_name('capture-build.py')))
+select_manifests = capture['select_manifests']
+
+
+class XcodebuildArgumentTests(unittest.TestCase):
+    def test_delimiter_appends_ordered_tokens_without_parsing_them_as_helper_options(self):
+        common = ['--session', '/tmp/session', '--context', 'fixture', '--project', '/tmp/App.xcodeproj',
+                  '--scheme', 'App', '--destination', 'platform=macOS', '--derived-data', '/tmp/DerivedData']
+        extra = ['-skipMacroValidation', '-jobs', '3', 'CUSTOM_SETTING=with spaces;$(literal)']
+        cases = [([], []), (['--'], []), (['--', *extra], extra),
+                 (['--xcodebuild-arg=' + extra[0], '--', *extra[1:]], extra),
+                 (['--', '--help', '-h'], ['--help', '-h'])]
+        for arguments, expected in cases:
+            with self.subTest(arguments=arguments):
+                self.assertEqual(capture['parse_arguments'](common + arguments).xcodebuild_arg, expected)
+
+    def test_additional_tokens_allow_macro_policy_and_values_without_shell_interpretation(self):
+        capture['validate_xcodebuild_arguments'](['-skipMacroValidation', '-jobs', '3', 'CUSTOM_SETTING=with spaces;$(literal)'])
+        capture['validate_xcodebuild_arguments']([])
+
+    def test_analyzer_owned_arguments_and_hidden_response_files_are_rejected(self):
+        for argument in ['clean', 'build', '-derivedDataPath', '-project=Other.xcodeproj', '-only-testing:UI/Suite', '-showBuildSettings',
+                         'OTHER_SWIFT_FLAGS=-O', 'MTL_COMPILER_FLAGS[sdk=iphone*]=', 'SWIFT_EXEC=/tmp/compiler', '@hidden-arguments', '', 'bad\narg']:
+            with self.subTest(argument=argument), self.assertRaises(ValueError):
+                capture['validate_xcodebuild_arguments']([argument])
 
 
 class CaptureReuseTests(unittest.TestCase):

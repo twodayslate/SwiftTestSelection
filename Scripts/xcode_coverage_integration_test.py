@@ -54,7 +54,8 @@ if not args.reuse_collection:
     test_run, = (directory / "DerivedData/Build/Products").glob("*.xctestrun")
     graph = directory / "graph.json"
     run([TOOL, "graph", *common, "--derived-data", directory / "DerivedData", "--build-log", log,
-         "--build-settings", settings, "--xctestrun", test_run, "--revision", revision, "--output", graph])
+         "--build-settings", settings, "--xctestrun", test_run, "--revision", revision,
+         "--xcodebuild-arg=-enableCodeCoverage", "--xcodebuild-arg=YES", "--output", graph])
     plan = directory / "plan.json"
     run([TOOL, "coverage", "plan", "--graph", graph, "--suite", "CheckoutUITests/SharingUITests",
          "--suite", "CheckoutUITests/NotesUITests", "--app-target", "ImpactDemo", "--output", plan])
