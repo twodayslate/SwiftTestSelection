@@ -39,6 +39,17 @@ public struct HeadOnlyDeclarationChange: Codable, Sendable {
 
     static func describe(key: String, before: [SourceUnit], after: [SourceUnit], source: XcodeHeadOnlySources, current: XcodeTestGraph, index: CallerIndex) -> Self {
         let names = Set(before.compactMap(\.helperCallableName))
+        let references = references(to: names, in: source, current: current, index: index)
+        return .init(key: key, change: before.isEmpty ? "added" : after.isEmpty ? "removed" : "ambiguous",
+            baseRegions: regions(before), headRegions: regions(after), historicalReferences: references,
+            missingEvidence: [
+                "Exact historical declaration/module ownership and overload bindings, including callers outside changed files",
+                "Historical escaped/stored references, dynamic selectors/macros and lifecycle/shared effects",
+                "A verified mapping of every historical consumer to surviving or independently executed head entries; absence of head callers is insufficient"
+            ])
+    }
+
+    static func references(to names: Set<String>, in source: XcodeHeadOnlySources, current: XcodeTestGraph, index: CallerIndex) -> [Reference] {
         let sources = source.base.map { ($0.key, $0.value) } + source.unownedBaseSources.map { ("unowned:" + $0.key, $0.value) }
         var references: [Reference] = []
         for (sourceKey, snapshot) in sources.sorted(by: { $0.0 < $1.0 }) {
@@ -46,7 +57,8 @@ public struct HeadOnlyDeclarationChange: Codable, Sendable {
                 references.append(.init(sourceKey: sourceKey, signature: "<missing inventory>", callerLines: [], unsupportedLines: [], incomplete: true))
                 continue
             }
-            for (signature, uses) in inventory.sorted(by: { $0.key < $1.key }) where names.contains(String(signature.prefix { $0 != "(" })) {
+            let matches = inventory.filter { names.contains(String($0.key.prefix { $0 != "(" })) }
+            for (signature, uses) in matches.sorted(by: { $0.key < $1.key }) {
                 if !uses.callers.isEmpty || uses.unsupported || !uses.unsupportedLines.isEmpty {
                     let lines = uses.callers.union(uses.unsupportedLines)
                     let functions = snapshot.units.filter { $0.kind == "function" }
@@ -65,13 +77,7 @@ public struct HeadOnlyDeclarationChange: Codable, Sendable {
                 }
             }
         }
-        return .init(key: key, change: before.isEmpty ? "added" : after.isEmpty ? "removed" : "ambiguous",
-            baseRegions: regions(before), headRegions: regions(after), historicalReferences: references,
-            missingEvidence: [
-                "Exact historical declaration/module ownership and overload bindings, including callers outside changed files",
-                "Historical escaped/stored references, dynamic selectors/macros and lifecycle/shared effects",
-                "A verified mapping of every historical consumer to surviving or independently executed head entries; absence of head callers is insufficient"
-            ])
+        return references
     }
 
     private static func survivingEntries(for historical: SourceUnit, baseBlobIDs: Set<String>?, sourceKey: String,
@@ -97,7 +103,8 @@ public struct HeadOnlyDeclarationChange: Codable, Sendable {
         // Restrict this projection to zero-argument test methods. Match the
         // enumerated ID, compiler root, module, and physical declaration.
         let method = name + "()"
-        let qualified = unit.scope.isEmpty ? method : unit.scope + "." + method
+        let ownerScope = SDKTestHelperSyntax.canonicalName(unit.scope)
+        let qualified = ownerScope.isEmpty ? method : ownerScope + "." + method
         return current.tests.filter { entry in
             // XCTest can enumerate this declaration under a subclass, including
             // one in another test module. Verify the bound implementation below.
@@ -116,7 +123,7 @@ public struct HeadOnlyDeclarationChange: Codable, Sendable {
             // Selection retains superclass methods alongside overrides. Report
             // only the first bound implementation on the entry's class chain.
             let scope = parts.dropFirst().dropLast().joined(separator: ".")
-            if scope == unit.scope && entryModule == module { return true }
+            if scope == ownerScope && entryModule == module { return true }
             guard !scope.isEmpty, !unit.scope.isEmpty else { return false }
             var owner = entryModule + "." + scope
             if let slots = graph.testVTableEntries?[owner + "." + name] {
@@ -128,7 +135,7 @@ public struct HeadOnlyDeclarationChange: Codable, Sendable {
             }
             var visited = Set<String>()
             while visited.insert(owner).inserted {
-                if owner == module + "." + unit.scope { return true }
+                if owner == module + "." + ownerScope { return true }
                 if roots.contains(where: { node in
                     let name = node.name.hasPrefix("static ") ? String(node.name.dropFirst(7)) : node.name
                     return !node.regions.isEmpty && node.module + "." + name == owner + "." + method

@@ -21,8 +21,13 @@ public struct XcodeConfiguration: Sendable {
     public var strictMappings = false
 
     public init(container: Container, path: URL, scheme: String, destination: String, configuration: String? = nil, testPlan: String? = nil) {
+        self.init(container: container, resolvedPath: path.standardizedFileURL.resolvingSymlinksInPath(), scheme: scheme,
+                  destination: destination, configuration: configuration, testPlan: testPlan)
+    }
+
+    init(container: Container, resolvedPath: URL, scheme: String, destination: String, configuration: String?, testPlan: String?) {
         self.container = container
-        self.path = path.standardizedFileURL.resolvingSymlinksInPath()
+        self.path = resolvedPath
         self.scheme = scheme
         self.destination = destination
         self.configuration = configuration

@@ -43,6 +43,9 @@ public struct FileChange: Codable, Sendable {
 }
 
 public enum GitChanges {
+    // Selection must see gitlinks even when local config or .gitmodules hides them from ordinary diffs.
+    static let comparisonDiff = ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--submodule=short"]
+
     public static func repositoryRoot(at package: URL) throws -> URL {
         let path = try CommandRunner.run("git", ["rev-parse", "--show-toplevel"], at: package).text
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -56,7 +59,7 @@ public enum GitChanges {
 
     /// Diff base against the current worktree, including staged and untracked files.
     public static func read(base: String, at root: URL) throws -> [FileChange] {
-        let tracked = try CommandRunner.run("git", ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", base, "--"], at: root).stdout
+        let tracked = try CommandRunner.run("git", comparisonDiff + ["--no-renames", "--name-only", "-z", base, "--"], at: root).stdout
         let untracked = try CommandRunner.run("git", ["ls-files", "--others", "--exclude-standard", "-z"], at: root).stdout
         let newPaths = Set(untracked.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
             .filter { !$0.split(separator: "/").contains(".build") })
@@ -76,7 +79,7 @@ public enum GitChanges {
                 }
                 return change
             }
-            let diff = try CommandRunner.run("git", ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=0", base, "--", path], at: root).text
+            let diff = try CommandRunner.run("git", comparisonDiff + ["--no-renames", "--unified=0", base, "--", path], at: root).text
             return parseHunks(diff, path: path)
         }
     }
@@ -102,10 +105,44 @@ public enum GitChanges {
         return change
     }
 
-    static func export(base: String, from root: URL, into destination: URL) throws {
+    static func export(base: String, from root: URL, into destination: URL, paths: [String] = [], config: URL? = nil) throws {
         // An archive leaves the user's checkout and Git worktree registry untouched.
-        let archive = try CommandRunner.run("git", ["archive", "--format=tar", base], at: root).stdout
+        let args = (config.map { ["-c", "include.path=" + $0.path] } ?? []) +
+            ["--literal-pathspecs", "archive", "--format=tar", base, "--"]
+        let archive: Data
+        if paths.isEmpty {
+            archive = try CommandRunner.run("git", args, at: root).stdout
+        } else {
+            // The paths come from the Git tree. Preserve their bytes through both
+            // Foundation process launch and Git for macOS argument precomposition.
+            let input = Data((paths.joined(separator: "\0") + "\0").utf8)
+            archive = try CommandRunner.run("xargs", ["-0", "-s", "65536", "-n", String(paths.count),
+                "git", "-c", "core.precomposeunicode=false"] + args, at: root, input: input).stdout
+        }
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
         _ = try CommandRunner.run("tar", ["-xf", "-", "-C", destination.path], at: root, input: archive)
+    }
+
+    /// Keep each archive within Git's argument limit and give it its own directory
+    /// so a previously extracted path cannot establish presence in a later batch.
+    static func withExportedPaths(_ paths: Set<String>, revision: String, root: URL, config: URL? = nil,
+                                  _ inspect: ([String], URL) throws -> Void) throws {
+        var batch: [String] = [], bytes = 0
+        func inspectBatch() throws {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            try export(base: revision, from: root, into: directory, paths: batch, config: config)
+            try inspect(batch, directory)
+        }
+        for path in paths.sorted() {
+            if bytes + path.utf8.count > 32_768 && !batch.isEmpty {
+                try inspectBatch()
+                batch.removeAll()
+                bytes = 0
+            }
+            batch.append(path)
+            bytes += path.utf8.count + 1
+        }
+        if !batch.isEmpty { try inspectBatch() }
     }
 }

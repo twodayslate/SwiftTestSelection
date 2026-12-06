@@ -85,6 +85,15 @@ public struct SourceUnit: Codable, Sendable {
     public var syntaxFingerprint: String? = nil
     /// A surviving body can be compared without assuming old compiler edges.
     public var headOnlyBodySupported: Bool? = nil
+    /// Physical member-token positions when every possible file access can be checked against a compiler binding.
+    var fileObservationAppendSites: Set<UInt64>? = nil
+    /// Spelled Array type names whose primary-file references must also bind to Swift.Array.
+    var fileObservationArrayTypeSites: Set<UInt64>? = nil
+    /// Contextual .init(url:) and .init(filename:) calls need their own resolved initializer.
+    var fileObservationInitializerSites: Set<UInt64>? = nil
+    var hasFileBindingCandidates: Bool {
+        fileObservationAppendSites?.isEmpty == false || fileObservationInitializerSites?.isEmpty == false
+    }
     /// Evaluated file/fileID/filePath literals, excluding caller defaults. An
     /// empty array proves there are none; nil keeps legacy snapshots conservative.
     public var fileLocationValues: [String]? = nil
@@ -149,6 +158,8 @@ public struct SourceUnit: Codable, Sendable {
     /// Empty, unconditional extension header with no attributes, modifiers or conformance.
     public var plainExtension: Bool? = nil
     public var helperCallableName: String? = nil
+    var hasParameterizedTestName: Bool? = nil
+    var immediateOwnershipUses: HelperOwnershipRule.ImmediateUses? = nil
     public var helperReferenceSignature: String? = nil
     public var helperCallerSupported: Bool? = nil
     /// Expression bindings for historical caller/lifecycle audits. Nil means
@@ -269,7 +280,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Bump when parsing or supplemental syntax evidence changes; nil archives
     /// must be reparsed from Git rather than substituted for historical syntax.
     var indexedActor: IndexedActorLocations?
-    static let currentParserVersion = 51
+    static let currentParserVersion = 81
     /// Older snapshots can recover this inventory from Git while retaining their original parser version.
     var macroInputVersion: Int? = nil
     /// Ordinary module imports can only look up publicly visible Swift macros.
@@ -388,6 +399,25 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Alias declarations shadow nominal names even when their targets cannot
     /// be resolved by the source index.
     public var typeAliases: Set<String>? = nil
+    /// File-scope bindings used to resolve the owner of an extension through
+    /// type aliases. Scoped imports and conditional declarations are opaque.
+    struct OwnershipTypeBinding: Codable, Sendable {
+        enum Kind: Codable, Sendable { case nominal, alias(String), unresolved }
+        let kind: Kind
+        let fileOnly: Bool
+
+        static func alias(_ declaration: TypeAliasDeclSyntax) -> Kind {
+            guard declaration.genericParameterClause == nil, declaration.attributes.isEmpty else { return .unresolved }
+            let type = declaration.initializer.value
+            if let simple = type.as(IdentifierTypeSyntax.self), simple.genericArgumentClause == nil,
+               let name = simple.name.identifier?.name { return .alias(name) }
+            if let member = type.as(MemberTypeSyntax.self), member.genericArgumentClause == nil,
+               let name = member.name.identifier?.name, let base = member.baseType.as(IdentifierTypeSyntax.self),
+               base.genericArgumentClause == nil, let qualifier = base.name.identifier?.name { return .alias(qualifier + "." + name) }
+            return .unresolved
+        }
+    }
+    var ownershipTypeBindings: [String: OwnershipTypeBinding]? = nil
     /// All written declarations of these type/alias/macro names are private or
     /// fileprivate, possibly through an enclosing declaration. Nil is legacy
     /// evidence and cannot exclude a namesake in another source file.
@@ -396,6 +426,32 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Older snapshots fall back to the broader inheritance inventory.
     public var superclasses: [String: [String]]? = nil
     /// Optional proof inventory; older captures conservatively decline isolation.
+    var ownershipMayLookupMethod: Bool? = nil
+    var ownershipPerformUse: XCTestSelectorDispatch.PerformUse? = nil
+    var ownershipExplicitSelectors: [String: Set<String>]? = nil
+    var ownershipElementDispatch: XCTestSelectorDispatch.ElementDispatch? = nil
+    var ownershipReferencesDispatchMethod: Bool? = nil
+    // Older snapshots lack authenticated receiver and predicate expectation evidence.
+    var ownershipCodingSites: [XCTestFoundationCallbacks.CodingSite]? = nil
+    var ownershipPredicateAudit: XCTestPredicateDispatch.Evidence? = nil
+    var ownershipDeclaredNames: Set<String>? = nil
+    /// Source-authenticated immediate SDK calls; nil archives have no callback contract.
+    var ownershipInlineCallbacks: Set<String>? = nil
+    var predicateRecordInputs: XCTestPredicateDispatch.RecordInputs? = nil
+    var ownershipPredicateShadows: Set<String>? = nil
+    // Protocol members have individual declaration headers. An opaque enclosing
+    // declaration (such as an actor) retains its nested declaration syntax too.
+    var hasArchivedAssociatedType: Bool {
+        units.contains { $0.kind == "declaration" && $0.key.contains("associatedTypeDecl[") }
+    }
+    /// Declarations that can open files or expose a source location as runtime data.
+    var ownershipFileObservations: [SourceRegion]? = nil
+    /// Primary-file index references that resolved to Swift.Array.append(contentsOf:).
+    var indexedArrayAppendSites: Set<UInt64>? = nil
+    var indexedArrayTypeSites: Set<UInt64>? = nil
+    var indexedFileInitializers: [UInt64: String]? = nil
+    var ownershipMayRunTests: Bool? = nil
+    var ownershipSelectorLiterals: Set<String>? = nil
     public var identifierNames: Set<String>? = nil
     public var helperSafeClasses: [String: String]? = nil
     public var helperNamesUnshadowed: Bool? = nil
@@ -454,6 +510,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
         let locations = SourceLocationConverter(fileName: path, tree: tree)
         var result = Self(units: [], inheritance: [:], diagnostics: [])
         result.parserVersion = Self.currentParserVersion
+        result.ownershipFileObservations = []
         result.macroInputVersion = AttachedMacroInputs.version
         result.attachedAttributeInputs = text.contains("@") || text.contains("#") ? AttachedMacroInputs.capture(tree, locations: locations, indexedMainActor: indexedMainActor) : [:]
         if result.attachedAttributeInputs?.isEmpty == false && !tree.hasError {
@@ -483,10 +540,32 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
         result.helperGlobalDeclarations = [:]
         result.dispatchOverrides = []
         result.typeAliases = []
+        result.ownershipTypeBindings = [:]
         result.helperFileRestrictedIdentityNames = HelperIdentityVisibility.fileRestrictedNames(tree)
         result.superclasses = [:]
         let identifiers = Dictionary(grouping: tree.tokens(viewMode: .sourceAccurate).filter { $0.identifier != nil }, by: { $0.identifier!.name })
         result.identifierNames = Set(identifiers.keys)
+        let selectors = XCTestSelectorDispatch.explicitSelectorNames(identifiers["objc"] ?? [])
+        result.ownershipExplicitSelectors = selectors.methods
+        result.ownershipElementDispatch = .init(selectors: selectors.members, identifiers: identifiers)
+        if result.identifierNames?.isDisjoint(with: XCTestSelectorDispatch.dispatchReferenceLabels) == false {
+            result.ownershipReferencesDispatchMethod = XCTestSelectorDispatch.referencesDispatchMethod(identifiers)
+        }
+        if result.identifierNames?.isDisjoint(with: XCTestPredicateDispatch.identifiers) == false {
+            result.ownershipPredicateAudit = XCTestPredicateDispatch.evidence(in: identifiers, tree: tree, locations: locations, path: path)
+        }
+        result.ownershipCodingSites = XCTestFoundationCallbacks.codingSites(in: identifiers, locations: locations, path: path)
+        result.ownershipInlineCallbacks = XCTestRuntimeEffects.inlineCallbacks(identifiers)
+        result.ownershipDeclaredNames = Set(identifiers.compactMap { name, tokens in
+            tokens.contains(where: PrivateTestHelperSyntax.shadowsReservedName) ? name : nil
+        })
+        result.predicateRecordInputs = .init(tree: tree, identifiers: identifiers)
+        result.ownershipPredicateShadows = XCTestPredicateDispatch.shadowedBindings(in: identifiers)
+        result.ownershipMayLookupMethod = identifiers["method"].map(XCTestSelectorDispatch.mayLookupMethod)
+        result.ownershipMayRunTests = identifiers["run"].map(XCTestSelectorDispatch.mayRunTests)
+        if XCTestSelectorDispatch.needsSelectorLiterals(result.identifierNames) {
+            result.ownershipSelectorLiterals = XCTestSelectorDispatch.literalSelectors(identifiers)
+        }
         result.helperNamesUnshadowed = PrivateTestHelperSyntax.reservedNames.allSatisfy { name in
             !(identifiers[name] ?? []).contains(where: PrivateTestHelperSyntax.shadowsReservedName)
         } && SDKReceiverContracts.nestedBindingNames.allSatisfy { name in
@@ -497,6 +576,9 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
         // expansion evidence, unknown attributes may be member/peer/extension
         // macros and unknown #expressions may be declaration expansions.
         let unsupportedCallerImports = SDKTestHelperSyntax.unsupportedCallerImports(tree)
+        result.ownershipPerformUse = identifiers["perform"].map {
+            XCTestSelectorDispatch.performUse($0, supportedImports: unsupportedCallerImports.isSubset(of: ["import Dispatch"]))
+        }
         let callerImportsSupported = unsupportedCallerImports.isEmpty
         result.helperImportsLocal = !tree.tokens(viewMode: .sourceAccurate).contains { token in
             guard token.tokenKind == .keyword(.import), let declaration = token.parent?.as(ImportDeclSyntax.self) else { return false }
@@ -730,8 +812,23 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
         }
         var discovery = SwiftTestingSourceDeclarations()
         var branch = ""
+        func fileOnly(_ modifiers: DeclModifierListSyntax) -> Bool {
+            modifiers.contains { ["private", "fileprivate"].contains($0.name.text) }
+        }
+        func recordBinding(_ name: TokenSyntax, _ kind: OwnershipTypeBinding.Kind, fileOnly: Bool) {
+            let name = SDKTestHelperSyntax.canonicalName(name.text)
+            if branch.isEmpty, result.ownershipTypeBindings?[name] == nil {
+                result.ownershipTypeBindings?[name] = .init(kind: kind, fileOnly: fileOnly)
+            } else {
+                result.ownershipTypeBindings?[name] = .init(kind: .unresolved, fileOnly: false)
+            }
+        }
         func add(_ node: Syntax, header: Syntax, kind: String, scope: [String], originalAttributes: AttributeListSyntax? = nil, plainExtension: Bool? = nil) {
             var declaredMembers = Set<String>()
+            if kind == "type", scope.count == 1, let nominal = node.asProtocol(NamedDeclSyntax.self),
+               let group = node.asProtocol(DeclGroupSyntax.self) {
+                recordBinding(nominal.name, .nominal, fileOnly: fileOnly(group.modifiers))
+            }
             if scope.isEmpty {
                 if let function = node.as(FunctionDeclSyntax.self) {
                     let name = SDKTestHelperSyntax.canonicalName(function.name.text)
@@ -746,14 +843,19 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
                     }
                 } else if let alias = node.as(TypeAliasDeclSyntax.self) {
                     result.helperGlobalDeclarations![SDKTestHelperSyntax.canonicalName(alias.name.text)] = false
+                    recordBinding(alias.name, OwnershipTypeBinding.alias(alias), fileOnly: fileOnly(alias.modifiers))
                 } else if let actor = node.as(ActorDeclSyntax.self) {
                     // Actor bodies retain their existing opaque source boundary.
                     // Their constructors cannot borrow a head struct's proof.
                     result.helperGlobalDeclarations![SDKTestHelperSyntax.canonicalName(actor.name.text)] = false
+                    recordBinding(actor.name, .nominal, fileOnly: fileOnly(actor.modifiers))
                 }
             }
             if let function = node.as(FunctionDeclSyntax.self), ["!", "==", "!=", "&&", "||"].contains(function.name.text) {
                 result.sdkHelperNamesUnshadowed = false
+            }
+            if let associated = node.as(AssociatedTypeDeclSyntax.self) {
+                result.ownershipPredicateShadows?.insert(associated.name.identifier?.name ?? associated.name.text)
             }
             if let alias = node.as(TypeAliasDeclSyntax.self) {
                 result.typeAliases!.insert(([module] + scope + [alias.name.text]).joined(separator: "."))
@@ -979,6 +1081,13 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
                 bodylessProtocolRequirement: PrivateTestHelperSyntax.bodylessProtocolRequirement(node),
                 plainExtension: plainExtension,
                 helperCallableName: node.as(FunctionDeclSyntax.self).map { $0.name.identifier?.name ?? $0.name.text },
+                hasParameterizedTestName: node.as(FunctionDeclSyntax.self).flatMap {
+                    $0.name.identifier?.name.hasPrefix("test") == true && !$0.signature.parameterClause.parameters.isEmpty ? true : nil
+                },
+                immediateOwnershipUses: node.as(FunctionDeclSyntax.self).flatMap { function in
+                    HelperOwnershipRule.immediateUses(function, uses: identifiers[function.name.identifier?.name ?? function.name.text] ?? [],
+                                                      trustedImports: callerImportsSupported)
+                },
                 helperReferenceSignature: node.as(FunctionDeclSyntax.self).flatMap { function in
                     function.signature.parameterClause.parameters.allSatisfy { $0.defaultValue == nil && $0.ellipsis == nil } ? SDKTestHelperSyntax.signature(function) : nil
                 },
@@ -1068,6 +1177,15 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
                       }) else { return nil }
                 return body.statements.map { fingerprint(Syntax($0.item)) }
             }
+            if let observation = XCTestSourceFileAccess.fileObservation(node, values: unit.fileLocationValues ?? [], locations: locations,
+                    predicateSubjects: result.ownershipPredicateAudit?.unverifiedPredicateSubjectOffsets ?? []) {
+                result.ownershipFileObservations?.append(unit.region)
+                if physicalLocations {
+                    if !observation.appends.isEmpty { unit.fileObservationAppendSites = observation.appends }
+                    if !observation.arrayTypes.isEmpty { unit.fileObservationArrayTypeSites = observation.arrayTypes }
+                    if !observation.initializers.isEmpty { unit.fileObservationInitializerSites = observation.initializers }
+                }
+            }
             result.units.append(unit)
         }
         func walk(_ node: Syntax, scope: [String]) {
@@ -1128,6 +1246,11 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
             } else if node.is(InitializerDeclSyntax.self) || node.is(DeinitializerDeclSyntax.self) || node.is(VariableDeclSyntax.self) || node.is(SubscriptDeclSyntax.self) {
                 add(node, header: node, kind: "state", scope: scope)
             } else if let imported = node.as(ImportDeclSyntax.self) {
+                if imported.importKindSpecifier != nil, let name = imported.path.last?.name {
+                    recordBinding(name, .unresolved, fileOnly: !imported.attributes.contains {
+                        $0.as(AttributeSyntax.self)?.attributeName.trimmedDescription == "_exported"
+                    })
+                }
                 if imported.attributes.contains(where: { $0.as(AttributeSyntax.self)?.attributeName.trimmedDescription == "_exported" }),
                    !SDKTestHelperSyntax.trustedModules.contains(imported.path.trimmedDescription) {
                     result.sdkHelperNamesUnshadowed = false

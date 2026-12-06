@@ -71,11 +71,12 @@ func linkedFixtureRecords(_ arguments: [String], linkArguments: [String] = [], r
     return try #require(LinkedTestingRecords.capture(testRun: run, products: root, plainCases: [target: plainCases]))
 }
 
-func boundaryGraph(_ files: [String: String], tests: [String], root: URL, compilerArguments: [String] = [], module: String = "UI", target: String = "UI", allowTestDiagnostics: Bool = false, compiler: String? = nil, allowedUnbound: Set<String> = [], linkArguments: [String] = []) throws -> XcodeTestGraph {
+func boundaryGraph(_ files: [String: String], tests: [String], root: URL, compilerArguments: [String] = [], module: String = "UI", target: String = "UI", allowTestDiagnostics: Bool = false, compiler: String? = nil, allowedUnbound: Set<String> = [], linkArguments: [String] = [], sdk: String = "macosx") throws -> XcodeTestGraph {
     for (path, text) in files { try Data(text.utf8).write(to: root.appendingPathComponent(path)) }
-    let platform = try CommandRunner.run("xcrun", ["--sdk", "macosx", "--show-sdk-platform-path"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let platform = try CommandRunner.run("xcrun", ["--sdk", sdk, "--show-sdk-platform-path"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let sdkArguments = sdk == "macosx" ? [] : ["-sdk", try CommandRunner.run("xcrun", ["--sdk", sdk, "--show-sdk-path"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)]
     let sil = root.appendingPathComponent(module + ".sil")
-    let arguments = ["swiftc", "-whole-module-optimization", "-Onone", "-g", "-module-name", module,
+    let arguments = ["swiftc"] + sdkArguments + ["-whole-module-optimization", "-Onone", "-g", "-module-name", module,
         "-F", platform + "/Developer/Library/Frameworks", "-I", platform + "/Developer/usr/lib"] + compilerArguments + files.keys.sorted().map { root.appendingPathComponent($0).path }
     _ = try CommandRunner.run("xcrun", arguments + ["-emit-sil", "-o", sil.path], at: root)
     var records: [String: LinkedTestingRecords.Inventory]?

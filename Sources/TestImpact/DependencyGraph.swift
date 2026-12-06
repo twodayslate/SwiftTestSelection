@@ -38,6 +38,9 @@ public struct FunctionNode: Codable, Sendable, Equatable {
     /// callbacks), before broad dispatch candidates are added. Nil means legacy
     /// or unknown edge provenance.
     public var compilerReferences: Set<String>? = nil
+    /// Direct references with URL, URL request, or C string parameters. Nil means the
+    /// signatures were not audited for every contributing body.
+    var fileOperandCallees: Set<String>? = nil
     /// A bounded SIL proof of an SDK factory with literal empty traits and no
     /// argument producer: "top-level", "member", or "suite". Nil is unproven.
     public var swiftTestingEmptyFactory: String? = nil
@@ -118,6 +121,7 @@ public struct FunctionNode: Codable, Sendable, Equatable {
             return lhs.union(rhs)
         }
         compilerReferences = union(compilerReferences, other.compilerReferences)
+        fileOperandCallees = union(fileOperandCallees, other.fileOperandCallees)
         swiftTestingExistentialTypes = union(swiftTestingExistentialTypes, other.swiftTestingExistentialTypes)
         swiftTestingTraitProducers = union(swiftTestingTraitProducers, other.swiftTestingTraitProducers)
         swiftTestingFormattingRequirements = union(swiftTestingFormattingRequirements, other.swiftTestingFormattingRequirements)
@@ -206,6 +210,11 @@ public struct DependencyGraph: Codable, Sendable {
     /// from project inventories. Each captured module has an entry, even when
     /// empty. Nil or a missing module entry denotes absent compiler-option proof.
     public var compilerImplicitImports: [String: Set<String>]? = nil
+
+    func hasCompleteTestRoots(for test: String) -> Bool {
+        guard let roots = tests[test], !roots.isEmpty else { return false }
+        return roots.allSatisfy { functions[$0] != nil }
+    }
 
     public init(
         toolchain: String = "", functions: [String: FunctionNode] = [:],

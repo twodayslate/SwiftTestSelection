@@ -1,5 +1,68 @@
 # Consumer precision for #101
 
+## Current replay of the original comparisons
+
+All eight calendar snapshot methods reach `XCUIApplication.launch()` through
+`launchSnapshotApp`. The retained graphs describe the test runner's calls.
+They do not establish which files the app reads after launch. The fixture
+mapping reviews calendar and note state. It provides no evidence about reads
+of the changed Swift source by the separate app process.
+
+The selector therefore keeps those methods in the regression tier.
+
+| Comparison | Base UI | Regression UI | Final UI | Final non-UI |
+| --- | ---: | ---: | ---: | ---: |
+| #380 | 47 | 313 | 360 | 1,848 |
+| #383 | 47 | 316 | 363 | 1,853 |
+
+The earlier captures below record
+the eight exclusions made before the app-process check. Issue #101 still needs
+evidence that permits narrowing the original consumer comparisons.
+
+## Historical reviewed helper ownership on the original #380 and #383 changes
+
+The archived consumer policy opted eight calendar snapshot methods out of the fallback for specific note helpers and edited XCTest declarations. The app and test sources match the original changes. Both sides of each normalized comparison carry the same mapping overlay.
+
+| Original comparison | Previous UI | Base UI | Regression UI | Final UI | Final non-UI |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| #380 | 360 | 47 | 305 | 352 | 1,848 |
+| #383 | 363 | 47 | 308 | 355 | 1,853 |
+
+Each excluded method calls `CalendarSnapshotUITests.launchSnapshotApp`. It selects the calendar tab, sets its calendar fixture mode and display state, disables note badges, and asserts a calendar snapshot. The app installs the changed note URL fixture only for the note URL mode. The overlay lists every other UI suite as a possible shared-state observer. This leaves the note read-receipt relaunches, keyboard and geometry cases, and all unrelated tests outside the eight named exclusions covered. Additional snapshot methods introduced later also receive the default coverage.
+
+In #380, the waiter predicate reads the send button's frame. The deleted query returns a button whose identifier begins with `note-reply-destination-option-`. Both historical query callers remain covered. In #383, the converted-row scenarios launch the `noteURL` fixture and the editing test launches `largeNotes`. Neither mode is used by the eight snapshot methods. The rule covers the surviving suites of the renamed tests and both sides of the editing test's signature change. The independent #383 fixture request retains its positive consumers. Every prior positive method in the primary or individual source requests survives. The full non-UI inventories remain selected, including the hostless Core runtime-trait fallback.
+
+The eight omitted methods have historical duration samples for six entries, totaling 46.206 seconds of aggregate test work per comparison. The other two methods have no historical estimate. In a separate serial timing control, one primary-plus-regression saved-graph query took 10.114 seconds before and 11.114 seconds after for #380, and 19.416 seconds before and 20.317 seconds after for #383. The queries included graph loading and report serialization. These single samples were taken during other local activity. Full CI wall-clock savings remain unmeasured.
+
+Each comparison used one fresh head build, consumed ten build-time SIL modules, passed strict mappings and retained-product verification, and reproduced the fresh selections in a saved-graph replay. Each archive contains the mapping overlay, normalized and original revisions, primary and individual scope requests, raw selected and positive IDs, fallback reasons and method lists, final Base and Regression execution IDs, compiler capture timings and product verification. To reproduce the historical result with the archived analyzer, apply the recorded `helperOwnershipRules` to the consumer's existing `.swift-test-selection.json` on both normalized revisions. Run the consumer's `Scripts/CI/select-tests.py` with a fresh retained head build and the matching capture helper. Query that graph with the archived independent requests and compare the execution IDs after `regression_policy.apply_policy`.
+
+[Download the #380 comparison](Issue101Ownership/380.json.gz) and [the #383 comparison](Issue101Ownership/383.json.gz).
+
+### Replaying the grouped policies
+
+The version 3 overlays for [#380](Issue101Ownership/380-grouped.json) and
+[#383](Issue101Ownership/383-grouped.json) each list the eight calendar methods
+and 74 possible observer suites once. The #383 overlay uses two authored rules
+for five declarations. Four declarations in the note conversion suite share one
+policy. Each declaration still receives a separate ownership decision. To
+prepare a complete policy for a retained comparison, merge the matching overlay
+into the consumer's captured mapping. Use a retained head graph that records
+export evidence for this base. Recapture older graphs before comparing the IDs.
+
+```sh
+jq -s '.[0] * .[1]' consumer-mapping.json 383-grouped.json > proposed.json
+swift-test-impact mapping-review --graph retained/head-graph.json \
+  --repository "$consumer" --base "$comparison_base" --mappings proposed.json \
+  --selection-scopes selection-scopes.json --output review.json
+```
+
+Before the app-process check, applying the consumer's `regression_policy.apply_policy` to both preview reports
+reproduced the exact Base, Regression and non-UI IDs in the table above. In a
+separate #380 control, removing `testDenseActivityTimeline()` from the methods
+declared independent of note state restored that method to the Regression tier.
+The resulting UI list contained 353 methods. The scoped report retained the
+method, and the final execution diff identified the same single addition.
+
 ## Original consumer policies
 
 Fresh single-head builds at `2175b2a` and independent saved-graph replays produced the following complete policies. Each build consumed all ten captured SIL modules and verified the retained products. Every final test ID matched the earlier original comparison.

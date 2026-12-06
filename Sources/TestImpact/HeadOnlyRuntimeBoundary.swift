@@ -11,13 +11,72 @@ struct HeadOnlyRuntimeSourceEvidence {
     let sourcePaths: Set<String>
     let regularSourcePaths: Set<String>
     let sourceBlobIDs: [String: String]
-    let structuralFailure: String?
-    let buildInputPaths: Set<String>
+    var structuralFailure: String?
+    var buildInputPaths: Set<String>
+    /// Populated only when every structural change is a regular Swift file addition.
+    var addedOnlySourcePaths: Set<String> = []
+    var unverifiedArchiveSources = Set<String>()
+    static let missingExportComparison = "Missing Git export evidence for the original base/head comparison. Recapture the head with the requested base."
+    var archiveFailure: String?
+    /// Present only for a verified comparison from the original capture.
+    var archiveBuildInputs: Set<String>?
+    var membershipChanges: MembershipChanges?
+    var omittedTreeChanges = Set<String>()
     var failure: String? { validationFailure(ignoringDocumentation: []) }
 
-    func validationFailure(ignoringDocumentation documentation: Set<String>, confirmedSources: Set<String> = []) -> String? {
-        if let structuralFailure { return structuralFailure }
-        return buildInputPaths.subtracting(documentation).subtracting(confirmedSources).sorted().first.map {
+    struct MembershipChanges {
+        let added: Set<String>
+        let deleted: Set<String>
+        let changedLinks: Set<String>
+        let directoryReplacements: Set<String>
+        let legacyGitlinkInputs: Set<String>
+        let gitlinksWithStableVisibility: Set<String>
+        let regularSwiftAdditions: Set<String>
+        let ambiguousChanges: [Set<String>]
+
+        func classify(omitting absent: Set<String>) -> (failure: String?, additions: Set<String>) {
+            if let path = changedLinks.subtracting(absent).min() {
+                return ("Changed non-regular Git input requires historical target membership: " + path, [])
+            }
+            let ambiguous = ambiguousChanges.contains { !$0.isSubset(of: absent) }
+            let newSources = added.subtracting(absent).filter { $0.hasSuffix(".swift") }
+            let removedSource = deleted.contains { !absent.contains($0) && $0.hasSuffix(".swift") }
+            if removedSource || !newSources.isEmpty {
+                let allowed = !ambiguous && !removedSource && newSources.isSubset(of: regularSwiftAdditions)
+                return ("Added/deleted/moved Swift sources lack historical module ownership", allowed ? newSources : [])
+            }
+            return (ambiguous ? "Moved or unclassified source lacks historical ownership" : nil, [])
+        }
+    }
+
+    /// A path absent from both exports cannot supply a declaration at either revision.
+    /// Selection and runtime-boundary proofs continue to use the complete Git diff.
+    var mappingReviewEvidence: Self {
+        guard !omittedTreeChanges.isEmpty, let membershipChanges else { return self }
+        var audit = self
+        (audit.structuralFailure, audit.addedOnlySourcePaths) = membershipChanges.classify(omitting: omittedTreeChanges)
+        audit.buildInputPaths.subtract(omittedTreeChanges)
+        return audit
+    }
+
+    func ownershipValidationFailure(ignoringDocumentation documentation: Set<String>, confirmedSources: Set<String> = [],
+                           allowingAdditions: Set<String> = [], mappingPath: String? = nil) -> String? {
+        if let archiveFailure { return archiveFailure }
+        guard let archiveBuildInputs else { return Self.missingExportComparison }
+        if let path = archiveBuildInputs.subtracting(documentation).min() {
+            return "Git export may change the historical source or build input " + path
+        }
+        return validationFailure(ignoringDocumentation: documentation, confirmedSources: confirmedSources,
+                                 allowingAdditions: allowingAdditions, mappingPath: mappingPath)
+    }
+
+    func validationFailure(ignoringDocumentation documentation: Set<String>, confirmedSources: Set<String> = [],
+                           allowingAdditions: Set<String> = [], mappingPath: String? = nil) -> String? {
+        if let structuralFailure, addedOnlySourcePaths.isEmpty || !addedOnlySourcePaths.isSubset(of: allowingAdditions) {
+            return structuralFailure
+        }
+        let inputs = buildInputPaths.subtracting(documentation).subtracting(confirmedSources)
+        return inputs.filter { $0 != mappingPath }.sorted().first.map {
             "Changed build, resource or policy input requires historical evidence: " + $0
         }
     }
@@ -28,28 +87,27 @@ struct HeadOnlyRuntimeSourceEvidence {
         guard head == headRevision else { throw ImpactError("Runtime boundary requires a resolved captured head revision") }
         let changes = try GitChanges.readComparison(base: baseRevision, head: headRevision, at: root)
         let paths = Set(changes.flatMap(\.paths))
-        let listing = try CommandRunner.run("git", ["ls-tree", "-r", "-z", headRevision, "--"], at: root)
-        var headPaths = Set<String>(), regularPaths = Set<String>()
-        var blobIDs: [String: String] = [:]
-        for record in listing.stdout.split(separator: 0) {
-            let fields = String(decoding: record, as: UTF8.self).split(separator: "\t", maxSplits: 1)
-            guard fields.count == 2 else { throw ImpactError("Malformed Git source inventory") }
-            let path = String(fields[1])
-            guard path.hasSuffix(".swift") else { continue }
-            headPaths.insert(path)
-            if fields[0].hasPrefix("100644 blob ") || fields[0].hasPrefix("100755 blob ") {
-                regularPaths.insert(path)
-                blobIDs[path] = fields[0].split(separator: " ").last.map(String.init)
-            }
+        guard let headTree = try GitSourceTree.read(revision: headRevision, root: root), let baseTree = try cache.sourceTree() else {
+            throw ImpactError("Missing Git source inventory for the comparison")
         }
-        let basePaths = try cache.paths().map { Set($0.filter { $0.hasSuffix(".swift") }) }
-        let failure: String?
-        if basePaths != headPaths { failure = "Added/deleted/moved Swift sources lack historical module ownership" }
-        else if changes.contains(where: { $0.previousPath != nil || $0.requiresFallback }) {
-            failure = "Moved or unclassified source lacks historical ownership"
-        } else { failure = nil }
-        return .init(baseRevision: baseRevision, headRevision: headRevision, changedPaths: paths, sourcePaths: headPaths, regularSourcePaths: regularPaths, sourceBlobIDs: blobIDs, structuralFailure: failure,
-            buildInputPaths: paths.filter { !FileChange.isSwiftImplementation($0) })
+        let headPaths = headTree.paths.filter { $0.hasSuffix(".swift") }
+        let blobIDs = headTree.regularSwiftBlobs
+        let regularPaths = Set(blobIDs.keys)
+        // A v3 capture could miss a visibility change on a submodule if an
+        // ancestor's attributes changed. Other directories cannot affect it.
+        let attributes = paths.filter(GitSourceTree.isAttributeFile)
+        let baseLinks = baseTree.gitlinks
+        let legacyGitlinks = baseLinks.filter { GitSourceTree.hasChangedAttributes(above: $0, in: attributes) }
+        let membership = MembershipChanges(added: headTree.paths.subtracting(baseTree.paths), deleted: baseTree.paths.subtracting(headTree.paths),
+            changedLinks: paths.intersection(baseTree.nonRegularPaths.union(headTree.nonRegularPaths)),
+            directoryReplacements: baseTree.paths.intersection(headTree.directories).union(headTree.paths.intersection(baseTree.directories)),
+            legacyGitlinkInputs: legacyGitlinks,
+            gitlinksWithStableVisibility: baseLinks.intersection(headTree.gitlinks).subtracting(legacyGitlinks),
+            regularSwiftAdditions: Set(changes.filter { $0.absentRevision == .base }.map(\.path)).intersection(regularPaths),
+            ambiguousChanges: changes.filter { $0.previousPath != nil || $0.requiresFallback }.map { Set($0.paths) })
+        let raw = membership.classify(omitting: [])
+        return .init(baseRevision: baseRevision, headRevision: headRevision, changedPaths: paths, sourcePaths: headPaths, regularSourcePaths: regularPaths, sourceBlobIDs: blobIDs, structuralFailure: raw.failure,
+            buildInputPaths: paths.filter { !FileChange.isSwiftImplementation($0) }, addedOnlySourcePaths: raw.additions, membershipChanges: membership)
     }
 }
 
@@ -87,8 +145,7 @@ extension TestRuntimeBoundary {
             unchangedPolicy && path.hasSuffix(".md") && !owned.contains(path) &&
                 current.mappings?.ignoredDocumentation?.contains { UIFeatureMappings.matches(path, pattern: $0) } == true
         }
-        let confirmed = current.manifestNamedImplementations(in: current.sources)
-            .intersection(current.manifestNamedImplementations(in: source.base))
+        let confirmed = current.confirmedManifestSources(comparedWith: source.base)
         if let failure = evidence.validationFailure(ignoringDocumentation: documentation, confirmedSources: confirmed) { return prefix + failure }
         guard source.diagnostics.isEmpty, source.unownedBaseSources.isEmpty else {
             return prefix + "missing or unowned historical Swift sources"
