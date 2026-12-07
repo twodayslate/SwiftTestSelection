@@ -312,6 +312,7 @@ enum XCTestFoundationCallbacks {
     /// They do not approve run loops, notifications, timers or other scheduling
     /// APIs whose callbacks can come from an unrelated root.
     static func supportsOperandReview(_ symbol: String) -> Bool {
+        if symbol == SDKReceiverContracts.stringFromObjectiveC { return true }
         if symbol == "$ss5ErrorP10FoundationE20localizedDescriptionSSvg" || errorBridgeSymbols.contains(where: symbol.hasPrefix) { return true }
         guard let name = importedCName(symbol) else { return false }
         return ["CFData", "CFString", "CGDataProvider", "CGColorSpace", "CGFont", "CGContext"].contains(where: name.hasPrefix)

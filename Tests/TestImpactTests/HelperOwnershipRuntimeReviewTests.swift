@@ -308,6 +308,20 @@ import Testing
     #expect(!XCTestFoundationCallbacks.mayInvokeCallback(node, verifiedCodingSites: [],
         reviewedBridges: inputs.verifiedFoundationOperands(in: node)))
     #expect(inputs.runtimeDependencies(of: node, in: .init()) == ["producer"])
+    var string = node
+    string.compilerReferences = [SDKReceiverContracts.stringFromObjectiveC, "producer"]
+    string.dependencies = string.compilerReferences!
+    var stringReview = review
+    stringReview.body = HelperBindingContracts.digest(string)
+    stringReview.symbols = [SDKReceiverContracts.stringFromObjectiveC]
+    let stringInputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [], repositoryModules: ["UI"],
+        reviewedWitnessImports: true, runtimeModules: ["UI", "Pinned"], reviewedWitnesses: [stringReview])
+    #expect(stringReview.isValid)
+    #expect(XCTestFoundationCallbacks.mayInvokeCallback(string, verifiedCodingSites: []))
+    #expect(!XCTestFoundationCallbacks.mayInvokeCallback(string, verifiedCodingSites: [],
+        reviewedBridges: stringInputs.verifiedFoundationOperands(in: string)))
+    #expect(XCTestFoundationCallbacks.mayInvokeCallback(string, verifiedCodingSites: [],
+        reviewedBridges: inputs.verifiedFoundationOperands(in: string)))
     for scheduling in ["CFRunLoopRun", "CFNotificationCenterPostNotification", "unreviewedCFunction"] {
         var invalid = review; invalid.symbols = [scheduling]
         #expect(!invalid.isValid)

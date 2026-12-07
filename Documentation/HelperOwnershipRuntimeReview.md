@@ -76,7 +76,7 @@ a runtime review may contain
 `witnesses`. Each entry names one `caller`, its exact candidate `body` digest,
 the SDK `symbols` reviewed in that body, two guarantees, and supporting `evidence`.
 Supported references include the closed witness families, CFData/CFString, Core
-Graphics contexts/providers/color spaces/fonts, NSError conversion and
+Graphics contexts/providers/color spaces/fonts, NSString-to-String and NSError conversion and
 Error.localizedDescription.
 A review must close every concrete producer, including bitmap patterns, provider
 callbacks, object subclasses and SDK error producers where applicable. Scheduling
