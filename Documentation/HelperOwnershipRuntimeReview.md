@@ -56,7 +56,9 @@ stale evidence retains the ordinary runtime fallback. The context is evidence
 identity, not an automatically generated approval.
 
 Old graphs that lack matching compiler-input evidence cannot obtain this review.
-When the retained inputs are available, replay can recheck their Clang inventory.
+When the retained inputs are available, replay can recheck a missing or rejected
+Clang inventory against the original compiler-input seal. SDK header paths with
+parent components qualify only when every traversed prefix stays inside Xcode.
 Xcode's generated JSON `all-product-headers.yaml` with version zero and no roots
 is accepted as an empty Clang overlay. Repository overlays, redirections,
 fallthrough changes, unsupported keys,

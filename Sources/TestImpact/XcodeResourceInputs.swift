@@ -46,7 +46,6 @@ enum XcodeResourceInputs {
         }
 
         private func isSystemHeader(_ path: String, roots: ClangSystemRoots) -> Bool {
-            guard !path.split(separator: "/").contains("..") else { return false }
             let resolved: String
             if let cached = resolvedHeaders[path] { resolved = cached }
             else {
@@ -54,6 +53,7 @@ enum XcodeResourceInputs {
                 resolvedHeaders[path] = resolved
             }
             if let root = wrapperRoots.first(where: path.hasPrefix) {
+                guard !path.split(separator: "/").contains("..") else { return false }
                 // The capture helper links its lib directory to this exact
                 // toolchain. Resolve the suffix on both sides of that mapping.
                 let lib = roots.toolchain + "usr/lib"
@@ -65,7 +65,7 @@ enum XcodeResourceInputs {
             // different bytes when this archived module was compiled.
             let original = path.hasPrefix(roots.compilerDeveloper + "/")
                 ? roots.developer + path.dropFirst(roots.compilerDeveloper.count) : path
-            return roots.contains(original) && roots.contains(resolved)
+            return roots.containsTraversal(original) && roots.contains(resolved)
         }
 
         private var wrapper: URL { derived.deletingLastPathComponent().appendingPathComponent("SILCapture/wrapper") }
@@ -90,6 +90,24 @@ enum XcodeResourceInputs {
         let platform: String
         var toolchain: String { developer + "/Toolchains/XcodeDefault.xctoolchain/" }
         func contains(_ path: String) -> Bool { path.hasPrefix(platform) || path.hasPrefix(toolchain) }
+
+        /// SDK headers can name sibling subframeworks through Headers/../.
+        /// Check every traversed prefix with POSIX symlink semantics so a path
+        /// cannot leave Xcode and return through a project-controlled symlink.
+        func containsTraversal(_ path: String) -> Bool {
+            guard let root = [platform, toolchain].first(where: path.hasPrefix) else { return false }
+            guard path.split(separator: "/").contains("..") else { return true }
+            var prefix = ""
+            for component in path.split(separator: "/") {
+                prefix += "/" + component
+                guard prefix.count >= root.count - 1 else { continue }
+                guard let actual = realpath(prefix, nil) else { return false }
+                let inside = contains(String(cString: actual) + "/")
+                free(actual)
+                guard inside else { return false }
+            }
+            return true
+        }
     }
 
     private struct ClangModuleInputs {

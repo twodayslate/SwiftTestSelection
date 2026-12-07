@@ -133,7 +133,7 @@ extension XcodeAnalysis {
         if current.mappings?.helperOwnershipRules?.isEmpty == false,
            var build = current.buildArtifact?.headOnlyBuildEvidence, build.uncertainty == nil,
            build.resourceInputs != nil, build.resourceCoverage == .complete,
-           build.version < HeadOnlyBuildEvidence.currentVersion || build.hasOnlySystemClangInputs == nil {
+           build.version < HeadOnlyBuildEvidence.currentVersion || build.hasOnlySystemClangInputs != true {
             build.hasOnlySystemClangInputs = try? HeadOnlyBuildEvidence.recoverClangInputs(artifact)
             build.version = HeadOnlyBuildEvidence.currentVersion
             current.buildArtifact?.headOnlyBuildEvidence = build

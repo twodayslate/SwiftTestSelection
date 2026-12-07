@@ -359,6 +359,42 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
 }
 
 #if os(macOS)
+@Test func clangSDKTraversalMustStayInsideAuthenticatedRoots() throws {
+    let f = try EvidenceFixture()
+    let canonical = try #require(realpath(f.folder.path, nil))
+    let folder = URL(fileURLWithPath: String(cString: canonical))
+    free(canonical)
+    let developer = folder.appendingPathComponent("Developer")
+    let platform = developer.appendingPathComponent("Platforms/iPhoneSimulator.platform/Developer")
+    let roots = XcodeResourceInputs.ClangSystemRoots(compilerDeveloper: developer.path,
+        developer: developer.path, platform: platform.path + "/")
+    let framework = platform.appendingPathComponent("SDKs/Simulator.sdk/System/Library/Frameworks/Accelerate.framework")
+    let headers = framework.appendingPathComponent("Headers")
+    try FileManager.default.createDirectory(at: headers, withIntermediateDirectories: true)
+    let sibling = framework.appendingPathComponent("Frameworks/vecLib.framework/Headers/vecLib.h")
+    try f.write("SDK header", to: sibling)
+    #expect(roots.containsTraversal(headers.path + "/../Frameworks/vecLib.framework/Headers/vecLib.h"))
+    #expect(!roots.containsTraversal(headers.path + "/missing/../Header.h"))
+
+    let external = folder.appendingPathComponent("project")
+    try FileManager.default.createDirectory(at: external, withIntermediateDirectories: true)
+    let projectAlias = external.appendingPathComponent("sdk")
+    try FileManager.default.createSymbolicLink(at: projectAlias, withDestinationURL: framework)
+    #expect(!roots.containsTraversal(projectAlias.path + "/Headers/../Frameworks/vecLib.framework/Headers/vecLib.h"))
+    // The final file resolves into the SDK, but the traversal first visits
+    // project-controlled storage. Its current symlink cannot authenticate it.
+    let escape = headers.appendingPathComponent("escape")
+    try FileManager.default.createSymbolicLink(at: escape, withDestinationURL: external)
+    let returning = external.appendingPathComponent("return")
+    try FileManager.default.createSymbolicLink(at: returning, withDestinationURL: headers)
+    let reentry = escape.path + "/return/../Frameworks/vecLib.framework/Headers/vecLib.h"
+    let returned = try #require(realpath(reentry, nil))
+    #expect(roots.contains(String(cString: returned)))
+    free(returned)
+    #expect(!roots.containsTraversal(reentry))
+    #expect(!roots.containsTraversal(platform.path + "/../../../../Developer/Platforms/iPhoneSimulator.platform/Developer"))
+}
+
 @Test func clangImporterVerifiesTheHeadersInEachCompiledModule() throws {
     let f = try EvidenceFixture()
     let developer = f.folder.appendingPathComponent("Xcode.app/Contents/Developer")
