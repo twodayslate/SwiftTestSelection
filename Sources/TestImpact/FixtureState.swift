@@ -21,7 +21,7 @@ public struct FixtureState: Codable, Sendable {
     }
 }
 
-struct ExpandedFixtureState: Equatable {
+struct ExpandedFixtureState: Encodable, Equatable {
     var readers: Set<String>
     var neverReads: Set<String>
     var resetBeforeRead: Set<String>
@@ -39,7 +39,7 @@ struct ExpandedFixtureState: Equatable {
     }
 }
 
-struct ExpandedOwnership: Equatable {
+struct ExpandedOwnership: Encodable, Equatable {
     var rule: HelperOwnershipRule
     var states: [String: ExpandedFixtureState]
 }

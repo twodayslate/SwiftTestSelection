@@ -403,7 +403,10 @@ enum XCTestSourceFileAccess {
             return shadows
         }
 
-        static func valueLifetimeBlocker(in source: SwiftSourceSnapshot, path: String) -> String? {
+        static func valueLifetimeBlocker(in source: SwiftSourceSnapshot, path: String,
+                                        reviewedActorImports: Bool = false,
+                                        reviewedSDKCleanup: Bool = false,
+                                        reviewedRuntimeQueries: Bool = false) -> String? {
             // A release inside an SDK collection, an erased value or a closure
             // can run a deinitializer or an SDK cleanup callback without a
             // captured call edge. The SIL lifetime flag is not a complete typed
@@ -415,7 +418,11 @@ enum XCTestSourceFileAccess {
             let onlyConformanceModifiers = source.helperDeclarationsComplete == false &&
                 source.helperDeclarationIssues?.isEmpty == false &&
                 source.helperDeclarationIssues?.allSatisfy({ $0.kind == "unresolved-attribute" && $0.spelling == "@retroactive" }) == true
-            guard source.helperDeclarationsComplete == true || onlyConformanceModifiers,
+            let onlyReviewedActors = reviewedActorImports && source.helperDeclarationIssues?.isEmpty == false &&
+                source.helperDeclarationIssues?.allSatisfy({
+                    $0.kind == "unresolved-global-actor" && ["@MainActor", "@Swift.MainActor"].contains($0.spelling)
+                }) == true
+            guard source.helperDeclarationsComplete == true || onlyConformanceModifiers || onlyReviewedActors,
                   let members = source.dispatchMembers, let identifiers = source.identifierNames else {
                 return "Missing runner value-lifetime evidence in " + path
             }
@@ -428,7 +435,8 @@ enum XCTestSourceFileAccess {
             // Runtime-created classes or changed isa/method tables invalidate
             // the source hierarchy used by positive SDK value contracts.
             if identifiers.contains(where: { name in
-                ["objc_", "class_", "object_", "method_", "protocol_", "ivar_", "imp_"].contains(where: name.hasPrefix)
+                if reviewedRuntimeQueries && ["class_getClassMethod", "class_getInstanceMethod"].contains(name) { return false }
+                return ["objc_", "class_", "object_", "method_", "protocol_", "ivar_", "imp_"].contains(where: name.hasPrefix)
             }) {
                 return "Runner runtime metadata can invoke unmodeled callbacks in " + path
             }
@@ -496,7 +504,7 @@ enum XCTestSourceFileAccess {
                 (source.ownershipElementDispatch?.selectors ?? []).compactMap {
                     SDKTestHelperSyntax.canonicalName($0).split(separator: ".").last.map(String.init)
                 })
-            if opaqueOwner || opaqueUI || opaqueStorage || opaqueIO || !lifetimeNames.isDisjoint(with: callbackLifetime) {
+            if !reviewedSDKCleanup && (opaqueOwner || opaqueUI || opaqueStorage || opaqueIO || !lifetimeNames.isDisjoint(with: callbackLifetime)) {
                 return "Runner value destruction can invoke an unmodeled SDK cleanup callback in " + path
             }
             return nil

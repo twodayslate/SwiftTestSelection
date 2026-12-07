@@ -36,10 +36,12 @@ public struct HelperOwnershipRule: Codable, Equatable, Sendable {
     public var excludingGroups: [String]?
     public var writesFixtureState: [String]?
     public var rationale: String
+    public var runtimeReview: HelperOwnershipRuntimeReview?
 
     public init(target: String, source: String, declaration: String, callers: [String],
                 sharedState: [SharedState], excluding: [String], rationale: String,
-                excludingGroups: [String]? = nil, writesFixtureState: [String]? = nil) {
+                excludingGroups: [String]? = nil, writesFixtureState: [String]? = nil,
+                runtimeReview: HelperOwnershipRuntimeReview? = nil) {
         self.target = target
         self.source = source
         self.declaration = declaration
@@ -49,10 +51,11 @@ public struct HelperOwnershipRule: Codable, Equatable, Sendable {
         self.excludingGroups = excludingGroups
         self.writesFixtureState = writesFixtureState
         self.rationale = rationale
+        self.runtimeReview = runtimeReview
     }
 
     fileprivate enum CodingKeys: String, CodingKey {
-        case target, source, declaration, declarations, callers, sharedState, excluding, excludingGroups, writesFixtureState, rationale
+        case target, source, declaration, declarations, callers, sharedState, excluding, excludingGroups, writesFixtureState, rationale, runtimeReview
     }
 
     public init(from decoder: Decoder) throws {
@@ -72,6 +75,7 @@ public struct HelperOwnershipRule: Codable, Equatable, Sendable {
         excluding = excludingGroups != nil && !fields.contains(.excluding) ? [] : try fields.decode([String].self, forKey: .excluding)
         sharedState = writesFixtureState != nil && !fields.contains(.sharedState) ? [] : try fields.decode([SharedState].self, forKey: .sharedState)
         rationale = try fields.decode(String.self, forKey: .rationale)
+        runtimeReview = try fields.decodeIfPresent(HelperOwnershipRuntimeReview.self, forKey: .runtimeReview)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -90,6 +94,7 @@ public struct HelperOwnershipRule: Codable, Equatable, Sendable {
         try fields.encodeIfPresent(excludingGroups, forKey: .excludingGroups)
         try fields.encodeIfPresent(writesFixtureState, forKey: .writesFixtureState)
         try fields.encode(rationale, forKey: .rationale)
+        try fields.encodeIfPresent(runtimeReview, forKey: .runtimeReview)
     }
 
     var canonicalDeclaration: String { SDKTestHelperSyntax.canonicalName(declaration) }
@@ -169,6 +174,7 @@ public struct HelperOwnershipDecision: Codable, Sendable {
     public var reviewedExclusions: [String]? = nil
     public var retainedByFixtureState: [String: [String]]? = nil
     public var retainedByRuntime: [String: String]? = nil
+    public var runtimeReviewContext: HelperOwnershipRuntimeContext? = nil
     public var excludedFromFallback: [String]
 }
 
@@ -601,11 +607,15 @@ extension HelperOwnershipRule {
             }
         }
         let candidates = excluded.subtracting(retained.keys)
+        let reviewContext = HelperOwnershipRuntimeContext.capture(current: current, source: sourceEvidence, tests: candidates, policy: policy)
+        let reviewed = reviewContext.map { policy.rule.runtimeReview?.matches($0) == true } == true
         var runtimeReasons: [String: String] = [:]
         if let reason = XCTestSelectorDispatch.blocker(module: module, current: current, base: sourceEvidence.base,
                 evidence: evidence, names: selectorNames, excluded: candidates, reviewedMember: (sourceKey, declaration),
-                retainedByRuntime: &runtimeReasons) {
-            return reject(reason)
+                retainedByRuntime: &runtimeReasons, reviewedRuntimeTests: reviewed ? candidates : []) {
+            var decision = reject(reason)
+            decision.runtimeReviewContext = reviewContext
+            return decision
         }
         if let other = uncoveredCaller(of: callerSymbols) {
             return reject("Compiled caller outside the declared callers: " + other)
@@ -615,10 +625,12 @@ extension HelperOwnershipRule {
             var decision = reject(reason)
             decision.retainedByFixtureState = retained.isEmpty ? nil : retained
             decision.retainedByRuntime = runtimeReasons
+            decision.runtimeReviewContext = reviewContext
             return decision
         }
         return .init(rule: self, fallbackCode: code, status: "applied", reason: rationale,
                      reviewedExclusions: policy.rule.excluding, retainedByFixtureState: retained.isEmpty ? nil : retained,
-                     retainedByRuntime: runtimeReasons.isEmpty ? nil : runtimeReasons, excludedFromFallback: verified.sorted())
+                     retainedByRuntime: runtimeReasons.isEmpty ? nil : runtimeReasons,
+                     runtimeReviewContext: reviewContext, excludedFromFallback: verified.sorted())
     }
 }

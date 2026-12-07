@@ -260,3 +260,67 @@ The four cache tests made nine observed snapshot saves. On entry to each save, t
 Two additional controls instrumented the named recovery test to construct a `CloudUploadOutbox(environment: .development)` immediately before and inside the callback. On fresh simulators the controls seeded opposite values for `cloudkit-legacy-storage-environment` in the case suite and the app-group suite, then reversed them. On all six paired observations the outbox namespace followed the case preference before the callback and the app-group preference inside it. The controls added those outbox constructions. The observation-only run recorded none in the named test. A hostless isolation proof therefore needs to follow the storage handle each callback actually uses. The suite trait alone cannot establish that an SDK callback reads case-owned preferences.
 
 The compressed evidence includes both result inventories, source hashes, instrumentation patches, trace events and preference seeds under `original383CoreScoping`. [Download the evidence](ConsumerPrecision101Recheck.json.gz).
+
+## #380 authenticated runtime review
+
+The original #380 comparison still selects **47 Base UI + 313 Regression UI =
+360 UI**, plus **1,848 non-UI** methods. Every final execution identifier matches
+the fresh unreviewed capture. This change saves **zero planned executions** on
+the complete consumer policy. It does not close #101.
+
+The new ownership runtime review binds one captured comparison, the expanded
+state/owner policy, source bytes, compiler inputs, simulator runtime and compiled
+exclusion closures. The accompanying [source and SDK review](Issue101Ownership/380-runtime-review.md)
+covers the original waiter, deleted query, SnapshotTesting actor identity,
+application/accessibility effects, SDK cleanup and fixed event-path method
+queries. The [proposed overlay](Issue101Ownership/380-runtime-reviewed.json)
+names only eight calendar snapshot exclusions and retains every other UI suite
+as a possible note-state observer. These assertions do not establish an
+exclusion until the selector's remaining checks pass.
+
+The refreshed version 2 context includes the named fixture-state contracts.
+Editing or removing a state contract requires a fresh runtime review even when
+the proposed exclusions stay the same.
+
+| Query | Unreviewed UI | Reviewed UI | Remaining boundary |
+| --- | ---: | ---: | --- |
+| Complete primary comparison | 360 | 360 | Shared lifecycle protocol witness |
+| Original regression-support scope | 360 | 360 | Shared lifecycle protocol witness |
+| `NoteCommentsUITests.swift` alone | 360 | 360 | Shared lifecycle protocol witness |
+| `NoteConversionUITests.swift` alone | 360 | 360 | Shared lifecycle protocol witness |
+
+Both helper decisions retain all eight proposed exclusions through
+`PortraitRestoringUITestCase.restorePortraitOrientation(file:line:)`, used by
+their setup and teardown. The captured unresolved witness is
+`Equatable."=="@witness:XCUIApplication.State`, used to choose the foreground
+application before restoring portrait orientation. The runtime review does not
+waive that compiled protocol-witness check. The next concrete step is to
+authenticate this imported conformance's identity and effects, then repeat the
+complete policy comparison. Accepting arbitrary witnesses would discard this
+independent boundary.
+
+The comparison uses normalized revisions
+`f97f9544d9bc798ac353d17ad204673794135e81` →
+`4d05d6f281b34d7b692ca9db6a57efe783ca82d4`. Original app and Swift test files are
+unchanged. Among Swift files, only `Scripts/CI/test-methods.swift` differs between
+each original revision and its normalized CI overlay. The fresh capture builds the head once, consumes
+all ten build-time SIL modules without compiler replay, and maps all 360 enabled
+UI methods. Its retained products pass verification. The ownership reviews
+recheck authenticated Clang inputs against the same immutable graph and
+products, including the empty generated header overlay and SDK header traversal.
+
+The original capture passes the consumer's head-only audit and execution policy.
+The reviewed report passes its exact original regression-support policy and
+upstream retained-product verification. The two additional per-file controls are
+saved separately from that execution request; they do not replace its support
+candidates. Replay analysis events remain replay events rather than being
+replaced with the original build events.
+
+Using those verified products, all three edited `NoteCommentsUITests` methods
+and both historical deleted-helper callers in `NoteConvertedBlockUITests`
+passed with zero skips. All five remain selected. The full historical suites
+were not rerun or timed. #383 and the hostless Core boundary remain separate.
+
+[Download the exact primary/scoped and final execution IDs, remaining fallback
+decisions, capture/tool/source/SDK hashes, review contexts, retained-product
+verification and five-method execution inventory](ConsumerPrecision101RuntimeReview.json.gz).

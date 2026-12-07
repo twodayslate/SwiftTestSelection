@@ -2029,6 +2029,10 @@ See [release measurements and validation](Documentation/Benchmarks/FastSelection
 
 A consumer can add `helperOwnershipRules` to its mapping file when it has
 reviewed a helper's callers and the tests that can observe its side effects.
+For SDK callbacks and application effects outside the built-in model, an
+optional [runtime review](Documentation/HelperOwnershipRuntimeReview.md) binds
+independently reviewed guarantees to one exact capture. Missing or stale reviews
+retain the normal fallback.
 Use the same rule in the base and head revisions. For example, the following
 rule describes an editor helper and one calendar test with an independent fixture.
 
