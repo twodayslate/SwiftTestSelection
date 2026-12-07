@@ -398,7 +398,7 @@ enum XCTestSourceFileAccess {
                 // witnesses. Walking an uninstantiated serialized body would
                 // expand its generic dispatch to unrelated conformances. Input
                 // producers and callback references remain caller dependencies.
-                if closedComparisons && SDKReceiverContracts.consumesComparisonWitness(id) { return false }
+                if closedComparisons && references.contains(id) && SDKReceiverContracts.consumesComparisonWitness(id) { return false }
                 if references.contains(id) { return true }
                 guard let origins = graph.functions[id]?.captureModules, !origins.isEmpty else { return true }
                 return !origins.isDisjoint(with: runtimeModules)

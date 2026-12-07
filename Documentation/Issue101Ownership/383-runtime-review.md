@@ -60,6 +60,14 @@ their sealed overlays introduce no replacement for those closed bindings.
 Both revisions' local type aliases and formatting extensions still undergo the
 selector's independent inventory checks.
 
+The predicate adapter's substitution dictionary has the same reviewed producer
+boundary as [#380](380-runtime-review.md): the pinned XCTestCore calls
+`evaluateWithObject:`, and neither runner revision nor SnapshotTesting supplies
+project substitution bindings or Foundation storage subclasses. This review
+applies only to that exact adapter. Other erased bridge operands, initializer
+selectors and class hierarchies still require the independent compiler/source
+proofs; the private event bridge supplies no general exemption for them.
+
 Snapshot file inputs are the calendar reference images addressed from the
 unchanged calendar source, not either changed runner file. The app's bundle,
 document, persistence and media inputs do not receive those runner source paths

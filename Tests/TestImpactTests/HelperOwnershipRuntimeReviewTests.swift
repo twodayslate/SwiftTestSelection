@@ -6,7 +6,8 @@ import Testing
 
 @Test func closedComparisonPruningPreservesInputCallbacksAndUnknownTypes() throws {
     let equal = "$s6XCTest14XCTAssertEqual___4file4lineyxyKXK_xyKXKSSyXKs12StaticStringVSutSQRzlF"
-    func dependencies(_ arguments: String = "Int", alias: String = "", reviewed: Bool = true) throws -> Set<String> {
+    func dependencies(_ arguments: String = "Int", alias: String = "", reviewed: Bool = true,
+                      direct: Bool = true) throws -> Set<String> {
         let file = SwiftSourceSnapshot.parse("import XCTest\nfunc run() {}\n" + alias, path: "UI.swift", module: "UI")
         var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [], repositoryModules: ["UI"], formattingExtensions: [],
             sourceRevisions: [["UI:UI.swift": file], ["UI:UI.swift": file]], reviewedWitnessImports: reviewed, runtimeModules: ["UI"])
@@ -14,6 +15,7 @@ import Testing
         var node = FunctionNode(id: "root", module: "UI", name: "run()", regions: [.init(path: "UI.swift", startLine: 2, endLine: 2)],
             dependencies: [equal, "operand", "message"])
         node.compilerReferences = node.dependencies; node.receiverGenericCalls = [equal + "\t" + arguments]
+        if !direct { node.compilerReferences?.remove(equal); node.receiverGenericCalls = [] }
         var graph = DependencyGraph(); graph.compilerImplicitImports = ["UI": []]
         return inputs.runtimeDependencies(of: node, in: graph)
     }
@@ -23,6 +25,9 @@ import Testing
     #expect(try dependencies("Any") == all)
     #expect(try dependencies("Custom") == all)
     #expect(try dependencies(alias: "typealias Int = Custom") == all)
+    // A dispatch-table candidate has no authenticated concrete application at
+    // this caller, even when its SDK spelling names a comparison operation.
+    #expect(try dependencies(direct: false) == all)
 }
 
 @Test func reviewedPredicateBridgeIsExactAndKeepsOtherCallbackAndFileGuards() {
