@@ -44,6 +44,7 @@ enum XCTestPredicateDispatch {
         /// Functions whose every possible predicate-format call is an immediate
         /// SDK constructor with literal varargs. Nil predates the alias-complete audit.
         var literalConstructorRegions: Set<SourceRegion>? = nil
+        var stringParameterConstructorRegions: Set<SourceRegion>? = nil
     }
 
     struct ValueMethod: Codable, Hashable, Sendable {
@@ -188,18 +189,33 @@ enum XCTestPredicateDispatch {
     }
 
     /// Immutable locals can preserve an element parameter's identity across names.
-    private static func elementParameterBindings(_ subject: ExprSyntax, at use: Syntax) -> Set<String>? {
+    private static func elementParameterBindings(_ subject: ExprSyntax, at use: Syntax, evidence: inout Evidence) -> Set<String>? {
         var bindings: Set<String> = ["XCUIElement"]
         var expression = subject, site = use
-        while let token = binding(of: expression, at: site) {
+        var queryRoot = false
+        while true {
+            if !queryRoot, let subscriptCall = expression.as(SubscriptCallExprSyntax.self),
+               subscriptCall.arguments.count == 1, let key = subscriptCall.arguments.first,
+               key.label == nil, let literal = key.expression.as(StringLiteralExprSyntax.self),
+               literal.segments.allSatisfy({ $0.is(StringSegmentSyntax.self) }),
+               let query = subscriptCall.calledExpression.as(MemberAccessExprSyntax.self),
+               query.declName.baseName.text == "collectionViews", let receiver = query.base {
+                queryRoot = true
+                bindings.formUnion(["XCUIApplication", "XCUIElementQuery", "String", "StringLiteralType"])
+                evidence.requiredSDKMembers.formUnion(["collectionViews", "subscript"])
+                expression = receiver; site = Syntax(receiver)
+                continue
+            }
+            guard let token = binding(of: expression, at: site) else { return nil }
             if let parameter = token.parent?.as(FunctionParameterSyntax.self) {
-                return parameter.type.trimmedDescription == "XCUIElement" ? bindings : nil
+                return parameter.type.trimmedDescription == (queryRoot ? "XCUIApplication" : "XCUIElement") ? bindings : nil
             }
             guard let local = token.parent?.parent?.as(PatternBindingSyntax.self),
                   let value = local.initializer?.value else { return nil }
             if let type = local.typeAnnotation?.type.trimmedDescription {
                 switch type {
                 case "XCUIElement", "NSObject", "AnyObject", "Any": bindings.insert(type)
+                case "XCUIApplication" where queryRoot: bindings.insert(type)
                 case "Foundation.NSObject": bindings.insert("Foundation")
                 case "Swift.AnyObject", "Swift.Any": bindings.insert("Swift")
                 default: return nil
@@ -209,7 +225,6 @@ enum XCTestPredicateDispatch {
             expression = value
             site = Syntax(value)
         }
-        return nil
     }
 
     private static func isAuditedPredicate(_ predicate: ExprSyntax, at use: Syntax, evidence: inout Evidence,
@@ -226,7 +241,7 @@ enum XCTestPredicateDispatch {
             case "format":
                 // A direct key lookup on an arbitrary object can execute a project getter.
                 if let subject = formatSubject {
-                    guard let bindings = elementParameterBindings(subject, at: use) else { return false }
+                    guard let bindings = elementParameterBindings(subject, at: use, evidence: &evidence) else { return false }
                     evidence.requiredBindings.formUnion(bindings)
                 }
                 if formatSubject != nil || storedElement {
@@ -491,7 +506,7 @@ enum XCTestPredicateDispatch {
     }
 
     private static func literalConstructorRegions(in identifiers: [String: [TokenSyntax]], locations: SourceLocationConverter,
-                                                  path: String) -> Set<SourceRegion> {
+                                                  path: String, allowStringParameters: Bool = false) -> Set<SourceRegion> {
         var functions: [SyntaxIdentifier: FunctionDeclSyntax] = [:], invalid = Set<SyntaxIdentifier>()
         // A type alias or contextual .init has no NSPredicate token at the call.
         // Every format label/reference must therefore participate in the proof
@@ -521,9 +536,18 @@ enum XCTestPredicateDispatch {
                 call.trailingClosure == nil && call.additionalTrailingClosures.isEmpty &&
                 call.arguments.first?.label?.text == "format" &&
                 call.arguments.enumerated().allSatisfy { index, argument in
-                    guard index == 0 || argument.label == nil,
-                          let literal = argument.expression.as(StringLiteralExprSyntax.self) else { return false }
-                    return literal.segments.allSatisfy { $0.is(StringSegmentSyntax.self) }
+                    guard index == 0 || argument.label == nil else { return false }
+                    if let literal = argument.expression.as(StringLiteralExprSyntax.self) {
+                        return literal.segments.allSatisfy { $0.is(StringSegmentSyntax.self) }
+                    }
+                    // A direct, uniquely resolved String parameter preserves
+                    // the SDK CVarArg conformance. Aliases, inferred locals,
+                    // interpolation, accessors and variadic parameters do not.
+                    guard allowStringParameters, index > 0,
+                          let parameter = binding(of: argument.expression, at: Syntax(call))?.parent?.as(FunctionParameterSyntax.self),
+                          parameter.ellipsis == nil,
+                          ["String", "Swift.String"].contains(parameter.type.trimmedDescription) else { return false }
+                    return true
                 }
             } ?? false
             if !valid { invalid.formUnion(owners.map(\.id)) }
@@ -538,6 +562,7 @@ enum XCTestPredicateDispatch {
                          locations: SourceLocationConverter, path: String) -> Evidence? {
         var evidence = Evidence()
         evidence.literalConstructorRegions = literalConstructorRegions(in: identifiers, locations: locations, path: path)
+        evidence.stringParameterConstructorRegions = literalConstructorRegions(in: identifiers, locations: locations, path: path, allowStringParameters: true)
         evidence.applicationFactories = applicationFactories(in: identifiers)
         recordValueMethods(in: identifiers, tree: tree, evidence: &evidence)
         // A declaration alone performs no dispatch. Bind ordinary Swift calls and

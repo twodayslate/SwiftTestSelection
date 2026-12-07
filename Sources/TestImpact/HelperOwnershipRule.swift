@@ -623,7 +623,8 @@ extension HelperOwnershipRule {
         var runtimeReasons: [String: String] = [:]
         if let reason = XCTestSelectorDispatch.blocker(module: module, current: current, base: sourceEvidence.base,
                 evidence: evidence, names: selectorNames, excluded: candidates, reviewedMember: (sourceKey, declaration),
-                retainedByRuntime: &runtimeReasons, reviewedRuntimeTests: reviewed ? candidates : []) {
+                retainedByRuntime: &runtimeReasons, reviewedRuntimeTests: reviewed ? candidates : [],
+                reviewedWitnesses: reviewed ? policy.rule.runtimeReview?.witnesses ?? [] : []) {
             var decision = reject(reason)
             decision.runtimeReviewContext = reviewContext
             return decision

@@ -4,6 +4,104 @@ import Foundation
 import Testing
 @testable import TestImpact
 
+@Test func constantDefaultsDoNotInheritEnclosingFileObservations() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let text = #"""
+    import XCTest
+    func readSource() -> Double {
+        Double((try? String(contentsOfFile: #filePath, encoding: .utf8).count) ?? 0)
+    }
+    func waitForValue(timeout: Double = 5) {
+        _ = try? String(contentsOfFile: #filePath, encoding: .utf8)
+    }
+    func other(timeout: Double = readSource()) {
+        _ = try? String(contentsOfFile: #filePath, encoding: .utf8)
+    }
+    final class Cases: XCTestCase {
+        func testWait() { waitForValue(); other() }
+    }
+    """#
+    let current = try boundaryGraph(["Cases.swift": text], tests: ["UI/Cases/testWait()"], root: root)
+    let graph = try #require(current.dependencies)
+    let source = try #require(current.sources["UI:Cases.swift"])
+    var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: ["Cases.swift"], repositoryModules: ["UI"])
+    try #require(inputs.record(base: source, head: source, path: "Cases.swift", graph: graph, module: "UI") == nil)
+    let constant = try #require(graph.functions.values.first { $0.name == "default argument 0 of waitForValue(timeout:)" })
+    let reader = try #require(graph.functions.values.first { $0.name == "default argument 0 of other(timeout:)" })
+    #expect(!inputs.observesSource(constant))
+    #expect(inputs.observesSource(reader))
+    #expect(inputs.observesSource(try #require(graph.functions.values.first { $0.name == "waitForValue(timeout:)" })))
+    for scenario in ["legacy", "cleanup", "state", "dynamic", "opaque", "throwing", "indirect error", "reference", "dependency"] {
+        var incomplete = constant
+        switch scenario {
+        case "legacy": incomplete.hasModeledDiscoveryInstructions = nil
+        case "cleanup": incomplete.mayDestroyValue = true
+        case "state": incomplete.stateAccesses = nil
+        case "dynamic": incomplete.dynamicDeclarations = ["Reader.read"]
+        case "opaque": incomplete.uncertainties = ["opaque instruction"]
+        case "throwing": incomplete.receiverErrorEffects = nil
+        case "indirect error": incomplete.receiverIndirectErrorEffects = nil
+        case "reference": incomplete.compilerReferences = ["reader"]
+        default: incomplete.dependencies = ["reader"]
+        }
+        #expect(inputs.observesSource(incomplete), "\(scenario)")
+    }
+}
+
+@Test func reviewedDependencyBindingsRequireClosedOperandsAndRunnerOrigins() throws {
+    let interpolation = "$ss26DefaultStringInterpolationV06appendC0yyxlF"
+    let array = "$ss15ContiguousArrayVyAByxGqd__c7ElementQyd__RszSTRd__lufC"
+    func blocked(_ scenario: String) throws -> Bool {
+        let shadow = scenario == "geometry alias" ? "typealias CGSize = ProjectValue" :
+            scenario == "storage alias" ? "typealias _ArrayBuffer<T> = ProjectStorage<T>" : ""
+        let source = SwiftSourceSnapshot.parse("import XCTest\nfunc run() {}\n" + shadow, path: "UI.swift", module: "UI")
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [], repositoryModules: ["UI"],
+            formattingExtensions: scenario == "formatting conformance" ? ["CGSize"] : [],
+            sourceRevisions: [["UI:UI.swift": source], ["UI:UI.swift": source]],
+            reviewedWitnessImports: scenario != "unreviewed", runtimeModules: ["UI", "Pinned"])
+        try #require(inputs.record(base: source, head: source, path: "UI.swift", module: "UI") == nil)
+        var node = FunctionNode(id: "package-body", module: "Pinned", name: "compare()")
+        node.captureModules = ["Pinned"]
+        node.compilerReferences = [interpolation, array]
+        node.receiverGenericCalls = [interpolation + "\tCGSize", array + "\tUInt8, _ArrayBuffer<UInt8>"]
+        switch scenario {
+        case "other process": node.captureModules = ["App"]
+        case "mixed processes": node.captureModules = ["Pinned", "App"]
+        case "missing origins": node.captureModules = nil
+        case "unlocated repository": node.module = "UI"; node.captureModules = ["UI"]
+        case "missing calls": node.receiverGenericCalls = nil
+        case "custom operand": node.receiverGenericCalls?.insert(interpolation + "\tProjectValue")
+        case "custom storage": node.receiverGenericCalls?.insert(array + "\tUInt8, ProjectStorage<UInt8>")
+        case "custom element": node.receiverGenericCalls?.insert(array + "\tProjectValue, _ArrayBuffer<ProjectValue>")
+        case "reference storage": node.receiverGenericCalls?.insert(array + "\tString, _ArrayBuffer<String>")
+        case "inconsistent element": node.receiverGenericCalls?.insert(array + "\tString, _ArrayBuffer<UInt8>")
+        default: break
+        }
+        node.compilerReferences?.insert("explicit-callback")
+        node.dependencies = (node.compilerReferences ?? []).union(["other-process-witness"])
+        var callback = FunctionNode(id: "explicit-callback", module: "App", name: "callback()")
+        callback.captureModules = ["App"]
+        var other = FunctionNode(id: "other-process-witness", module: "App", name: "witness()")
+        other.captureModules = ["App"]
+        let graph = DependencyGraph(functions: [callback.id: callback, other.id: other])
+        if scenario == "reviewed" {
+            let dependencies = inputs.runtimeDependencies(of: node, in: graph)
+            #expect(dependencies.contains(callback.id))
+            #expect(!dependencies.contains(other.id))
+            #expect(!dependencies.contains(array))
+        }
+        return inputs.hasUnverifiedRuntimeWitness(node, in: graph)
+    }
+    #expect(try !blocked("reviewed"))
+    for scenario in ["unreviewed", "other process", "mixed processes", "missing origins", "unlocated repository", "missing calls",
+                     "custom operand", "custom storage", "custom element", "reference storage", "inconsistent element", "formatting conformance", "geometry alias", "storage alias"] {
+        #expect(try blocked(scenario), "\(scenario)")
+    }
+    #expect(SDKReceiverContracts.runtimeWitnessTypeNames("UInt8, _ArrayBuffer<UInt8>", for: array, formattingExtensions: []) == nil)
+}
+
 @Test func closedComparisonPruningPreservesInputCallbacksAndUnknownTypes() throws {
     let equal = "$s6XCTest14XCTAssertEqual___4file4lineyxyKXK_xyKXKSSyXKs12StaticStringVSutSQRzlF"
     func dependencies(_ arguments: String = "Int", alias: String = "", reviewed: Bool = true,
@@ -97,6 +195,102 @@ import Testing
     #expect(try blocked(literal, extra: "typealias NSPredicate = CustomPredicate"))
     #expect(try blocked(literal, extra: "typealias StringLiteralType = CustomLiteral"))
     #expect(try blocked(literal, legacy: true))
+}
+
+@Test func predicateStringParametersRequireReviewedStorageAndHistoricalBindings() throws {
+    let format = "$sSo11NSPredicateC10FoundationE6format_ABSSh_s7CVarArg_pdtcfC"
+    let body = #"_ = NSPredicate(format: "value == %@", expected)"#
+    func blocked(_ scenario: String) throws -> Bool {
+        func file(_ historical: Bool) -> SwiftSourceSnapshot {
+            let parameter = scenario == "variadic" ? "String..." : scenario == "alias" ? "Alias" : "String"
+            let old = historical && scenario == "historical custom" ? #"_ = NSPredicate(format: "value == %@", custom)"# : body
+            let extra = scenario == "shadowed" ? "typealias String = ProjectValue" :
+                scenario == "storage subclass" ? "class CustomString: NSString {}" : ""
+            var value = SwiftSourceSnapshot.parse("import XCTest\nfunc run(_ expected: \(parameter)) { \(old) }\n" + extra, path: "UI.swift", module: "UI")
+            if scenario == "legacy" { value.ownershipPredicateAudit?.stringParameterConstructorRegions = nil }
+            return value
+        }
+        let before = file(true), after = file(false)
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [], repositoryModules: ["UI"],
+            sourceRevisions: [["UI:UI.swift": before], ["UI:UI.swift": after]], reviewedWitnessImports: scenario != "unreviewed")
+        try #require(inputs.record(base: before, head: after, path: "UI.swift", module: "UI") == nil)
+        var node = FunctionNode(id: "root", module: "UI", name: "run(_:)", regions: [.init(path: "UI.swift", startLine: 2, endLine: 2)])
+        node.compilerReferences = [format]; node.receiverGenericCalls = []
+        return inputs.hasUnverifiedRuntimeWitness(node, in: .init())
+    }
+    #expect(try !blocked("reviewed"))
+    for scenario in ["unreviewed", "historical custom", "variadic", "alias", "shadowed", "storage subclass", "legacy"] {
+        #expect(try blocked(scenario), "\(scenario)")
+    }
+}
+
+@Test func predicateQuerySubjectsRequireAnApplicationParameterAndLiteralKey() throws {
+    func snapshot(_ receiver: String = "XCUIApplication", key: String = #""assignment-list""#) -> SwiftSourceSnapshot {
+        .parse("""
+        import XCTest
+        func check(_ expected: String, in app: \(receiver)) {
+            let element = app.collectionViews[\(key)]
+            let predicate = NSPredicate(format: "value == %@", expected)
+            _ = XCTNSPredicateExpectation(predicate: predicate, object: element)
+        }
+        """, path: "UI.swift", module: "UI")
+    }
+    let closed = snapshot()
+    let proof = try #require(closed.ownershipPredicateAudit)
+    #expect(proof.unverifiedPredicateSubjectOffsets == [])
+    #expect(proof.requiredBindings.isSuperset(of: ["XCUIApplication", "XCUIElementQuery", "String", "StringLiteralType"]))
+    #expect(proof.requiredSDKMembers.isSuperset(of: ["collectionViews", "subscript"]))
+    for source in [snapshot("ProjectApp"), snapshot(key: "customKey"), snapshot(key: #""\(customKey)""#)] {
+        #expect(source.ownershipPredicateAudit?.unverifiedPredicateSubjectOffsets?.isEmpty != true)
+    }
+}
+
+@Test func dependencyWitnessReviewsBindBodiesAndKeepExplicitProducers() throws {
+    let bridge = "$sSD10FoundationE19_bridgeToObjectiveCSo12NSDictionaryCyF"
+    var node = FunctionNode(id: "package-body", module: "Pinned", name: "makeOptions()")
+    node.captureModules = ["Pinned"]; node.compilerReferences = [bridge, "producer"]
+    node.receiverGenericCalls = [bridge + "\tString, Any"]; node.dependencies = node.compilerReferences!
+    let review = HelperOwnershipRuntimeWitnessReview(caller: node.id, body: HelperBindingContracts.digest(node),
+        symbols: [bridge], guarantees: HelperOwnershipRuntimeWitnessReview.requiredGuarantees,
+        evidence: "Reviewed the sealed options literal and every upstream producer: SDK strings and numeric values only.")
+    func inputs(_ scenario: String, _ witness: HelperOwnershipRuntimeWitnessReview = review) -> XCTestSourceFileAccess.RunnerInputs {
+        .init(changedPaths: [], repositoryModules: ["UI"], reviewedWitnessImports: scenario != "unreviewed", runtimeModules: ["UI", "Pinned"],
+              reviewedWitnesses: [witness])
+    }
+    let graph = DependencyGraph(functions: [node.id: node])
+    #expect(!inputs("reviewed").hasUnverifiedRuntimeWitness(node, in: graph))
+    #expect(inputs("reviewed").verifiedValueBridges(in: node) == [bridge])
+    #expect(inputs("reviewed").runtimeDependencies(of: node, in: graph) == ["producer"])
+    #expect(inputs("unreviewed").hasUnverifiedRuntimeWitness(node, in: graph))
+    for scenario in ["body", "caller", "guarantees", "evidence", "duplicate", "unknown symbol"] {
+        var invalid = review
+        switch scenario {
+        case "body": invalid.body = "different"
+        case "caller": invalid.caller = "another"
+        case "guarantees": invalid.guarantees.removeLast()
+        case "evidence": invalid.evidence = " "
+        case "duplicate": invalid.symbols.append(bridge)
+        default: invalid.symbols = ["unreviewed-opaque-function"]
+        }
+        #expect(inputs("reviewed", invalid).hasUnverifiedRuntimeWitness(node, in: graph), "\(scenario)")
+    }
+    for scenario in ["new producer", "missing calls", "missing references", "other process", "missing origins", "repository", "source location"] {
+        var changed = node
+        switch scenario {
+        case "new producer": changed.compilerReferences?.insert("new-producer")
+        case "missing calls": changed.receiverGenericCalls = nil
+        case "missing references": changed.compilerReferences = nil
+        case "other process": changed.captureModules = ["App"]
+        case "missing origins": changed.captureModules = nil
+        case "repository": changed.module = "UI"
+        default: changed.regions = [.init(path: "UI.swift", startLine: 1, endLine: 1)]
+        }
+        #expect(inputs("reviewed").hasUnverifiedRuntimeWitness(changed, in: graph), "\(scenario)")
+    }
+    var fileProducer = FunctionNode(id: "producer", module: "UI", name: "producer()")
+    fileProducer.dynamicDeclarations = ["FileManager.contents"]
+    let callerGraph = DependencyGraph(functions: [node.id: node, fileProducer.id: fileProducer], tests: ["UI/Suite/test()": [node.id]])
+    #expect(XCTestSelectorDispatch.compilerBlocker(for: "UI/Suite/test()", graph: callerGraph, fileInputs: inputs("reviewed")) != nil)
 }
 
 @Test func aliasedPredicateVarargsRetainSourceReadingEncodingWitnesses() throws {
@@ -492,8 +686,39 @@ import Testing
     #expect(!oldReview.matches(expected))
     oldReview = review; oldReview.context.version = 2
     #expect(!oldReview.matches(expected))
+    oldReview = review; oldReview.context.version = 3
+    #expect(!oldReview.matches(expected))
+    oldReview = review
+    oldReview.guarantees.removeAll { $0 == "runner-compiled-dependency-bindings-are-authenticated" }
+    #expect(!oldReview.matches(expected))
     var empty = review; empty.evidence = "  "
     #expect(!empty.matches(expected))
+
+    var witnessGraph = graph
+    let bridge = "$sSD10FoundationE19_bridgeToObjectiveCSo12NSDictionaryCyF"
+    var dependency = FunctionNode(id: "dependency", module: "Pinned", name: "options()")
+    dependency.compilerReferences = [bridge]; dependency.receiverGenericCalls = [bridge + "\tString, Any"]
+    witnessGraph.dependencies?.functions[dependency.id] = dependency
+    witnessGraph.dependencies?.functions["root"]?.dependencies.insert(dependency.id)
+    let witnessContext = try context(witnessGraph)
+    let candidate = try #require(witnessContext.witnessCandidates?[dependency.id])
+    let witness = HelperOwnershipRuntimeWitnessReview(caller: dependency.id, body: candidate.body, symbols: [bridge],
+        guarantees: HelperOwnershipRuntimeWitnessReview.requiredGuarantees, evidence: "Reviewed exact SDK-only literal producers.")
+    var witnessReview = HelperOwnershipRuntimeReview(context: witnessContext, guarantees: review.guarantees, evidence: review.evidence,
+        witnesses: [witness])
+    #expect(witnessReview.matches(witnessContext))
+    #expect(try JSONDecoder().decode(HelperOwnershipRuntimeReview.self, from: JSONEncoder().encode(witnessReview)) == witnessReview)
+    witnessReview.witnesses?.append(witness)
+    #expect(!witnessReview.matches(witnessContext))
+    witnessReview.witnesses = [witness]
+    witnessReview.witnesses?[0].body = "different body"
+    #expect(!witnessReview.matches(witnessContext))
+    witnessReview.witnesses = [witness]
+    witnessReview.witnesses?[0].symbols = [SDKReceiverContracts.objectBridge]
+    #expect(!witnessReview.matches(witnessContext))
+    witnessReview.witnesses = [witness]
+    witnessReview.context.witnessCandidates = nil
+    #expect(!witnessReview.matches(witnessContext))
 
     var named = policy
     named.states = ["note": .init(readers: ["UI/Notes", "UI/OtherNotes"], neverReads: Set(graph.tests),

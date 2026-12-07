@@ -20,6 +20,7 @@ enum SDKReceiverContracts {
     static let dictionaryFromObjectiveC = "$sSD10FoundationE36_unconditionallyBridgeFromObjectiveCySDyxq_GSo12NSDictionaryCSgFZ"
     static let arrayFromObjectiveC = "$sSa10FoundationE36_unconditionallyBridgeFromObjectiveCySayxGSo7NSArrayCSgFZ"
     static let stringFromObjectiveC = "$sSS10FoundationE36_unconditionallyBridgeFromObjectiveCySSSo8NSStringCSgFZ"
+    static let dataFromObjectiveC = "$s10Foundation4DataV36_unconditionallyBridgeFromObjectiveCyACSo6NSDataCSgFZ"
     static let objectBridge = "$ss27_bridgeAnythingToObjectiveCyyXlxlF"
     static let arrayBridge = "$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF"
     static let unreachableNil = "@unreachable-literal-nil"
@@ -210,7 +211,7 @@ enum SDKReceiverContracts {
     static let nestedBindingNames = Set(boundTypes.flatMap { $0.split(separator: ".").dropFirst().map(String.init) })
     private static let collectionRoots: Set<String> = ["Array", "Dictionary", "String", "Substring", "Set", "Range", "ClosedRange"]
 
-    private struct Nominal {
+    private struct Nominal: Equatable {
         var name: String
         var arguments: [Nominal] = []
         func scalar(in names: Set<String>) -> Bool { arguments.isEmpty && names.contains(name) }
@@ -225,7 +226,7 @@ enum SDKReceiverContracts {
     // unconstrained print can prefer TextOutputStreamable over description, so
     // an Int's existing CustomStringConvertible alone is insufficient there.
     private static let textOutputScalars: Set<String> = ["String", "Substring", "Character", "Float", "Double"]
-    private static let descriptionScalars = integers.union(textOutputScalars).union(["Bool"])
+    private static let descriptionScalars = integers.union(textOutputScalars).union(["Bool", "StaticString"])
     private static let relationalAssertions: Set<String> = [
         "$s6XCTest20XCTAssertGreaterThan___4file4lineyxyKXK_xyKXKSSyXKs12StaticStringVSutSLRzlF",
         "$s6XCTest17XCTAssertLessThan___4file4lineyxyKXK_xyKXKSSyXKs12StaticStringVSutSLRzlF",
@@ -329,7 +330,7 @@ enum SDKReceiverContracts {
     /// A direct function reference to print is not an edge to the printed
     /// value's TextOutputStreamable/description/reflection implementation.
     static func consumesRuntimeWitness(_ symbol: String) -> Bool {
-        consumesComparisonWitness(symbol) || consumesFormattingWitness(symbol) || symbol == hasherCombine || objectiveCBridges.contains(symbol) ||
+        consumesComparisonWitness(symbol) || consumesFormattingWitness(symbol) || symbol == hasherCombine || objectiveCBridges.contains(symbol) || symbol == dataFromObjectiveC ||
             erasedWitnessConsumers.contains(where: symbol.hasPrefix) ||
             // SDK varargs APIs erase the encoding witness into [any CVarArg].
             // Constructing a project argument is not an edge to its encoding
@@ -351,7 +352,10 @@ enum SDKReceiverContracts {
              "$ss4dump", "$ss6MirrorV10reflecting"].contains(where: symbol.hasPrefix)
     }
 
-    static let comparisonBindingNames = bindingNames.union(nestedBindingNames).union(["ArraySlice", "ContiguousArray", "SystemRandomNumberGenerator", "Swift", "Foundation", "StringLiteralType", "NSString"])
+    private static let geometryFormattingTypes: Set<String> = ["CGPoint", "CGSize", "CGRect", "CGVector", "CGAffineTransform"]
+    static let comparisonBindingNames = bindingNames.union(nestedBindingNames).union(geometryFormattingTypes).union([
+        "ArraySlice", "ContiguousArray", "_ArrayBuffer", "_ContiguousArrayBuffer", "SystemRandomNumberGenerator", "Swift", "Foundation", "StringLiteralType", "NSString"
+    ])
     static let dictionaryViewNames: Set<String> = ["Keys", "Values"]
 
     private static func collectionTypeNames(_ arguments: String, for symbol: String, witness: CollectionWitness,
@@ -416,7 +420,8 @@ enum SDKReceiverContracts {
 
     /// These SDK implementations call a conformance without a direct SIL edge
     /// from the caller. Its printed substitution still requires a source binding.
-    static func runtimeWitnessTypeNames(_ arguments: String, for symbol: String, formattingExtensions: Set<String>?) -> Set<String>? {
+    static func runtimeWitnessTypeNames(_ arguments: String, for symbol: String, formattingExtensions: Set<String>?,
+                                       reviewedStorage: Bool = false) -> Set<String>? {
         // Bridging Any, Error or collection elements can discover CustomNSError,
         // LocalizedError or _ObjectiveCBridgeable inside the runtime. Reuse the
         // closed bridge contract; erasure is not a witness proof.
@@ -431,6 +436,14 @@ enum SDKReceiverContracts {
             return names
         }
         if consumesFormattingWitness(symbol) {
+            // These C structs contain only CGFloat fields. Their SDK mirror
+            // and debug-description implementations cannot open project values.
+            // Unconstrained interpolation can prefer a retroactive text-output
+            // conformance, so the complete extension inventory is mandatory.
+            if ["$sSS10describingSSx_tclufC", "$ss26DefaultStringInterpolationV06appendC0yyxlF"].contains(symbol),
+               let types = parsedTypes(arguments), types.parameters.count == 1,
+               types.parameters[0].scalar(in: geometryFormattingTypes),
+               formattingExtensions?.isDisjoint(with: types.names) == true { return types.names }
             // Erased/variadic print, debugPrint, dump and reflection have no
             // closed generic value operand. Do not authenticate them using a
             // stream's specialization or a type name printed as Any.
@@ -447,6 +460,17 @@ enum SDKReceiverContracts {
             // The first substitution is the result Element. Only the second
             // supplies the iterator, including for tuples and closure elements.
             guard let operands = typeComponents(arguments[...]), operands.count == 2 else { return nil }
+            // Swift's serialized Array fast path supplies its internal storage
+            // to ContiguousArray. Only a dependency-binding review can establish
+            // this otherwise unqualified, non-public nominal identity. Keep
+            // elements with reference storage opaque even under that review.
+            if reviewedStorage, let storage = parsedTypes(String(operands[1])),
+               storage.parameters.count == 1, let type = storage.parameters.first,
+               ["_ArrayBuffer", "_ContiguousArrayBuffer"].contains(type.name),
+               type.arguments.count == 1, type.arguments[0].scalar(in: numbers.union(["Bool"])),
+               let element = parsedTypes(String(operands[0])), element.parameters == type.arguments {
+                return storage.names.union(element.names)
+            }
             return traversalTypes(operands[1])?.names
         }
         if let witness = collectionWitness(symbol) {

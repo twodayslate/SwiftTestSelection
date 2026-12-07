@@ -65,6 +65,7 @@ import Testing
       %b = partial_apply [callee_guaranteed] %copy<ForeignCollection>(%input) : $Function
       %c = apply %f<Array<Condition>, () -> Bool, Never>(%input) : $Function
       try_apply %f<Range<Int>>(%input) : $Function, normal bb1, error bb2
+      (%yield, %token) = begin_apply %f<[String: Int]>(%input) : $Function
       return %nothing : $()
     } // end sil function 'caller'
     """
@@ -73,7 +74,8 @@ import Testing
         "$ss16IndexingIteratorV4next7ElementQzSgyF\t[XCUIElement]",
         "$ss16IndexingIteratorV4next7ElementQzSgyF\tForeignCollection",
         "$ss16IndexingIteratorV4next7ElementQzSgyF\tRange<Int>",
-        "$ss16IndexingIteratorV4next7ElementQzSgyF\tArray<Condition>, () -> Bool, Never"
+        "$ss16IndexingIteratorV4next7ElementQzSgyF\tArray<Condition>, () -> Bool, Never",
+        "$ss16IndexingIteratorV4next7ElementQzSgyF\t[String: Int]"
     ])
     let unknown = SILParser.parse(sil.replacingOccurrences(of: "%copy<ForeignCollection>", with: "%copy<ForeignCollection"), module: "UI", sourceRoot: URL(fileURLWithPath: "/tmp"))
     #expect(unknown.functions["caller"]?.receiverGenericCalls == nil)
