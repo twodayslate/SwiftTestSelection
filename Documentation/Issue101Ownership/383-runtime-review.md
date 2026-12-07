@@ -77,7 +77,7 @@ test selector. Source-file readers, unknown file arguments, Foundation callbacks
 KVC, nested test execution, project destructors and metadata mutation retain
 their independent selector guards.
 
-Each conversion declaration requires its own exact runtime context and all seven
+Each conversion declaration requires its own exact runtime context and all eight
 guarantees. The evidence archive binds the source, SDK, package, compiler-input,
 compiled-closure and retained-product identities. A generated context or a
 passing focused run alone does not establish this review.
@@ -90,3 +90,63 @@ execution beyond note state. Keeping the edited test and note observers selected
 does not prove isolation from the calendar tests. A full #383 narrowing still
 needs a verified cancellation/drain or equivalent SDK lifetime proof for this
 completion; the complete consumer policy must retain its fallback meanwhile.
+
+## Required execution isolation for the original editing test
+
+Runner isolation means that the affected test executes in an XCTest runner
+process that cannot later execute another test. The original test is
+`ChainOfCustodyUITests/PairingNotesEditingUITests/testAddBlockButtonShrinksAndExpandsWithScrollAndTap()`.
+Its asynchronous completion can record an assertion after its ten-second wait
+returns. Scheduling Base and Regression tiers together, serializing the suite,
+or using two workers does not contain that completion.
+
+The private API also submits input to the simulator daemon. On the reviewed
+arm64 XCUIAutomation image, `synthesizeEvent:completion:` at `0x6d32c` returns an
+`XCTRunnerDaemonSessionEventRequest` after submission. That object's `invalidate`
+at `0x6f90c` only logs; its destructor at `0x6f934` releases the event. Neither
+operation cancels or drains the completion. A duration bound is not a lifetime
+guarantee.
+
+A consumer execution boundary would therefore need a dedicated runner on a
+fresh, disposable simulator for this test, with parallel test cloning disabled
+for that invocation. No other test should use that simulator or its app data.
+The consumer must terminate the invocation and shut down and delete the owned
+simulator on success, failure, timeout and cancellation. Only then can it treat
+the callback and pending daemon input as contained. A source change that makes
+the operation provably cancel or drain on every return path could establish a
+different boundary.
+
+This requires temporary local simulator storage, not GitHub artifact storage.
+The existing build products can be reused in the same CI job with
+`test-without-building`; there is no requirement to upload another build, retain an xcresult, or keep the simulator
+after the run. The consumer should still verify that the exact requested method
+executed and preserve failures in its job result.
+
+This repository does not install that consumer execution boundary. The original
+editing rule has no runtime review, and the selector keeps its fallback. The
+current `callbacks-complete-before-return` guarantee cannot be asserted merely
+because isolation is planned. Enforcing isolation and authenticating its scope
+in a future consumer review remain prerequisites to narrowing the complete
+original #383 policy. No callback suppression or lifetime waiver is introduced.
+
+An enforced execution boundary would contain a late callback, rather than make
+it finish before the SDK call returns. A future selector contract must therefore
+authenticate the isolated invocation and cleanup and represent containment
+separately from callback completion. The current review schema supplies no such
+execution contract; documenting or planning isolation does not enable an
+exclusion.
+
+
+The conversion rules additionally use the version 4 image/attachment producer
+reviews documented in [the #380 review](380-runtime-review.md). Their separate
+contexts bind the #383 capture and source revisions. This reuse of reviewed
+package behavior supplies no callback-lifetime approval for the edited event
+synthesis test.
+
+The conversion rules also attach the four separate snapshot file-input reviews
+from that investigation. The unchanged calendar helper supplies the same fixed
+PNG strategy, caller file/test name, `.never` record mode and nil directory
+override. Both #383 revisions contain the same eight regular reference PNG
+blobs; its consumer CI supplies no snapshot-directory environment override.
+The #383 caller bodies and complete runtime context receive their own digests.
+No file-input approval is attached to the editing rule.

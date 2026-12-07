@@ -2,62 +2,86 @@
 
 ## Current replay of the original comparisons
 
-The version 3 runtime review authenticates the complete runner import closure,
-closed SDK witness identities and predicate-block binding producers. It adds
-bounded proofs for imported XCTest enum equality, literal predicate arguments
-and Foundation value bridges. Local aliases, incomplete inventories, custom
-operands, project callbacks and unrelated dispatch candidates remain covered.
-It does not yet remove any executions from the original comparisons.
+Version 4 binds the runtime review to compiled dependency bodies as well as the
+complete runner imports and both source revisions. Exact producer reviews close
+the image strategy's erased dictionaries, SDK image/error storage and numeric
+array paths. Bounded predicate proofs also cover a directly bound String argument
+and a literal-key collection-view query; a separately captured constant default
+no longer inherits its enclosing function's file reads.
+Independent file-input reviews bind the four PNG-reading bodies to their audited
+paths. A witness approval supplies no file-access or callback-lifetime waiver.
 
-| Comparison | Base UI | Regression UI | Final UI | Final non-UI |
-| --- | ---: | ---: | ---: | ---: |
-| #380 | 47 | 313 | 360 | 1,848 |
-| #383 | 47 | 316 | 363 | 1,853 |
+| Comparison | Previous UI | Base UI | Regression UI | Final UI | Final non-UI |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| #380 | 360 | 47 | 305 | 352 | 1,848 |
+| #383 | 363 | 47 | 316 | 363 | 1,853 |
 
-The #380 review passes the earlier imported-witness and bridge checks. Seven
-calendar exclusions then stop at the unverified witness in SnapshotTesting's
-`compare(_:_:precision:perceptualPrecision:)`. `testPortraitList()` stops at
-source-file observation through default argument 2 of
-`CalendarSnapshotUITests.waitForRestoredListDate(_:in:timeout:)`. These are
-independent compiled checks; the review does not waive them. The raw per-method
-decisions and full consumer Base, Regression and non-UI IDs are archived.
+The complete #380 policy excludes eight calendar snapshot methods from fallback
+for both reviewed note declarations. All positive consumers and all 47 Base UI
+IDs remain selected. The four #383 conversion declarations can each exclude the
+same eight calendar methods, but the edited asynchronous test still retains them
+in the combined policy. The complete #383 policy therefore saves zero executions.
+The full non-UI inventories remain selected, including the unproven hostless Core
+TaskLocal/outbox boundary.
 
-The four #383 conversion declarations reach the same comparison and default
-argument checks. Its editing declaration has no callback-lifetime approval. The private
-event-synthesis API submits asynchronous work and returns an interaction token.
-If the ten-second XCTest wait times out, its completion can still assert and
-fulfill an expectation later. Keeping the edited test and note observers selected
-does not isolate the remaining runner tests from that completion. A verified
-cancellation/drain or equivalent SDK lifetime proof is still required.
+The original editing test submits event synthesis to the simulator daemon and
+waits up to ten seconds. The reviewed private request token neither cancels nor
+drains the completion. After a timeout, its callback can assert in a later test;
+pending input can also outlive the runner. Its rule has no runtime approval.
 
-Both comparisons preserve the original app, test and resource bytes. The archive
-records the identical CI, mapping, scheme and test-plan normalizations on both
-sides, including their reconstructable patches. #380 reuses the verified #113
-single-head capture. #383 has a fresh single-head capture. Each contains ten
-build-time SIL modules. Saved-graph review uses the frozen implementation at
-`2cbe3b4`; the capture tools and hashes are recorded separately. The consumer
-policy uses only its original regression-support request. All prior positive
-consumers, every Base UI ID and both complete non-UI inventories remain selected.
-Strict mapping coverage and retained-product verification pass; replay performs
-no additional consumer build or compiler extraction.
+A safe execution boundary requires a dedicated XCTest runner on a fresh disposable
+simulator, used only for this test, followed by termination and simulator cleanup
+on every exit path. That is runner isolation. The same retained build can be
+reused in the same CI job with `test-without-building`; no extra GitHub artifact
+upload or retention is required. It uses temporary local simulator disk space.
+This repository does not change the consumer executor. A future selector contract
+must authenticate that enforced boundary and represent containment separately
+from callback completion before the combined original #383 policy can narrow.
+See the [editing lifetime and isolation review](Issue101Ownership/383-runtime-review.md).
 
-The five unchanged #380 focused methods reuse their five passing executions on
-those exact retained products. A fresh execution of five unchanged #383 methods
-on its retained products passed two, failed three read-state assertions and
-skipped zero. The failed methods are
+Both comparisons preserve the original app, test and resource bytes and reuse
+the identical CI, mapping, scheme and test-plan normalizations on both sides.
+They reuse the immutable single-head captures from the previous runtime review,
+with ten build-time SIL modules each. Saved-graph replay performs no consumer
+build or compiler extraction. The archive records the frozen optimized CLI's
+source commit, complete source hashes and binary digest separately from the
+original capture identities. Only the original regression-support request feeds
+the complete consumer policies. Primary and scoped positive IDs, Base UI IDs and
+both complete non-UI inventories are preserved; strict mapping coverage and
+retained-product verification pass.
+
+The five unchanged #380 focused methods reuse five passing executions on those
+exact retained products. The prior execution of five unchanged #383 methods
+passed two, failed three read-state assertions and skipped zero. The failures are
 `testConvertedParentNavigationKeepsCommentsUnread()`,
 `testViewingConvertedResultReadsSourceAndConverterWithoutReadingComments()` and
 `testNoteBadgeMatchesActivityAfterPartialReadingMarkAllReadAndRelaunch()`.
-All five remain selected. No full historical suite or CI wall-clock savings are
-claimed. The hostless Core TaskLocal/outbox boundary also remains unproven.
+All five remain selected. No full historical consumer suite, parsing speedup or
+CI wall-clock savings is claimed.
 
-[Download the implementation, replay and execution evidence](ConsumerPrecision101RuntimeContracts.json.gz).
+The final implementation passes 120 targeted Swift tests, including stale review,
+custom operand, historical binding, callback, lifecycle, Clang and source-file
+controls. The mapping-review CLI and repository Python checks pass. The full Swift
+suite is left to PR CI; the earlier local full-suite run was superseded when the
+SDK operand implementation changed.
+
+[Download the compact replay and implementation evidence](ConsumerPrecision101DependencyBoundaries.json.gz).
+It includes exact primary/scoped selected, positive and fallback-only IDs, the
+final Base/Regression execution lists, per-rule decisions, the 17 manually
+reviewed operand bodies and four file-input bodies, source identities and product
+verification. It binds
+the [prior capture and execution evidence](ConsumerPrecision101RuntimeContracts.json.gz)
+by digest instead of duplicating the SIL and build evidence. That prior archive
+records the version 3 replay with zero savings.
+
 The [#380 review](Issue101Ownership/380-runtime-review.md) and
-[policy](Issue101Ownership/380-runtime-reviewed.json) cover its proposed calendar
-exclusions. The [#383 investigation](Issue101Ownership/383-runtime-review.md) and
-[partial policy](Issue101Ownership/383-runtime-partial.json) leave the editing
-declaration unapproved. Issue #101 remains open. The earlier captures below
-record exclusions made before these independent runtime checks.
+[policy](Issue101Ownership/380-runtime-reviewed.json) cover the proven exclusions.
+The [#383 review](Issue101Ownership/383-runtime-review.md) and
+[partial policy](Issue101Ownership/383-runtime-partial.json) approve only the
+conversion declarations. Issue #101 remains open for the enforced and
+authenticated asynchronous execution boundary. The historical captures below
+predate the independent runtime checks and do not establish the current #383
+exclusions.
 
 ## Historical reviewed helper ownership on the original #380 and #383 changes
 

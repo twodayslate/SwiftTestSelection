@@ -13,7 +13,8 @@ re-export that changes this attribute. Its exact resolved dependency is identica
 at both compared revisions. The actor review covers this namespace ambiguity;
 it supplies no evidence for another attribute or a project destructor.
 
-The version 3 review also authenticates imported witness bindings. The previous
+The version 4 review also authenticates imported witness bindings and the
+compiled bindings inside the exact pinned dependency bodies. The previous
 diagnostic named the portrait-restoring lifecycle, whose direct SDK enum witness
 is `Equatable."=="@witness:XCUIApplication.State`. Inspecting that complete node
 shows that the guard actually checks its generic `XCTAssertEqual<XCTWaiter.Result>`
@@ -120,3 +121,104 @@ method existence only on the literal SDK classes `XCPointerEventPath`,
 selectors do not name the reviewed helpers or XCTest entries. The queries do
 not replace methods or mutate runtime metadata. Project destructors, observers,
 metadata mutation and compiled selector calls keep their independent guards.
+
+
+## Pinned image and attachment operand reviews
+
+Version 4 attaches a separate caller-body digest and exact SDK symbol list to
+each of the following producer reviews. The complete runtime context also binds
+both source revisions, the package/compiler inputs, and every excluded test's
+compiled closure. These are reviews of the eight named calendar image paths;
+they do not make arbitrary `Any` values or SnapshotTesting strategies safe.
+
+| Captured dependency body | Reviewed operands |
+| --- | --- |
+| `compare(_:_:precision:perceptualPrecision:)`, `normalizedComponentDiff` and the image encoder closure | The NSData bridge is the result of UIKit `UIImage.pngData()`. The images come from screenshot PNG bytes or the reference PNG decoder; neither runner revision supplies a project UIImage subclass. |
+| `perceptuallyCompare` and `CIContext.init(options:)` | The two literal `CIContextOption` keys are working and output color space; both erased values are fresh SDK `NSNull` instances. |
+| `CIImage.applyingAreaAverage` and `applyingAreaMaximum` | The literal key is SDK `kCIInputExtentKey`; its erased value is the SDK image's `CGRect` extent. |
+| `CIImage.applyingLabDeltaE` | The literal `inputImage2` value is the other SDK `CIImage`, constructed from the compared CGImage. |
+| `CIImage.applyingThreshold` | The inputs array contains the SDK image; the argument dictionary contains a fixed key and a Float threshold. The explicit image-processor kernel callback remains traversed. |
+| `verifySnapshot` closure | Environment storage comes from SDK `ProcessInfo.environment` as String/String. The expectation array contains the locally constructed SDK expectation. The native attachment array contains the image strategy's concrete `DiffAttachment` enum values; both explicit iteration callbacks remain traversed. |
+| `XCTAttachment.init(uniformTypeIdentifier:name:payload:userInfo:)` | Every incoming edge from these roots omits `userInfo`, using the SDK default nil. This supplies no approval for a non-nil erased dictionary. |
+| `File.Counter.next(for:)` | Private native String/Int storage starts empty, uses a zero Int default and increments under NSLock. The explicit default callback and reset effects remain traversed. |
+
+These functions are in SnapshotTesting at
+`05b6f05b55ff9e2dcdcc21ac78c6ba81ea624791`, specifically
+`Sources/SnapshotTesting/Snapshotting/UIImage.swift` and `AssertSnapshot.swift`.
+The SDK image producers do not admit a runner-supplied image subclass, erased
+payload or replacement Foundation storage. The prior source and pinned import
+review excludes namesakes and retroactive formatting conformances on the SDK
+geometry structs. Snapshot file reads, writes, callback lifetimes, selector
+operations, state observers and explicit operand/callback dependencies still
+undergo their independent checks.
+
+The old retained SIL capture missed generic substitutions for the multi-result
+`begin_apply` in the String/Int dictionary's default subscript. Its exact SDK
+reference and caller body are captured. This producer review uses the pinned
+source and that body; it does not infer missing substitutions. New captures now
+record generic calls assigned to `(yield, token)` as well as a single SSA value.
+A missing instruction/reference inventory or changed body invalidates the
+review.
+
+
+SnapshotTesting's `CleanCounterBetweenTestCases` observer only resets its private
+snapshot-name counter after a test. The counter is keyed by snapshot directory
+and test name, uses native String/Int values under NSLock, and the observer does
+not dispatch a test selector or access a reviewed note helper. These package
+lifecycle effects are part of this pinned source review; an unrelated project
+observer or replacement implementation is not approved.
+
+
+The same caller-body mechanism covers callback-capable SDK value references:
+
+- The comparison's `CGContext.data` and `context(for:data:)` construction/draw
+  use a fresh bitmap context with plain UInt8 storage, a fixed SDK color space,
+  decoded screenshot/reference CGImages, and the literal false tiling default.
+  No project pattern, cached graphics context or provider callback is installed.
+- The one-time RGB color-space initializer and normalized diff's gray color space
+  use SDK name constants. The normalized diff's providers and CFData bytes come
+  from those decoded PNG images, with no project provider or CFData subclass.
+- The Core Image area operations bridge the SDK extent-key string. The type
+  identifier helper receives the image strategy's PNG extension and returns an
+  SDK lookup string. Neither accepts project NSString storage.
+- The snapshot verifier, its recording closure and record-mode initializer read
+  SDK ProcessInfo environment dictionaries with native String keys/values.
+  Their SDK string and NSError conversions do not receive project storage.
+  The verifier's value expression is the nonthrowing XCUIScreen screenshot; its
+  remaining errors come from SDK snapshot filesystem operations. The threshold
+  operation's NSError comes from the SDK image processor; the pinned custom
+  kernel encodes a numeric threshold and never throws a project error.
+
+The selector accepts only each exact reviewed reference in its bound caller.
+Explicit producer and kernel/iteration callback references remain dependencies.
+CFRunLoop, CFNotificationCenter, timers, arbitrary C functions and unrelated
+Foundation operations retain their guards. These reviews do not supply a
+scheduling or callback-lifetime waiver.
+
+## Separate snapshot file-input review
+
+The operand reviews above do not approve file reads. Four separate `files`
+entries bind the verifier closure, nested `recordSnapshot`, its activity closure
+and the `XCTAttachment(contentsOfFile:)` forwarding body to their exact captured
+digests. The complete comparison context binds every upstream caller.
+
+At all eight excluded roots, `assertScreenSnapshot` forwards its caller-default
+CalendarSnapshotUITests file path and the explicit test name to `assertSnapshot`,
+with `record: .never`, a fixed image strategy and no `snapshotDirectory` override.
+The pinned verifier uses the source path only to derive
+`__Snapshots__/CalendarSnapshotUITests`. The sanitized test name and named image
+produce a PNG reference, not a runner Swift path. Both normalized revisions of
+each original comparison contain the same eight reference blobs with mode
+`100644`; no reference is a symlink or a changed runner file. The review requires
+a normal clean checkout with these regular directories/files and no externally
+injected filesystem aliases to runner sources.
+
+The consumer CI workflows/scripts set neither `SNAPSHOT_ARTIFACTS` nor a reference
+directory override. Failure images use the SDK temporary directory and the same
+calendar basename/PNG suffix. The nested recorder and file attachment receive
+only that derived snapshot URL; no caller URL, request, source-content reader or
+directory enumeration is accepted. The original `.never` mode does not record
+references, but the review also bounds the captured recording branch to that
+same PNG path. Every callback and explicit producer remains independently
+checked. A different environment/checkout, directory override, path producer,
+compiled body or consumer revision requires a fresh independent review.
