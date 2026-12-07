@@ -1,0 +1,219 @@
+{
+  "fixtureStates": {
+    "note composer and keyboard geometry": {
+      "neverReadsGroups": [
+        "calendarSnapshots"
+      ],
+      "rationale": "Calendar snapshot methods initialize calendar data, disable note badges and do not observe this note fixture state.",
+      "readerGroups": [
+        "possibleNoteObservers"
+      ],
+      "resetBeforeReadGroups": []
+    },
+    "note destination and comment state": {
+      "neverReadsGroups": [
+        "calendarSnapshots"
+      ],
+      "rationale": "Calendar snapshot methods initialize calendar data, disable note badges and do not observe this note fixture state.",
+      "readerGroups": [
+        "possibleNoteObservers"
+      ],
+      "resetBeforeReadGroups": []
+    }
+  },
+  "fixtures": {
+    "calendarSnapshots": [
+      "ChainOfCustodyUITests/CalendarSnapshotUITests/testDenseActivityTimeline()",
+      "ChainOfCustodyUITests/CalendarSnapshotUITests/testLandscapeCalendarSplit()",
+      "ChainOfCustodyUITests/CalendarSnapshotUITests/testLandscapeList()",
+      "ChainOfCustodyUITests/CalendarSnapshotUITests/testPortraitCalendarSplit()",
+      "ChainOfCustodyUITests/CalendarSnapshotUITests/testPortraitDayTimeline()",
+      "ChainOfCustodyUITests/CalendarSnapshotUITests/testPortraitDayTimelineAtTopHour()",
+      "ChainOfCustodyUITests/CalendarSnapshotUITests/testPortraitList()",
+      "ChainOfCustodyUITests/CalendarSnapshotUITests/testPortraitSearchResults()"
+    ],
+    "possibleNoteObservers": [
+      "ChainOfCustodyUITests/AppLaunchAndRecoveryUITests",
+      "ChainOfCustodyUITests/AppearanceUITests",
+      "ChainOfCustodyUITests/CalendarContentUITests",
+      "ChainOfCustodyUITests/CalendarCustomIconUITests",
+      "ChainOfCustodyUITests/CalendarDetentTransitionUITests",
+      "ChainOfCustodyUITests/CalendarExpirationUITests",
+      "ChainOfCustodyUITests/CalendarFilterUITests",
+      "ChainOfCustodyUITests/CalendarGroupedFilterUITests",
+      "ChainOfCustodyUITests/CalendarLayoutUITests",
+      "ChainOfCustodyUITests/CalendarModeTransitionUITests",
+      "ChainOfCustodyUITests/CalendarNavigationUITests",
+      "ChainOfCustodyUITests/CalendarPermissionUITests",
+      "ChainOfCustodyUITests/CalendarReturnToTodayUITests",
+      "ChainOfCustodyUITests/CalendarSearchRegressionUITests",
+      "ChainOfCustodyUITests/CalendarSearchRestorationUITests",
+      "ChainOfCustodyUITests/CalendarSheetUITests",
+      "ChainOfCustodyUITests/CalendarTimelineSearchUITests",
+      "ChainOfCustodyUITests/CalendarUndatedInboxUITests",
+      "ChainOfCustodyUITests/CalendarUntimedEditingUITests",
+      "ChainOfCustodyUITests/CalendarUntimedHeaderUITests",
+      "ChainOfCustodyUITests/ChainOfCustodyLandscapeUITests",
+      "ChainOfCustodyUITests/CheckSettingsUITests",
+      "ChainOfCustodyUITests/DepotAndDurationUITests",
+      "ChainOfCustodyUITests/DepotSearchUITests",
+      "ChainOfCustodyUITests/DepotVideoPlaybackUITests",
+      "ChainOfCustodyUITests/EditorAndAccessibilityUITests",
+      "ChainOfCustodyUITests/EvidenceVideoPlaybackUITests",
+      "ChainOfCustodyUITests/HolderRequestUITests",
+      "ChainOfCustodyUITests/ItemHistoryUITests",
+      "ChainOfCustodyUITests/LocalCheckWorkflowUITests",
+      "ChainOfCustodyUITests/NoteCommentUnreadUITests",
+      "ChainOfCustodyUITests/NoteCommentsUITests",
+      "ChainOfCustodyUITests/NoteConversionUITests",
+      "ChainOfCustodyUITests/NoteConvertedBlockUITests",
+      "ChainOfCustodyUITests/NoteEmptyStateUITests",
+      "ChainOfCustodyUITests/NoteEromeConversionUITests",
+      "ChainOfCustodyUITests/NoteLinksUITests",
+      "ChainOfCustodyUITests/NoteMediaDownloadUITests",
+      "ChainOfCustodyUITests/NoteMediaInformationUITests",
+      "ChainOfCustodyUITests/NoteParentInspectorUITests",
+      "ChainOfCustodyUITests/NoteRedditConversionUITests",
+      "ChainOfCustodyUITests/NoteTabMinimizationUITests",
+      "ChainOfCustodyUITests/NoteURLPreviewUITests",
+      "ChainOfCustodyUITests/NoteVideoEditingUITests",
+      "ChainOfCustodyUITests/NoteWebConversionUITests",
+      "ChainOfCustodyUITests/NoteXConversionUITests",
+      "ChainOfCustodyUITests/NotificationHubUITests",
+      "ChainOfCustodyUITests/NotificationSettingsUITests",
+      "ChainOfCustodyUITests/NotificationSmokeUITests",
+      "ChainOfCustodyUITests/NotificationUITests",
+      "ChainOfCustodyUITests/PairingNoteActivityUITests",
+      "ChainOfCustodyUITests/PairingNoteRichTextUITests",
+      "ChainOfCustodyUITests/PairingNotesBlockOperationsUITests",
+      "ChainOfCustodyUITests/PairingNotesContainerUITests",
+      "ChainOfCustodyUITests/PairingNotesEditingUITests",
+      "ChainOfCustodyUITests/PairingNotesInspectorUITests",
+      "ChainOfCustodyUITests/PairingNotesMediaUITests",
+      "ChainOfCustodyUITests/PairingNotesNavigationUITests",
+      "ChainOfCustodyUITests/PairingNotesRotationUITests",
+      "ChainOfCustodyUITests/PairingNotesSearchAndSortUITests",
+      "ChainOfCustodyUITests/PairingNotesTagManagementUITests",
+      "ChainOfCustodyUITests/PairingNotesTagPresentationUITests",
+      "ChainOfCustodyUITests/PairingNotesTagRowUITests",
+      "ChainOfCustodyUITests/PairingSettingsUITests",
+      "ChainOfCustodyUITests/RecurringEventUITests",
+      "ChainOfCustodyUITests/ScheduleDraftUITests",
+      "ChainOfCustodyUITests/ScheduleEditorUITests",
+      "ChainOfCustodyUITests/ScheduleTimeZoneUITests",
+      "ChainOfCustodyUITests/SettingsLayoutUITests",
+      "ChainOfCustodyUITests/ShareImportConversionUITests",
+      "ChainOfCustodyUITests/SharingPeopleUITests",
+      "ChainOfCustodyUITests/SubmissionUploadUITests",
+      "ChainOfCustodyUITests/TabBarBadgeUITests",
+      "ChainOfCustodyUITests/VideoFullscreenPlaybackUITests"
+    ]
+  },
+  "helperOwnershipRules": [
+    {
+      "callers": [
+        "ChainOfCustodyUITests/NoteCommentsUITests"
+      ],
+      "declaration": "NoteCommentsUITests.assertSendRetainsHorizontalPositionAndSize",
+      "excludingGroups": [
+        "calendarSnapshots"
+      ],
+      "rationale": "Each named calendar snapshot launches its own calendar fixture with note badges disabled. Retain all other suites for note, launch and persisted state.",
+      "runtimeReview": {
+        "context": {
+          "baseRevision": "f97f9544d9bc798ac353d17ad204673794135e81",
+          "baseSources": "691d61571b2d48420c526db12ea6304e0913f44fa14b9b04b3f58c2f799bf791",
+          "buildContext": "2c47791afeadd2edc589ec94d73d1f500660ce81265e2b8d627567c0ac8fb377",
+          "changedPaths": [
+            "ChainOfCustody/Features/Notes/NoteBlockCommentsContent.swift",
+            "ChainOfCustody/Features/Notes/NoteReplyComposer.swift",
+            "ChainOfCustodyHostedTests/NoteSourceCommentsTests.swift",
+            "ChainOfCustodyUITests/NoteCommentsUITests.swift",
+            "ChainOfCustodyUITests/NoteConversionUITests.swift"
+          ],
+          "compiledTests": {
+            "ChainOfCustodyUITests/CalendarSnapshotUITests/testDenseActivityTimeline()": "83f67d3031a6d914aa253936cc547693208fef459f9106d613f522d7262df437",
+            "ChainOfCustodyUITests/CalendarSnapshotUITests/testLandscapeCalendarSplit()": "61245a9786910fbec8201c70b4ecad147b275189315200cccb1ee1802d43d33a",
+            "ChainOfCustodyUITests/CalendarSnapshotUITests/testLandscapeList()": "e93665f87130c436eb25bb02636d53275da9168c7af394b6f8376f991cbff534",
+            "ChainOfCustodyUITests/CalendarSnapshotUITests/testPortraitCalendarSplit()": "4c7771cff91dc2e7d3e42cba35152f58bd35b9629be66197346515eeead540b6",
+            "ChainOfCustodyUITests/CalendarSnapshotUITests/testPortraitDayTimeline()": "542f2828c090ca9703c108508f88879640e9c1734c4387c839c7fdd23114818a",
+            "ChainOfCustodyUITests/CalendarSnapshotUITests/testPortraitDayTimelineAtTopHour()": "ec46edd80b2ffdde0dcb6f4999c089ea92346af357ac3d164c71caad598df632",
+            "ChainOfCustodyUITests/CalendarSnapshotUITests/testPortraitList()": "516d2a67a032abfa4eb16a5a2e3addc5343d2711a23a78f396bddf6977c9a483",
+            "ChainOfCustodyUITests/CalendarSnapshotUITests/testPortraitSearchResults()": "0c35a9ba21e880ce8ddd6da3773b9bc13a52b591b657c4676567205f054b1d70"
+          },
+          "compilerInputs": "5e5cd20fdcdbe43a614f58354b1a390e9166f24fc3509e63a608d8154e0503b7",
+          "headRevision": "4d05d6f281b34d7b692ca9db6a57efe783ca82d4",
+          "headSources": "a47b22e28a75b1c22c2010063206366f8f645484874d449ae07e5edb1e7173e7",
+          "ownership": "1f82b3fae616256c6d188f909c00ceb7c04e35f0c2fd389ff4c7a6c929c3c3f2",
+          "version": 1
+        },
+        "evidence": "Reviewed original #380 source and SnapshotTesting actor identities/exports and Xcode 27.2 arm64 simulator XCTestCore lifetime, app accessibility, fixture/reset and file-input boundaries as documented in SwiftTestSelection Documentation/Issue101Ownership/380-runtime-review.md; exact SDK and source hashes are in the accompanying capture evidence.",
+        "guarantees": [
+          "runner-imported-actor-identities-are-authenticated",
+          "callbacks-complete-before-return",
+          "application-and-sdk-effects-have-only-declared-state-observers",
+          "application-cannot-observe-compared-runner-source-files",
+          "runtime-cannot-invoke-reviewed-declarations-or-test-selectors"
+        ]
+      },
+      "source": "ChainOfCustodyUITests/NoteCommentsUITests.swift",
+      "target": "ChainOfCustodyUITests",
+      "writesFixtureState": [
+        "note composer and keyboard geometry"
+      ]
+    },
+    {
+      "callers": [
+        "ChainOfCustodyUITests/NoteConvertedBlockUITests"
+      ],
+      "declaration": "NoteConvertedBlockUITests.replyDestination",
+      "excludingGroups": [
+        "calendarSnapshots"
+      ],
+      "rationale": "Each named calendar snapshot launches its own calendar fixture with note badges disabled. Retain all other suites for note, launch and persisted state.",
+      "runtimeReview": {
+        "context": {
+          "baseRevision": "f97f9544d9bc798ac353d17ad204673794135e81",
+          "baseSources": "691d61571b2d48420c526db12ea6304e0913f44fa14b9b04b3f58c2f799bf791",
+          "buildContext": "2c47791afeadd2edc589ec94d73d1f500660ce81265e2b8d627567c0ac8fb377",
+          "changedPaths": [
+            "ChainOfCustody/Features/Notes/NoteBlockCommentsContent.swift",
+            "ChainOfCustody/Features/Notes/NoteReplyComposer.swift",
+            "ChainOfCustodyHostedTests/NoteSourceCommentsTests.swift",
+            "ChainOfCustodyUITests/NoteCommentsUITests.swift",
+            "ChainOfCustodyUITests/NoteConversionUITests.swift"
+          ],
+          "compiledTests": {
+            "ChainOfCustodyUITests/CalendarSnapshotUITests/testDenseActivityTimeline()": "83f67d3031a6d914aa253936cc547693208fef459f9106d613f522d7262df437",
+            "ChainOfCustodyUITests/CalendarSnapshotUITests/testLandscapeCalendarSplit()": "61245a9786910fbec8201c70b4ecad147b275189315200cccb1ee1802d43d33a",
+            "ChainOfCustodyUITests/CalendarSnapshotUITests/testLandscapeList()": "e93665f87130c436eb25bb02636d53275da9168c7af394b6f8376f991cbff534",
+            "ChainOfCustodyUITests/CalendarSnapshotUITests/testPortraitCalendarSplit()": "4c7771cff91dc2e7d3e42cba35152f58bd35b9629be66197346515eeead540b6",
+            "ChainOfCustodyUITests/CalendarSnapshotUITests/testPortraitDayTimeline()": "542f2828c090ca9703c108508f88879640e9c1734c4387c839c7fdd23114818a",
+            "ChainOfCustodyUITests/CalendarSnapshotUITests/testPortraitDayTimelineAtTopHour()": "ec46edd80b2ffdde0dcb6f4999c089ea92346af357ac3d164c71caad598df632",
+            "ChainOfCustodyUITests/CalendarSnapshotUITests/testPortraitList()": "516d2a67a032abfa4eb16a5a2e3addc5343d2711a23a78f396bddf6977c9a483",
+            "ChainOfCustodyUITests/CalendarSnapshotUITests/testPortraitSearchResults()": "0c35a9ba21e880ce8ddd6da3773b9bc13a52b591b657c4676567205f054b1d70"
+          },
+          "compilerInputs": "5e5cd20fdcdbe43a614f58354b1a390e9166f24fc3509e63a608d8154e0503b7",
+          "headRevision": "4d05d6f281b34d7b692ca9db6a57efe783ca82d4",
+          "headSources": "a47b22e28a75b1c22c2010063206366f8f645484874d449ae07e5edb1e7173e7",
+          "ownership": "0d41d9e389917241d2898cc550dc726ef1d3376f2800de668863952a90810801",
+          "version": 1
+        },
+        "evidence": "Reviewed original #380 source and SnapshotTesting actor identities/exports and Xcode 27.2 arm64 simulator XCTestCore lifetime, app accessibility, fixture/reset and file-input boundaries as documented in SwiftTestSelection Documentation/Issue101Ownership/380-runtime-review.md; exact SDK and source hashes are in the accompanying capture evidence.",
+        "guarantees": [
+          "runner-imported-actor-identities-are-authenticated",
+          "callbacks-complete-before-return",
+          "application-and-sdk-effects-have-only-declared-state-observers",
+          "application-cannot-observe-compared-runner-source-files",
+          "runtime-cannot-invoke-reviewed-declarations-or-test-selectors"
+        ]
+      },
+      "source": "ChainOfCustodyUITests/NoteConversionUITests.swift",
+      "target": "ChainOfCustodyUITests",
+      "writesFixtureState": [
+        "note destination and comment state"
+      ]
+    }
+  ],
+  "version": 3
+}

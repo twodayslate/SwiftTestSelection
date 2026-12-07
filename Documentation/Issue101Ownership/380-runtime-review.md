@@ -13,6 +13,11 @@ re-export that changes this attribute. Its exact resolved dependency is identica
 at both compared revisions. The actor review covers this namespace ambiguity;
 it supplies no evidence for another attribute or a project destructor.
 
+The review remains a proposal: the current selector retains all eight methods
+because their shared portrait-restoring lifecycle reaches the unverified
+`XCUIApplication.State` equality witness. No complete-policy execution reduction
+is established by this review.
+
 The geometry helper reads `send.exists` and `send.frame`, then compares finite
 rectangle coordinates. Its predicate does not write app or runner state. It
 passes that predicate to the original `TestSupport/ConditionWaiter.swift`.
