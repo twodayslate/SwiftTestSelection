@@ -24,7 +24,7 @@ struct CapturedSIL: Sendable {
     }
 
     struct Seal: Decodable {
-        struct Identity: Decodable { var context: String?; var helper: String? }
+        struct Identity: Decodable { var context: String?; var helper: String?; var xcodebuildArguments: [String]? }
         var inputIdentity: Identity?
         var schemaVersion: Int
         var root: String
@@ -68,7 +68,8 @@ struct CapturedSIL: Sendable {
         }
     }
     static func load(at directory: URL, root: URL, inputs: XcodeBuildInputs,
-                     logDigest: String, settingsDigest: String, products: [String: String], toolchain: String, exportedRevision: String? = nil, sourceExportDigest: String? = nil, expectedContext: String? = nil, expectedHelper: String? = nil) throws -> Self {
+                     logDigest: String, settingsDigest: String, products: [String: String], toolchain: String, exportedRevision: String? = nil, sourceExportDigest: String? = nil, expectedContext: String? = nil, expectedHelper: String? = nil,
+                     expectedXcodebuildArguments: [String]? = nil) throws -> Self {
         let sealPath = directory.appendingPathComponent("build.json")
         let seal = try JSONDecoder().decode(Seal.self, from: Data(contentsOf: sealPath))
         guard seal.schemaVersion == 1, URL(fileURLWithPath: seal.root).resolvingSymlinksInPath() == root.resolvingSymlinksInPath(),
@@ -76,6 +77,7 @@ struct CapturedSIL: Sendable {
               seal.sourceExportDigest == sourceExportDigest, (exportedRevision == nil || exportedRevision == inputs.revision),
               (expectedContext == nil || seal.inputIdentity?.context == expectedContext),
               (expectedHelper == nil || seal.helperIdentity == expectedHelper && seal.inputIdentity?.helper == expectedHelper),
+              (expectedXcodebuildArguments == nil || (seal.inputIdentity?.xcodebuildArguments ?? []) == expectedXcodebuildArguments),
               seal.toolchain == toolchain,
               seal.buildLogDigest == logDigest, seal.buildSettingsDigest == settingsDigest, seal.products == products else {
             throw ImpactError("SIL capture does not belong to this revision, toolchain, log, settings and exact test products. Run capture-build.py again.")

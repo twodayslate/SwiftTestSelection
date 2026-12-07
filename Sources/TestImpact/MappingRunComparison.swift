@@ -98,6 +98,9 @@ extension MappingMaintenance {
         var config = XcodeConfiguration(container: kind, resolvedPath: containerURL, scheme: scheme,
                                         destination: destination, configuration: optional("configuration"), testPlan: optional("testPlan"))
         config.mappingsPath = mappings
+        if let arguments = artifact.context["xcodebuildArguments"] {
+            config.additionalXcodebuildArguments = try JSONDecoder().decode([String].self, from: Data(arguments.utf8))
+        }
         let analysis = XcodeAnalysis(options: config)
         let requested = try GitChanges.revision(base, at: root)
         if let baseGraph {

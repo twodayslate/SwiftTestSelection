@@ -45,6 +45,8 @@ struct XcodeBuildTimeCapture {
                 "--export-manifest", manifest.path, "--only-use-package-versions-from-resolved-file"]
             if let plan = options.testPlan { arguments += ["--test-plan", plan] }
             if let configuration = options.configuration { arguments += ["--configuration", configuration] }
+            try XcodebuildArguments.validate(options.additionalXcodebuildArguments)
+            arguments += options.additionalXcodebuildArguments.map { "--xcodebuild-arg=" + $0 }
             progress("Capturing supplementary SIL during build-for-testing; diagnostics: \(diagnostics.path)")
             let run = try CommandRunner.run("python3", arguments, at: source, allowFailure: true, combinedLog: helperLog)
             // Preserve the usual retained log paths on both success and failure.
@@ -72,7 +74,8 @@ struct XcodeBuildTimeCapture {
             var captured = try CapturedSIL.load(at: session, root: source, inputs: inputs,
                 logDigest: ArtifactFiles.digest(logFile), settingsDigest: ArtifactFiles.digest(settingsFile),
                 products: ArtifactFiles.manifest(at: products), toolchain: ArtifactFiles.toolchain(at: source),
-                exportedRevision: revision, sourceExportDigest: digest, expectedContext: context, expectedHelper: identity)
+                exportedRevision: revision, sourceExportDigest: digest, expectedContext: context, expectedHelper: identity,
+                expectedXcodebuildArguments: options.additionalXcodebuildArguments)
             captured.exportedSources = (source, sourceFiles)
             captured.fingerprints[manifest.path] = digest
             let seal = try JSONDecoder().decode(CapturedSIL.Seal.self, from: Data(contentsOf: session.appendingPathComponent("build.json")))

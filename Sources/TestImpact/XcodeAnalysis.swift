@@ -11,6 +11,8 @@ public struct XcodeConfiguration: Sendable {
     public var destination: String
     public var configuration: String?
     public var testPlan: String?
+    /// Additional ordered xcodebuild argv tokens; analyzer-owned options are reserved.
+    public var additionalXcodebuildArguments: [String] = []
     /// Maximum concurrent compiler/parser jobs (1...8). Serial by default.
     public var extractionWorkers: Int = 1
     /// Opt-in helper from this distribution: Scripts/capture-build.py.
@@ -34,7 +36,8 @@ public struct XcodeConfiguration: Sendable {
         self.testPlan = testPlan
     }
 
-    func arguments(action: String, derivedData: URL) -> [String] {
+    func arguments(action: String, derivedData: URL) throws -> [String] {
+        try XcodebuildArguments.validate(additionalXcodebuildArguments)
         var result = [action, "-" + container.rawValue, path.path, "-scheme", scheme,
                       "-destination", destination, "-derivedDataPath", derivedData.path]
         if let configuration { result += ["-configuration", configuration] }
@@ -42,7 +45,7 @@ public struct XcodeConfiguration: Sendable {
         if action == "build-for-testing" {
             result.append("MTL_COMPILER_FLAGS=$(inherited) -Xclang -sys-header-deps")
         }
-        return result
+        return result + additionalXcodebuildArguments
     }
 
     func executionArguments(tests: [String], derivedData: URL, resultBundle: URL) throws -> [String] {
@@ -50,7 +53,7 @@ public struct XcodeConfiguration: Sendable {
         guard tests.allSatisfy({ ($0.split(separator: "/").count >= 3 || $0.split(separator: "/").count == 2 && $0.hasSuffix(")")) && !$0.contains("\n") }) else {
             throw ImpactError("An Xcode selection must contain complete target/class/method test identifiers.")
         }
-        return arguments(action: "test", derivedData: derivedData) +
+        return try arguments(action: "test", derivedData: derivedData) +
             ["-resultBundlePath", resultBundle.path] + tests.sorted().map { "-only-testing:" + $0 }
     }
 }
@@ -174,7 +177,7 @@ public struct XcodeAnalysis {
         let derived = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: derived) }
         let directory = configuration.path.deletingLastPathComponent()
-        let arguments = configuration.arguments(action: "build-for-testing", derivedData: derived)
+        let arguments = try configuration.arguments(action: "build-for-testing", derivedData: derived)
         progress("Building Xcode scheme \(configuration.scheme) for \(configuration.destination) (no test bodies)…")
         let build = try CommandRunner.run("xcodebuild", arguments, at: directory)
         let settings = try CommandRunner.run("xcodebuild", arguments + ["-showBuildSettings", "-json"], at: directory).stdout
@@ -266,8 +269,9 @@ public struct XcodeAnalysis {
         let scratch = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: scratch) }
         let enumeration = scratch.appendingPathComponent("test-enumeration.json")
-        let enumerationArguments = xctestrun.map {
-            ["test-without-building", "-xctestrun", $0.path, "-destination", configuration.destination]
+        try XcodebuildArguments.validate(configuration.additionalXcodebuildArguments)
+        let enumerationArguments = try xctestrun.map {
+            ["test-without-building", "-xctestrun", $0.path, "-destination", configuration.destination] + configuration.additionalXcodebuildArguments
         } ?? configuration.arguments(action: "test-without-building", derivedData: derived)
         let enumerationStart = Date()
         _ = try CommandRunner.run("xcodebuild", enumerationArguments + [

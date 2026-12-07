@@ -26,6 +26,17 @@ private func coverageGraph() -> XcodeTestGraph {
     return graph
 }
 
+@Test func coveragePlanPreservesCapturedXcodebuildArguments() throws {
+    var graph = coverageGraph()
+    let extra = ["-skipMacroValidation", "CUSTOM_SETTING=value with spaces"]
+    graph.buildArtifact!.context["xcodebuildArguments"] = try XcodebuildArguments.identity(extra)
+    let plan = try UICoverageMappings.plan(graph: graph, suites: ["UI/Sharing"], appTargets: ["App"])
+    let arguments = try #require(plan.executions.first?.arguments)
+    let start = try #require(arguments.firstIndex(of: "-skipMacroValidation"))
+    #expect(Array(arguments[start..<start + extra.count]) == extra)
+    #expect(arguments.last == "-only-testing:UI/Sharing")
+}
+
 private func session(_ graph: XcodeTestGraph, test: String = sharing, path: String = "Sharing") throws -> UICoverageArtifact.Session {
     .init(id: path, identity: try UICoverageMappings.identity(for: graph), sourceRoot: "/repo", enabledTests: graph.tests,
           selectedSuites: [test.split(separator: "/").prefix(2).joined(separator: "/")], appTargets: ["App"], resultBundle: path + ".xcresult", status: "complete",

@@ -748,6 +748,64 @@ requires Python 3.9+. It is distinct from `--sil-capture`, which imports an
 already sealed session with existing-build `graph` inputs. Capture is opt-in;
 ordinary builds and the default selection mode still use compiler replay.
 
+Pass additional Xcode arguments after `--`, with all analyzer options before it.
+For a consumer that explicitly skips package macro validation:
+
+```sh
+swift-test-impact select \
+  --project MyApp.xcodeproj --scheme MyApp --test-plan AllTests \
+  --configuration Debug --destination "$DESTINATION" \
+  --base origin/main --head HEAD --merge-base --head-only \
+  --build-time-sil "$SWIFT_TEST_SELECTION/Scripts/capture-build.py" \
+  --retain-build "$NEW_BUNDLE" --format json --output "$REPORT" \
+  -- -skipMacroValidation
+
+swift-test-impact verify-build \
+  --project MyApp.xcodeproj --scheme MyApp --test-plan AllTests \
+  --configuration Debug --destination "$DESTINATION" \
+  --report "$REPORT" --head-graph "$NEW_BUNDLE/head-graph.json" \
+  -- -skipMacroValidation
+```
+
+For example, `-- -skipMacroValidation -jobs 3 'CUSTOM_SETTING=value with spaces'`
+passes four argv tokens. The delimiter ends analyzer option parsing; every
+following token is passed to Xcode. Quote a build setting containing spaces as
+one token. Both `--xcodebuild-arg ARG` and `--xcodebuild-arg=ARG` also work before
+the delimiter; trailing tokens append to that ordered list. These forms produce
+the same build identity when they specify the same tokens in the same order.
+Arguments are passed directly without shell evaluation to settings preflight,
+build-for-testing, test discovery and execution. The default list is empty;
+macro validation is not disabled unless requested. No global Xcode preferences or
+package trust approvals are changed.
+
+The ordered list is recorded in capture seals, cache identity and retained build
+context. Repeat the same list for saved selection, `run` and `verify-build`;
+missing, changed or reordered arguments fail context verification. Existing-build
+`graph` capture also requires the additional tokens from the actual build command.
+Older captures without the field retain the default empty policy. Mapping review
+and coverage plans recover the recorded list from the graph.
+
+The analyzer reserves build actions, container/scheme/destination/configuration,
+DerivedData and result paths, test filters, enumeration switches, SDK/toolchain
+overrides, and compiler/capture output settings. Hidden response files are rejected.
+Use the corresponding first-class options for these inputs. Additional external
+inputs still belong in the explicit cache/discovery context.
+Standalone `capture-build.py` also accepts trailing `-- -skipMacroValidation`,
+or individual tokens as `--xcodebuild-arg=-skipMacroValidation`.
+
+Run the macro-package integration on an account without approval for its pinned
+CasePaths macro revision. It checks the default trust error, one-head-build SIL
+capture, saved selection, retained verification and argument-identity mismatches:
+
+```sh
+python3 Scripts/xcode_macro_validation_test.py \
+  --tool .build/debug/swift-test-impact --destination "$DESTINATION" \
+  --require-untrusted --output /tmp/macro-validation.json
+```
+
+The fixture also passes the host architecture explicitly so macro dependencies
+fit capture's existing one-compiler-invocation-per-module requirement.
+
 The analyzer seals each Git archive export against its exact revision and file
 manifest, preserves locked package resolution, and builds the retained head once.
 It validates capture sources, outputs, context and products before publishing the

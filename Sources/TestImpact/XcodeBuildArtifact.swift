@@ -106,7 +106,8 @@ extension XcodeAnalysis {
         identity["analyzer"] = try ArtifactFiles.digest(XcodeGraphCache.analyzerExecutable())
         identity["discoveryContext"] = inputs.discoveryCache?.context
         let captured = try inputs.silCapture.map { try CapturedSIL.load(at: $0, root: root, inputs: inputs,
-            logDigest: logDigest, settingsDigest: settingsDigest, products: fingerprints, toolchain: toolchain) }
+            logDigest: logDigest, settingsDigest: settingsDigest, products: fingerprints, toolchain: toolchain,
+            expectedXcodebuildArguments: options.additionalXcodebuildArguments) }
         identity["capture"] = try inputs.silCapture.map { try ArtifactFiles.digest($0.appendingPathComponent("build.json")) } ?? "replay"
         let cached = try cache?.load(identity)
         var graph: XcodeTestGraph
@@ -236,7 +237,8 @@ extension XcodeAnalysis {
         guard options.path.path.hasPrefix(root.path + "/") else { throw ImpactError("Xcode container must be inside the repository.") }
         return ["container": options.container.rawValue, "path": String(options.path.path.dropFirst(root.path.count + 1)),
                 "scheme": options.scheme, "destination": options.destination, "configuration": options.configuration ?? "",
-                "testPlan": options.testPlan ?? "", "mappings": options.mappingsPath]
+                "testPlan": options.testPlan ?? "", "mappings": options.mappingsPath,
+                "xcodebuildArguments": try XcodebuildArguments.identity(options.additionalXcodebuildArguments)]
     }
 
     func validateArtifactGraph(_ graph: XcodeTestGraph, root: URL) throws -> XcodeBuildArtifact {
@@ -247,7 +249,9 @@ extension XcodeAnalysis {
               artifact.xctestrun == URL(fileURLWithPath: artifact.xctestrun).lastPathComponent else {
             throw ImpactError("Graph lacks supported build-artifact provenance. Capture it with the existing-build graph options.")
         }
-        for (key, value) in try artifactContext(root: root) where artifact.context[key] != value {
+        for (key, value) in try artifactContext(root: root) {
+            let recorded = artifact.context[key] ?? (key == "xcodebuildArguments" ? "[]" : nil)
+            guard recorded != value else { continue }
             throw ImpactError("Cached graph build context does not match --\(key): expected '\(value)', recorded '\(artifact.context[key] ?? "missing")'.")
         }
         return artifact
@@ -257,7 +261,7 @@ extension XcodeAnalysis {
         // Share identifier validation with the normal execution path.
         _ = try options.executionArguments(tests: tests, derivedData: resultBundle, resultBundle: resultBundle)
         return ["test-without-building", "-xctestrun", xctestrun.path, "-destination", options.destination,
-                "-resultBundlePath", resultBundle.path] + tests.sorted().map { "-only-testing:" + $0 }
+                "-resultBundlePath", resultBundle.path] + options.additionalXcodebuildArguments + tests.sorted().map { "-only-testing:" + $0 }
     }
 }
 
@@ -419,6 +423,24 @@ enum ArtifactFiles {
             throw ImpactError("Expected one unfiltered xcodebuild command-line header in the build log.")
         }
         let arguments = try XcodeSourceFileList.parse(lines[index + 1])
+        try XcodebuildArguments.validate(options.additionalXcodebuildArguments)
+        // Reconcile the declared policy with the actual command, including when
+        // adopting an external build. Do not label a skipped-validation build
+        // as a default-policy capture merely because its settings are identical.
+        let ownedWithValues: Set<String> = ["-project", "-workspace", "-scheme", "-destination", "-derivedDataPath", "-configuration", "-testPlan"]
+        var additional: [String] = [], cursor = 1
+        while cursor < arguments.count {
+            let argument = arguments[cursor]
+            if ownedWithValues.contains(argument) { cursor += 2; continue }
+            if argument != "build-for-testing", argument != "-onlyUsePackageVersionsFromResolvedFile",
+               !argument.hasPrefix("OTHER_SWIFT_FLAGS="), !argument.hasPrefix("MTL_COMPILER_FLAGS=") {
+                additional.append(argument)
+            }
+            cursor += 1
+        }
+        guard additional == options.additionalXcodebuildArguments else {
+            throw ImpactError("Build log additional arguments differ from the requested Xcode arguments. Supply the identical ordered argv tokens used for build-for-testing.")
+        }
         func value(_ flag: String) -> String? {
             guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return nil }
             return arguments[index + 1]
