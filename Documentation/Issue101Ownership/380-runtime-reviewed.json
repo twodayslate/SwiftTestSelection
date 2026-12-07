@@ -144,8 +144,8 @@
           "compilerInputs": "5e5cd20fdcdbe43a614f58354b1a390e9166f24fc3509e63a608d8154e0503b7",
           "headRevision": "4d05d6f281b34d7b692ca9db6a57efe783ca82d4",
           "headSources": "a47b22e28a75b1c22c2010063206366f8f645484874d449ae07e5edb1e7173e7",
-          "ownership": "1f82b3fae616256c6d188f909c00ceb7c04e35f0c2fd389ff4c7a6c929c3c3f2",
-          "version": 1
+          "ownership": "051146fe5ac9e7d9ef11815bae6e6da548259e06bdd9816b81c51c36a3144545",
+          "version": 2
         },
         "evidence": "Reviewed original #380 source and SnapshotTesting actor identities/exports and Xcode 27.2 arm64 simulator XCTestCore lifetime, app accessibility, fixture/reset and file-input boundaries as documented in SwiftTestSelection Documentation/Issue101Ownership/380-runtime-review.md; exact SDK and source hashes are in the accompanying capture evidence.",
         "guarantees": [
@@ -196,8 +196,8 @@
           "compilerInputs": "5e5cd20fdcdbe43a614f58354b1a390e9166f24fc3509e63a608d8154e0503b7",
           "headRevision": "4d05d6f281b34d7b692ca9db6a57efe783ca82d4",
           "headSources": "a47b22e28a75b1c22c2010063206366f8f645484874d449ae07e5edb1e7173e7",
-          "ownership": "0d41d9e389917241d2898cc550dc726ef1d3376f2800de668863952a90810801",
-          "version": 1
+          "ownership": "3960af7c3c84afc5b8923fa5b44ab75cb7edd692b71f2b93b4fd6c0e84261e35",
+          "version": 2
         },
         "evidence": "Reviewed original #380 source and SnapshotTesting actor identities/exports and Xcode 27.2 arm64 simulator XCTestCore lifetime, app accessibility, fixture/reset and file-input boundaries as documented in SwiftTestSelection Documentation/Issue101Ownership/380-runtime-review.md; exact SDK and source hashes are in the accompanying capture evidence.",
         "guarantees": [

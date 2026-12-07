@@ -278,6 +278,10 @@ names only eight calendar snapshot exclusions and retains every other UI suite
 as a possible note-state observer. These assertions do not establish an
 exclusion until the selector's remaining checks pass.
 
+The refreshed version 2 context includes the named fixture-state contracts.
+Editing or removing a state contract requires a fresh runtime review even when
+the proposed exclusions stay the same.
+
 | Query | Unreviewed UI | Reviewed UI | Remaining boundary |
 | --- | ---: | ---: | --- |
 | Complete primary comparison | 360 | 360 | Shared lifecycle protocol witness |
