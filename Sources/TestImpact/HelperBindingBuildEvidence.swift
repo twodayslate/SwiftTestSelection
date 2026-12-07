@@ -22,11 +22,13 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
     }
 
     static func capture(log: String, source: URL, sourceInputs: [String: String], artifact: XcodeBuildArtifact,
+                        captured: CapturedSIL? = nil,
                         inspectClangImports: ((String, [String], [[String: Any]]) -> Void)? = nil) throws -> Self {
         guard XcodeGraphCache.digest(Data(log.utf8)) == artifact.buildLogDigest else {
             throw ImpactError("Binding-review compiler log does not match the captured artifact")
         }
-        let (files, imported) = try compilerInputs(log: log, source: source, inspectClangImports: inspectClangImports)
+        try captured?.validateFiles()
+        let (files, imported) = try compilerInputs(log: log, source: source, captured: captured, inspectClangImports: inspectClangImports)
         guard try sourceInputs == ArtifactFiles.sourceInputs(log: log, directory: source) else {
             throw ImpactError("Compiler source input bytes changed during binding evidence capture")
         }
@@ -38,6 +40,7 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
     /// Exact inputs to this build, without cross-build normalization or a new
     /// dependency scan. Fresh extraction validates these independently of reuse.
     static func compilerInputs(log: String, source: URL,
+                               captured: CapturedSIL? = nil,
                                inspectClangImports: ((String, [String], [[String: Any]]) -> Void)? = nil) throws -> ([String: String], [String: [String]]) {
         var files: [String: String] = [:], imported: [String: [String]] = [:], invocations: [String: [String]] = [:]
         func record(_ file: URL) throws {
@@ -83,11 +86,6 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
             guard invocations[module] == nil || invocations[module] == invocation else { throw ImpactError("Ambiguous binding-review module invocation") }
             if invocations[module] != nil { continue }
             invocations[module] = invocation
-            guard !args.contains(where: { argument in
-                ["-load-plugin-executable", "-load-plugin-library", "-external-plugin-path"].contains { argument == $0 || argument.hasPrefix($0 + "=") }
-            }), !args.contains(where: { $0.hasPrefix("-plugin-path=") }) else {
-                throw ImpactError("Custom macro plugin resource inputs are unsupported for binding review")
-            }
             try record(URL(fileURLWithPath: compiler))
             // Include explicit auxiliary operands (overlays, headers, lists,
             // plugins) as well as imports. Cache-specific output normalization
@@ -107,6 +105,31 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
             let inputFlags = XcodeResourceInputs.swiftHeaderInputs.union(["-vfsoverlay", "-ivfsoverlay",
                 "-fmodule-map-file", "-explicit-swift-module-map-file"])
             let operands = args.filter { !["-Xcc", "-Xfrontend"].contains($0) }
+            let pluginFlags = ["-load-plugin-executable", "-load-plugin-library", "-external-plugin-path", "-plugin-path"]
+            let plugins = URL(fileURLWithPath: compiler).resolvingSymlinksInPath().deletingLastPathComponent()
+                .deletingLastPathComponent().appendingPathComponent("lib/swift/host/plugins")
+            for index in operands.indices {
+                let parts = operands[index].split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+                guard let flag = parts.first, pluginFlags.contains(flag) else { continue }
+                let operand = parts.count == 2 ? parts[1] : index + 1 < operands.count ? operands[index + 1] : ""
+                guard !operand.isEmpty, !operand.hasPrefix("-") else { throw ImpactError("Module \(module): missing macro plugin operand for \(flag)") }
+                if flag == "-plugin-path" {
+                    let path = inputFile(operand).resolvingSymlinksInPath().path
+                    let pluginRoot = plugins.resolvingSymlinksInPath().path
+                    guard path == pluginRoot || path.hasPrefix(pluginRoot + "/") else {
+                        throw ImpactError("Module \(module): unbounded custom plugin search path: \(operand)")
+                    }
+                } else if flag == "-load-plugin-executable", let captured, let macro = captured.macroInputs {
+                    let (binary, hash) = try macro.authenticate(executable: operand, consumer: module, inputDirectory: inputDirectory, capture: captured)
+                    for (path, hash) in macro.files {
+                        if let existing = files[path], existing != hash { throw ImpactError("Macro plugin input disagreement: \(path)") }
+                        files[path] = hash
+                    }
+                    files[binary] = hash
+                } else {
+                    throw ImpactError("Module \(module): macro plugin boundary \(flag) \(operand) needs sealed package/resource evidence and an explicit \(CapturedMacroInputs.contractName) contract; library/server search inputs remain unsupported")
+                }
+            }
             for index in operands.indices {
                 let parts = operands[index].split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
                 guard let flag = parts.first, inputFlags.contains(String(flag)) else { continue }
@@ -151,19 +174,7 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
             }
             inspectClangImports?(compiler, args, entries)
             imported[module] = names.sorted()
-            let plugins = URL(fileURLWithPath: compiler).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib/swift/host/plugins")
             try directory(plugins)
-            for i in args.indices where args[i] == "-plugin-path" {
-                guard i + 1 < args.count else { throw ImpactError("Missing macro plugin search path") }
-                let directory: URL
-                if let index = args.lastIndex(of: "-working-directory"), index + 1 < args.count {
-                    directory = URL(fileURLWithPath: args[index + 1], relativeTo: working)
-                } else { directory = working }
-                let path = URL(fileURLWithPath: args[i + 1], relativeTo: directory).resolvingSymlinksInPath()
-                let pluginRoot = plugins.resolvingSymlinksInPath().path
-                guard path.path == pluginRoot || path.path.hasPrefix(pluginRoot + "/") else { throw ImpactError("Unbounded custom plugin search path") }
-                // The default plugin-root manifest above already covers this subtree.
-            }
         }
         guard !imported.isEmpty else { throw ImpactError("No captured import inventories") }
         // Ensure the captured map and module bytes remained stable throughout

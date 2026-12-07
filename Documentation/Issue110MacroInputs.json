@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "plugins": [
+    {
+      "module": "CasePathsMacros",
+      "package": "swift-case-paths",
+      "access": "syntax-and-declared-files"
+    },
+    {
+      "module": "ComposableArchitectureMacros",
+      "package": "swift-composable-architecture",
+      "access": "syntax-and-declared-files"
+    },
+    {
+      "module": "DependenciesMacrosPlugin",
+      "package": "swift-dependencies",
+      "access": "syntax-and-declared-files"
+    },
+    {
+      "module": "PerceptionMacros",
+      "package": "swift-perception",
+      "access": "syntax-and-declared-files"
+    },
+    {
+      "module": "SwiftNavigationMacros",
+      "package": "swift-navigation",
+      "access": "syntax-and-declared-files"
+    }
+  ],
+  "packages": {
+    "swift-case-paths": "cb4cba6a8a46a86db0d37dbe09935ead6b24c91a",
+    "swift-composable-architecture": "377da4061db10d26337a71bb279c506bb951f50f",
+    "swift-dependencies": "2f83b70a6fbf45795dd40ccaa907bad3c8d93fe1",
+    "swift-navigation": "7e95e5e9ff0a64f6ad8bca59083f8d6ba381b6ff",
+    "swift-perception": "597afd46249f4a71885b95d26b26cc5b893daf32",
+    "swift-syntax": "0687f71944021d616d34d922343dcef086855920"
+  },
+  "files": [],
+  "externalFiles": {}
+}

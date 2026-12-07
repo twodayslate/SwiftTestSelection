@@ -49,6 +49,7 @@ jobs:
         run: |
           swift test -c release --scratch-path .build/binary-release --triple arm64-apple-macosx13.0
           python3 Scripts/capture_build_test.py
+          python3 Scripts/Experimental/test_macro_inputs.py
       - name: Package and test universal executable
         env:
           VERSION: ${{ steps.version.outputs.version }}

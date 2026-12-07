@@ -1,0 +1,109 @@
+{
+  "issue": 110,
+  "implementationCommit": "e5b868b443c4c31b102ffcd39bd2934e75c4cdca",
+  "stackBasePR": 111,
+  "consumer": {
+    "base": "116d871fc822d3c5179f4d581b360fb46b95d7b7",
+    "originalHead": "591350fe4c6a0b8e6389f003337904aa3426aade",
+    "validationHead": "9ec06f3aceda6b590e1fefbd7b7527b5f6a02728",
+    "adoptionChange": "Only the committed macro input contract",
+    "project": "ChainOfCustody",
+    "configuration": "Debug",
+    "strictMappings": true,
+    "xcodebuildArguments": [
+      "-skipMacroValidation",
+      "ONLY_ACTIVE_ARCH=YES",
+      "ARCHS=arm64"
+    ]
+  },
+  "analyzerBuildConfiguration": "release",
+  "analyzerSHA256": "46d9deee57a87b93b810eefa4942d9f814768cfe430815f9258708f04e6f632c",
+  "captureHelperSHA256": {
+    "capture-build.py": "c30c3a83c7220803b58adb28e32be67877f994bc8823ac69d6aad034c0b5497d",
+    "capture_swiftc.py": "98d7f3fa981a8bc2d85c0f08e0c745e1a814e0c1d993485ceaee6f7140117b85",
+    "capture_inputs.py": "b830110b00994ac2fcf1c5ed5cd2b378c0f557bb6c59c8dc5b3e6071a8150297",
+    "prepare_sil_capture.py": "64d6b5020205747e18226b41963da3e1931713fdc0b91df8c6c5b95edf397669"
+  },
+  "macroModules": {
+    "CasePathsMacros": "swift-case-paths",
+    "ComposableArchitectureMacros": "swift-composable-architecture",
+    "DependenciesMacrosPlugin": "swift-dependencies",
+    "PerceptionMacros": "swift-perception",
+    "SwiftNavigationMacros": "swift-navigation"
+  },
+  "packageRevisions": {
+    "swift-case-paths": "cb4cba6a8a46a86db0d37dbe09935ead6b24c91a",
+    "swift-composable-architecture": "377da4061db10d26337a71bb279c506bb951f50f",
+    "swift-dependencies": "2f83b70a6fbf45795dd40ccaa907bad3c8d93fe1",
+    "swift-navigation": "7e95e5e9ff0a64f6ad8bca59083f8d6ba381b6ff",
+    "swift-perception": "597afd46249f4a71885b95d26b26cc5b893daf32",
+    "swift-syntax": "0687f71944021d616d34d922343dcef086855920"
+  },
+  "loadedPluginBinarySHA256": {
+    "CasePathsMacros": "5d6b25477ab0f8c57ef7a8e7bb514d2dd13a91a30ace3dd11d936974884deaac",
+    "ComposableArchitectureMacros": "84df5cc30e314fdd3ef55345b99fa465eeba84e8e7afa642895a93f2bf995133",
+    "DependenciesMacrosPlugin": "4d32d99cee65d2a6baa041f92210f098d18f63dd8e0fec87a9f6e67065281eb2",
+    "PerceptionMacros": "595fbb994dcb9614d758b4be1227e70b0092406c9489470bbef80ef88d0a98b9",
+    "SwiftNavigationMacros": "8264bbf3ca1e0c518d1f55a22dbaa80f037220c6cfe961b3bb42bc4f267f6761"
+  },
+  "macroInputFileCount": 2321,
+  "headBuildCount": 1,
+  "baseCompilerBuildCount": 0,
+  "compilerReplayCount": 0,
+  "frontendManifests": 385,
+  "compilerModules": 51,
+  "captureConsumedModules": 51,
+  "extractionFailures": 0,
+  "freshInputInventoryDischarged": true,
+  "analysisEventCounts": {
+    "sourceExport": 1,
+    "buildSettings": 1,
+    "cache": 1,
+    "build": 1,
+    "captureValidation": 1,
+    "freshInputValidation": 1,
+    "buildEvidence": 1,
+    "headSourceReadParse": 1,
+    "enumeration": 1,
+    "captureConsumption": 51,
+    "extraction": 1,
+    "compilerBinding": 1,
+    "freshInputRecheck": 1,
+    "headBuildEvidence": 1,
+    "retainBuild": 1,
+    "baseSourceSyntax": 1,
+    "graphInventory": 1,
+    "helperReviewValidation": 2,
+    "dependencyIndex": 2,
+    "selection": 1,
+    "scopeSourceSyntax": 1,
+    "scopeSelection": 1,
+    "selectionScopes": 1,
+    "baseSourceCache": 1,
+    "selectionReuse": 1
+  },
+  "uiMappingCoverage": {
+    "mappedTests": 399,
+    "mappingFilePresent": true,
+    "unmappedTests": 0,
+    "unmatchedSelectors": 0,
+    "unresolvedBoundaries": 0
+  },
+  "remainingDiagnosticCodes": {
+    "head_only_build_input": 91
+  },
+  "retainedBundleComplete": true,
+  "toolRetainedVerificationPassed": true,
+  "consumerChecks": {
+    "normalizationPassed": true,
+    "consumerRetainedVerificationPassed": true,
+    "mappedUITests": 399,
+    "rawSelected": 2793,
+    "nonUI": 2394,
+    "baseUI": 34,
+    "selectedRegressions": 0,
+    "deferredRegressions": 365
+  },
+  "targetedSwiftTestsPassed": 72,
+  "consumerTestsExecuted": false
+}

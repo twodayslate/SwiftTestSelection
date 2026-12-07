@@ -6,7 +6,133 @@ These are not shell response files: spaces, quotes and backslashes belong to
 filenames. Preserve input spelling/order for supplementary output-map keys.
 """
 import hashlib
+import json
+import os
 import pathlib
+import re
+import stat
+import subprocess
+
+
+MACRO_CONTRACT = '.swift-test-selection-macro-inputs.json'
+
+
+def plugin_binaries(arguments, directory):
+    """Snapshot explicit binaries at the frontend that actually loads them."""
+    arguments = [a for a in arguments if a != '-Xfrontend']
+    result = {}
+    for index, argument in enumerate(arguments):
+        flag, separator, value = argument.partition('=')
+        if flag not in ['-load-plugin-executable', '-load-plugin-library']:
+            continue
+        if not separator:
+            if index + 1 == len(arguments): raise ValueError('Missing plugin binary: ' + flag)
+            value = arguments[index + 1]
+        if flag == '-load-plugin-executable':
+            value, separator, module = value.rpartition('#')
+            if not separator or not module: raise ValueError('Missing plugin module: ' + argument)
+        path = (pathlib.Path(directory) / value).resolve(strict=True)
+        result[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return result
+
+
+def macro_input_snapshot(root, derived):
+    """An explicit consumer contract, never an inferred plugin-purity proof.
+
+    Only pinned, byte-exact Git package files and named repository/external
+    files belong to this contract. Capture checks the same universe before and
+    after the head build. The frontend separately seals loaded binary bytes.
+    """
+    root, derived = pathlib.Path(root).resolve(), pathlib.Path(derived).resolve()
+    contract = root / MACRO_CONTRACT
+    if not contract.exists(): return None
+    if contract.is_symlink(): raise ValueError('Macro input contract is a symlink: ' + str(contract))
+    data = contract.read_bytes()
+    value = json.loads(data)
+    fields = {'version', 'plugins', 'packages', 'files', 'externalFiles'}
+    if not isinstance(value, dict) or set(value) != fields or type(value['version']) is not int or value['version'] != 1:
+        raise ValueError('Unsupported macro input contract fields/version: ' + str(contract))
+    packages, plugins = value['packages'], value['plugins']
+    if not isinstance(packages, dict) or not packages or not isinstance(plugins, list) or not plugins:
+        raise ValueError('Macro contract requires pinned packages and explicit plugins')
+    modules = {}
+    for plugin in plugins:
+        if (not isinstance(plugin, dict) or set(plugin) != {'module', 'package', 'access'} or
+                plugin['access'] != 'syntax-and-declared-files' or
+                not isinstance(plugin['module'], str) or not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', plugin['module']) or
+                plugin['module'] in modules or not isinstance(plugin['package'], str) or plugin['package'] not in packages):
+            raise ValueError('Unsupported or ambiguous macro plugin contract: ' + repr(plugin))
+        modules[plugin['module']] = plugin['package']
+    files = {str(contract): hashlib.sha256(data).hexdigest()}
+
+    def record(path, expected=None):
+        path = pathlib.Path(path)
+        if not path.is_absolute() or path != path.resolve(strict=True) or not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError('Unbounded macro input path/symlink: ' + str(path))
+        content = path.read_bytes()
+        digest = hashlib.sha256(content).hexdigest()
+        if expected is not None and digest != expected:
+            raise ValueError('Macro input does not match declared digest: ' + str(path))
+        files[str(path)] = digest
+        return content
+
+    pins = {}
+    for directory, dirs, names in os.walk(root, followlinks=False):
+        dirs[:] = [n for n in dirs if n != '.git' and not (pathlib.Path(directory) / n).is_symlink()]
+        if 'Package.resolved' not in names: continue
+        path = pathlib.Path(directory) / 'Package.resolved'
+        resolution = json.loads(record(path))
+        if resolution.get('version') not in [2, 3]: raise ValueError('Unsupported macro package resolution: ' + str(path))
+        for pin in resolution['pins']:
+            identity = pin['identity']
+            if pin.get('kind') == 'remoteSourceControl':
+                pins.setdefault(identity, set()).add(pin['state'].get('revision'))
+    package_roots = {}
+    for identity, revision in packages.items():
+        if (not isinstance(identity, str) or not re.fullmatch(r'[a-z0-9][a-z0-9._-]*', identity) or not isinstance(revision, str) or
+                not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', revision) or pins.get(identity) != {revision}):
+            raise ValueError('Macro package pin missing, stale or ambiguous: ' + identity)
+        checkout = derived / 'SourcePackages/checkouts' / identity
+        if checkout != checkout.resolve(strict=True): raise ValueError('Macro package checkout is a symlink: ' + str(checkout))
+        command = ['git', '--no-replace-objects', '--literal-pathspecs']
+        tree = subprocess.check_output(command + ['ls-tree', '-rz', revision], cwd=checkout)
+        expected_files = set()
+        for entry in tree.split(b'\0'):
+            if not entry: continue
+            metadata, name = entry.split(b'\t', 1)
+            mode, kind, blob = metadata.decode().split()
+            if mode not in ['100644', '100755'] or kind != 'blob':
+                raise ValueError('Unbounded macro package symlink/submodule: ' + identity + '/' + os.fsdecode(name))
+            path = checkout / os.fsdecode(name)
+            content = record(path)
+            algorithm = hashlib.sha1 if len(blob) == 40 else hashlib.sha256
+            if algorithm(b'blob ' + str(len(content)).encode() + b'\0' + content).hexdigest() != blob:
+                raise ValueError('Macro package input differs from pin: ' + str(path))
+            if bool(path.stat().st_mode & stat.S_IXUSR) != (mode == '100755'):
+                raise ValueError('Macro package input mode differs from pin: ' + str(path))
+            expected_files.add(str(path.relative_to(checkout)))
+        actual_files = set()
+        for directory, dirs, names in os.walk(checkout, followlinks=False):
+            dirs[:] = [n for n in dirs if n != '.git']
+            for n in dirs:
+                if (pathlib.Path(directory) / n).is_symlink():
+                    raise ValueError('Unbounded macro package directory symlink: ' + str(pathlib.Path(directory) / n))
+            actual_files.update(str((pathlib.Path(directory) / n).relative_to(checkout)) for n in names if n != '.git')
+        if not expected_files or actual_files != expected_files:
+            raise ValueError('Untracked or missing macro package inputs: ' + identity)
+        package_roots[identity] = str(checkout)
+    if not isinstance(value['files'], list) or not isinstance(value['externalFiles'], dict):
+        raise ValueError('Invalid macro file input declarations')
+    for relative in value['files']:
+        if (not isinstance(relative, str) or not relative or pathlib.PurePosixPath(relative).is_absolute() or
+                any(p in ['', '.', '..'] for p in relative.split('/'))):
+            raise ValueError('Macro repository input must be a bounded relative file: ' + repr(relative))
+        record(root / relative)
+    for path, digest in value['externalFiles'].items():
+        if not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest):
+            raise ValueError('Macro external input requires an exact SHA-256: ' + path)
+        record(pathlib.Path(path), digest)
+    return dict(version=1, contract=str(contract), files=files, packages=package_roots, modules=modules)
 
 
 def frontend_inputs(arguments, directory):
