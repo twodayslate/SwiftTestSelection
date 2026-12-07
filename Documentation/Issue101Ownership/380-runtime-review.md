@@ -64,3 +64,11 @@ operations must still pass the selector's independent checks.
 The runtime context must bind the actual capture, expanded ownership scope,
 source bytes, compiler inputs, lifecycle roots and compiled closures. Copying this
 prose or a previously generated context into another capture is insufficient.
+
+The runner's static content-size-category raw-value reads and snapshot/image
+cleanup are included in the SDK effect review. `TouchEventSynthesis` queries
+method existence only on the literal SDK classes `XCPointerEventPath`,
+`XCSynthesizedEventRecord` and `XCTRunnerDaemonSession`. Its fixed event-path
+selectors do not name the reviewed helpers or XCTest entries. The queries do
+not replace methods or mutate runtime metadata. Project destructors, observers,
+metadata mutation and compiled selector calls keep their independent guards.

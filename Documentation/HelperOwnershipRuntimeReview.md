@@ -33,8 +33,11 @@ The selector independently checks historical callers, immediate call sites,
 escaped references, overloads, lifecycle ownership, fixture readers, resource and
 Clang inputs, source-file consumers, and selector dispatch. A runtime review
 cannot waive those checks. Only the specific imported-actor ambiguity above can
-use the actor review; other unknown attributes, project destructors and opaque
-value owners remain conservative. It covers unmodeled runtime effects and the app-input
+use the actor review; other unknown attributes, project destructors, XCTest
+observers and runtime metadata mutation remain conservative. A matching SDK
+effect review also covers opaque SDK value cleanup. The runtime identity review
+can cover `class_getClassMethod` and `class_getInstanceMethod` existence queries;
+other runtime metadata operations retain their checks. It covers unmodeled runtime effects and the app-input
 barrier for `XCUIApplication.launch` and `activate`; subprocesses and other
 application launch APIs remain conservative. Other reasons to select a test
 continue to apply.

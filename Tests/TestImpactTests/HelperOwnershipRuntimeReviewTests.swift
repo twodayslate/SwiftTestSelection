@@ -5,17 +5,25 @@ import Testing
 @testable import TestImpact
 
 @Test func reviewedActorImportsDoNotWaiveOtherDeclarationOrLifetimeChecks() {
-    func blocker(_ body: String, reviewed: Bool) -> String? {
+    func blocker(_ body: String, reviewed: Bool, cleanup: Bool = false, queries: Bool = false) -> String? {
         let source = SwiftSourceSnapshot.parse("import UnknownPackage\n@MainActor final class Example {\n" + body + "\n}",
             path: "UI.swift", module: "UI")
         return XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: source, path: "UI.swift",
-            reviewedActorImports: reviewed)
+            reviewedActorImports: reviewed, reviewedSDKCleanup: cleanup, reviewedRuntimeQueries: queries)
     }
     #expect(blocker("", reviewed: false) != nil)
     #expect(blocker("", reviewed: true) == nil)
     #expect(blocker("deinit {}", reviewed: true)?.contains("deinitializer") == true)
     #expect(blocker("@UnknownMacro func value() {}", reviewed: true)?.contains("Missing runner") == true)
     #expect(blocker("let handle: UnsafeRawPointer? = nil", reviewed: true) != nil)
+    #expect(blocker("let handle: UnsafeRawPointer? = nil", reviewed: true, cleanup: true) == nil)
+    #expect(blocker("deinit {}", reviewed: true, cleanup: true)?.contains("deinitializer") == true)
+    #expect(blocker("@UnknownMacro func value() {}", reviewed: true, cleanup: true)?.contains("Missing runner") == true)
+    #expect(blocker("let observer: XCTestObservation? = nil", reviewed: true, cleanup: true) != nil)
+    #expect(blocker("func value() { objc_getClass(\"Example\") }", reviewed: true, cleanup: true) != nil)
+    #expect(blocker("func value() { class_getInstanceMethod(type, selector) }", reviewed: true, cleanup: true) != nil)
+    #expect(blocker("func value() { class_getInstanceMethod(type, selector) }", reviewed: true, queries: true) == nil)
+    #expect(blocker("func value() { class_replaceMethod(type, selector, implementation, signature) }", reviewed: true, queries: true) != nil)
 }
 
 @Test func ownershipRuntimeReviewAuthenticatesSourcesRootsAndScope() throws {
