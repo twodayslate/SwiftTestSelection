@@ -54,14 +54,16 @@ continue to apply.
    report, every independent scope, and the consumer's final execution policy.
    Verify retained products before executing the resulting exact identifiers.
 
-The context binds the expanded ownership policy, both revisions' source bytes,
+The version 2 context binds the expanded ownership policy, including each named
+fixture state's association, readers, independence/reset declarations, reset
+source pins and rationale, as well as both revisions' source bytes,
 complete changed-path inventory, build and simulator runtime identity, sealed
 compiler inputs, and each excluded test's complete captured closure, including
 lifecycle roots and external references. It intentionally binds one capture;
 recapturing compiler inputs requires a new review. Editing a caller, source file,
-state observer, build flag, runtime, or compiled edge invalidates it. Missing or
-stale evidence retains the ordinary runtime fallback. The context is evidence
-identity, not an automatically generated approval.
+state observer, named-state contract, build flag, runtime, or compiled edge
+invalidates it. Missing or stale evidence retains the ordinary runtime fallback.
+The context is evidence identity, not an automatically generated approval.
 
 Old graphs that lack matching compiler-input evidence cannot obtain this review.
 When the retained inputs are available, replay can recheck a missing or rejected

@@ -721,16 +721,18 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     for declaration in ["Process.run", "NSObject.setValue", "XCTest.run"] {
         current.dependencies = originalGraph
         current.dependencies?.functions[entry]?.dynamicDeclarations.insert(declaration)
+        let mapping = try #require(current.mappings)
         let reviewedHazard = try #require(HelperOwnershipRuntimeContext.capture(
-            current: current, source: source, tests: [fixture.calendar], rule: rule))
+            current: current, source: source, tests: [fixture.calendar], policy: mapping.expanded(rule)))
         rule.runtimeReview?.context = reviewedHazard
         #expect(Set(select().selectedTests) == Set(fixture.tests), "\(declaration)")
     }
     current.dependencies = originalGraph
     // Even a newly reviewed scope cannot authorize a compiled source reader.
     rule.excluding = [fixture.calendar, fixture.future]
+    let mapping = try #require(current.mappings)
     let expandedContext = try #require(HelperOwnershipRuntimeContext.capture(
-        current: current, source: source, tests: [fixture.calendar, fixture.future], rule: rule))
+        current: current, source: source, tests: [fixture.calendar, fixture.future], policy: mapping.expanded(rule)))
     rule.runtimeReview?.context = expandedContext
     let reader = select()
     #expect(reader.helperOwnershipDecisions?.first?.excludedFromFallback == [fixture.calendar])
@@ -740,6 +742,60 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
     rule.callers = [fixture.caller, fixture.observer]
     let stale = select()
     #expect(Set(stale.selectedTests) == Set(fixture.tests))
+}
+
+@Test func ownershipRuntimeReviewRequiresUnchangedNamedFixtureStates() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let fixture = ReviewedOwnershipFixture(root: root)
+    let inputs = try fixture.prepare(calendarBody: "let app = XCUIApplication(); app.launch()")
+    var current = inputs.current, source = inputs.evidence, rule = inputs.rule
+    try authenticateOwnershipReviewBuild(&current)
+    current.mappings?.version = 3
+    current.mappings?.fixtures = ["readers": [fixture.observer], "isolated": [fixture.calendar]]
+    current.mappings?.fixtureStates = ["note": .init(readerGroups: ["readers"], neverReadsGroups: ["isolated"],
+        resetBeforeReadGroups: [], rationale: "Reviewed note-state independence.")]
+    rule.sharedState = []
+    rule.writesFixtureState = ["note"]
+    func select() -> ImpactReport {
+        current.mappings?.helperOwnershipRules = [rule]
+        source.mappings = current.mappings
+        return XcodeHeadOnlySelector.select(current: current, source: source,
+            changes: [.init(path: "Package.swift")], baseRevision: inputs.base)
+    }
+    let context = try #require(select().helperOwnershipDecisions?.first?.runtimeReviewContext)
+    rule.runtimeReview = .init(context: context, guarantees: HelperOwnershipRuntimeReview.requiredGuarantees,
+        evidence: "Independently reviewed SDK and application effects for the note-state ownership policy.")
+    #expect(select().helperOwnershipDecisions?.first?.excludedFromFallback == [fixture.calendar])
+    let originalRule = rule, originalMapping = current.mappings
+    for scenario in ["removed association", "renamed association", "readers", "reset contract"] {
+        rule = originalRule
+        current.mappings = originalMapping
+        switch scenario {
+        case "removed association": rule.writesFixtureState = nil
+        case "renamed association":
+            current.mappings?.fixtureStates?["other"] = originalMapping?.fixtureStates?["note"]
+            rule.writesFixtureState = ["other"]
+        case "readers": current.mappings?.fixtures?["readers"] = [fixture.caller, fixture.observer]
+        default:
+            current.mappings?.fixtures?["readers"] = [fixture.calendar, fixture.observer]
+            current.mappings?.fixtureStates?["note"]?.neverReadsGroups = []
+            current.mappings?.fixtureStates?["note"]?.resetBeforeReadGroups = ["isolated"]
+            current.mappings?.fixtureStates?["note"]?.resetSources = ["Reset.swift": try #require(source.runtimeBoundaryEvidence?.sourceBlobIDs["Reset.swift"])]
+        }
+        let stale = select()
+        let decision = try #require(stale.helperOwnershipDecisions?.first)
+        let updated = try #require(decision.runtimeReviewContext)
+        // These edits leave the proposed candidate unchanged. They still need
+        // a new effect review, independently of fixture-state retention.
+        #expect(Set(updated.compiledTests.keys) == [fixture.calendar], "\(scenario)")
+        #expect(updated != context, "\(scenario)")
+        #expect(Set(stale.selectedTests) == Set(fixture.tests), "\(scenario)")
+        #expect(decision.excludedFromFallback.isEmpty, "\(scenario)")
+        rule.runtimeReview?.context = updated
+        #expect(select().helperOwnershipDecisions?.first?.excludedFromFallback == [fixture.calendar], "\(scenario)")
+    }
 }
 
 private struct ReviewedOwnershipFixture {

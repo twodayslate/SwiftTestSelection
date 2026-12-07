@@ -43,8 +43,9 @@ import Testing
     graph.buildArtifact = XcodeBuildArtifact(revision: "head", context: [:], toolchain: "sdk", buildLogDigest: "log",
         buildSettingsDigest: "settings", productsDirectory: "", xctestrun: "Tests.xctestrun", products: ["Tests.xctestrun": "run"])
     try authenticateOwnershipReviewBuild(&graph)
-    func context(_ current: XcodeTestGraph, _ old: XcodeHeadOnlySources = source, _ scope: HelperOwnershipRule = rule) throws -> HelperOwnershipRuntimeContext {
-        try #require(HelperOwnershipRuntimeContext.capture(current: current, source: old, tests: Set(current.tests), rule: scope))
+    let policy = ExpandedOwnership(rule: rule, states: [:])
+    func context(_ current: XcodeTestGraph, _ old: XcodeHeadOnlySources = source, _ scope: ExpandedOwnership = policy) throws -> HelperOwnershipRuntimeContext {
+        try #require(HelperOwnershipRuntimeContext.capture(current: current, source: old, tests: Set(current.tests), policy: scope))
     }
     let expected = try context(graph)
     let review = HelperOwnershipRuntimeReview(context: expected, guarantees: HelperOwnershipRuntimeReview.requiredGuarantees,
@@ -61,14 +62,14 @@ import Testing
         sourcePaths: ["UI.swift"], regularSourcePaths: ["UI.swift"], sourceBlobIDs: [:], buildInputPaths: [])
     #expect(try context(graph, scoped) != expected)
     for scenario in ["head bytes", "base bytes", "runtime", "compiler effects", "lifecycle", "scope", "build flags", "compiler inputs", "missing binding", "missing source"] {
-        var current = graph, old = source, scope = rule
+        var current = graph, old = source, scope = policy
         switch scenario {
         case "head bytes": current.sources["UI:UI.swift"] = .parse("func value() { /* changed */ }", path: "UI.swift", module: "UI")
         case "base bytes": old.base["UI:UI.swift"] = .parse("func other() {}", path: "UI.swift", module: "UI")
         case "runtime": current.buildArtifact?.simulatorRuntimes = "other"
         case "compiler effects": current.dependencies?.functions["root"]?.dependencies.insert("new-external")
         case "lifecycle": current.dependencies?.tests[current.tests[0]]?.insert("new-lifecycle")
-        case "scope": scope.sharedState = [.init(name: "changed state", observers: ["UI/Suite"])]
+        case "scope": scope.rule.sharedState = [.init(name: "changed state", observers: ["UI/Suite"])]
         case "build flags": current.buildArtifact?.context["flags"] = "changed"
         case "compiler inputs":
             current.buildArtifact?.helperBindingBuild?.inputFiles["sdk"] = "other bytes"
@@ -77,7 +78,7 @@ import Testing
         case "missing binding": current.buildArtifact?.helperBindingBuild = nil
         default: current.sources["UI:UI.swift"]?.sourceBlobIDs = nil
         }
-        let changed = HelperOwnershipRuntimeContext.capture(current: current, source: old, tests: Set(current.tests), rule: scope)
+        let changed = HelperOwnershipRuntimeContext.capture(current: current, source: old, tests: Set(current.tests), policy: scope)
         #expect(changed.map(review.matches) != true, "\(scenario)")
     }
     for guarantees in [[], Array(review.guarantees.dropLast()), review.guarantees + [review.guarantees[0]]] {
@@ -86,6 +87,31 @@ import Testing
     }
     var empty = review; empty.evidence = "  "
     #expect(!empty.matches(expected))
+
+    var named = policy
+    named.states = ["note": .init(readers: ["UI/Notes", "UI/OtherNotes"], neverReads: Set(graph.tests),
+        resetBeforeRead: [], resetSources: ["Reset.swift": "reviewed-blob"], rationale: "Reviewed note-state independence.")]
+    let namedContext = try context(graph, source, named)
+    let namedReview = HelperOwnershipRuntimeReview(context: namedContext, guarantees: review.guarantees, evidence: review.evidence)
+    #expect(namedContext != expected)
+    for scenario in ["removed state", "renamed state", "added state", "readers", "never reads", "reset before read", "reset sources", "rationale"] {
+        var changed = named
+        switch scenario {
+        case "removed state": changed.states = [:]
+        case "renamed state": changed.states = ["other": changed.states["note"]!]
+        case "added state": changed.states["other"] = changed.states["note"]
+        case "readers": changed.states["note"]?.readers.insert("UI/AdditionalReader")
+        case "never reads": changed.states["note"]?.neverReads = []
+        case "reset before read": changed.states["note"]?.resetBeforeRead = Set(graph.tests)
+        case "reset sources": changed.states["note"]?.resetSources["Reset.swift"] = "changed-blob"
+        default: changed.states["note"]?.rationale = "Changed isolation rationale."
+        }
+        #expect(try !namedReview.matches(context(graph, source, changed)), "\(scenario)")
+    }
+    var reordered = named
+    reordered.states["note"]?.readers = Set(["UI/OtherNotes", "UI/Notes"])
+    reordered.rule.runtimeReview = namedReview
+    #expect(try context(graph, source, reordered) == namedContext)
 }
 
 func authenticateOwnershipReviewBuild(_ graph: inout XcodeTestGraph) throws {

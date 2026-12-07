@@ -28,7 +28,7 @@ public struct HelperOwnershipRuntimeReview: Codable, Equatable, Sendable {
 /// the proposed exclusions. Changing a caller, lifecycle root, external symbol
 /// or source file invalidates the review.
 public struct HelperOwnershipRuntimeContext: Codable, Equatable, Sendable {
-    public var version = 1
+    public var version = 2
     public var baseRevision: String
     public var headRevision: String
     public var baseSources: String
@@ -40,14 +40,14 @@ public struct HelperOwnershipRuntimeContext: Codable, Equatable, Sendable {
     public var compiledTests: [String: String]
 
     static func capture(current: XcodeTestGraph, source: XcodeHeadOnlySources,
-                        tests: Set<String>, rule: HelperOwnershipRule) -> Self? {
+                        tests: Set<String>, policy: ExpandedOwnership) -> Self? {
         guard let artifact = current.buildArtifact,
               artifact.helperFormattingBuild?.matches(artifact) == true,
               let binding = artifact.helperBindingBuild, binding.matches(artifact),
               binding.fingerprint == artifact.helperBindingInputs,
               artifact.simulatorRuntimes?.isEmpty == false,
               let evidence = source.runtimeBoundaryEvidence,
-              let module = current.modules[rule.target],
+              let module = current.modules[policy.rule.target],
               let graph = current.dependencies, !tests.isEmpty else { return nil }
         func sources(_ snapshots: [String: SwiftSourceSnapshot], unowned: [String: SwiftSourceSnapshot] = [:]) -> String? {
             var files: [String: String] = [:]
@@ -86,14 +86,13 @@ public struct HelperOwnershipRuntimeContext: Codable, Equatable, Sendable {
             compiled[test] = try? XcodeGraphCache.key(nodes)
         }
         guard compiled.count == tests.count else { return nil }
-        var scope = rule
-        scope.runtimeReview = nil
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
-        guard let scopeData = try? encoder.encode(scope) else { return nil }
+        // Expansion moves named-state associations and contracts out of the
+        // rule. Bind them too, canonicalizing their sets across processes.
+        var scope = policy
+        scope.rule.runtimeReview = nil
         return .init(baseRevision: evidence.baseRevision, headRevision: evidence.headRevision,
                      baseSources: base, headSources: head, changedPaths: evidence.changedPaths.sorted(),
-                     ownership: XcodeGraphCache.digest(scopeData),
+                     ownership: HelperBindingContracts.digest(scope),
                      buildContext: HelperFormattingContracts.buildContext(current),
                      compilerInputs: binding.fingerprint, compiledTests: compiled)
     }

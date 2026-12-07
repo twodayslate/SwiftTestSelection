@@ -607,7 +607,7 @@ extension HelperOwnershipRule {
             }
         }
         let candidates = excluded.subtracting(retained.keys)
-        let reviewContext = HelperOwnershipRuntimeContext.capture(current: current, source: sourceEvidence, tests: candidates, rule: policy.rule)
+        let reviewContext = HelperOwnershipRuntimeContext.capture(current: current, source: sourceEvidence, tests: candidates, policy: policy)
         let reviewed = reviewContext.map { policy.rule.runtimeReview?.matches($0) == true } == true
         var runtimeReasons: [String: String] = [:]
         if let reason = XCTestSelectorDispatch.blocker(module: module, current: current, base: sourceEvidence.base,
