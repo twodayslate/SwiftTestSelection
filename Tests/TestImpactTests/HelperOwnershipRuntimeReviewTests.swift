@@ -1,0 +1,73 @@
+// SPDX-FileCopyrightText: 2026 Zachary Gorak
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+import Foundation
+import Testing
+@testable import TestImpact
+
+@Test func ownershipRuntimeReviewAuthenticatesSourcesRootsAndScope() throws {
+    let snapshot = SwiftSourceSnapshot.parse("func value() {}", path: "UI.swift", module: "UI")
+    let node = FunctionNode(id: "root", module: "UI", name: "Suite.test()")
+    var graph = XcodeTestGraph(targets: [], tests: ["UI/Suite/test()"])
+    graph.dependencies = DependencyGraph()
+    graph.dependencies?.functions = ["root": node]
+    graph.dependencies?.tests = ["UI/Suite/test()": ["root"]]
+    graph.sources = ["UI:UI.swift": snapshot]
+    let rule = HelperOwnershipRule(target: "UI", source: "UI.swift", declaration: "Suite.helper", callers: ["UI/Suite"],
+        sharedState: [], excluding: graph.tests, rationale: "Reviewed source and runtime effects.")
+    var source = XcodeHeadOnlySources(base: graph.sources)
+    source.runtimeBoundaryEvidence = .init(baseRevision: "base", headRevision: "head", changedPaths: ["UI.swift"],
+        sourcePaths: ["UI.swift"], regularSourcePaths: ["UI.swift"], sourceBlobIDs: [:], buildInputPaths: [])
+    graph.buildArtifact = XcodeBuildArtifact(revision: "head", context: [:], toolchain: "sdk", buildLogDigest: "log",
+        buildSettingsDigest: "settings", productsDirectory: "", xctestrun: "Tests.xctestrun", products: ["Tests.xctestrun": "run"])
+    try authenticateOwnershipReviewBuild(&graph)
+    func context(_ current: XcodeTestGraph, _ old: XcodeHeadOnlySources = source, _ scope: HelperOwnershipRule = rule) throws -> HelperOwnershipRuntimeContext {
+        try #require(HelperOwnershipRuntimeContext.capture(current: current, source: old, tests: Set(current.tests), rule: scope))
+    }
+    let expected = try context(graph)
+    let review = HelperOwnershipRuntimeReview(context: expected, guarantees: HelperOwnershipRuntimeReview.requiredGuarantees,
+        evidence: "Reviewed the exact SDK, application and callback closure, including all state observers.")
+    #expect(review.matches(expected))
+    #expect(try JSONDecoder().decode(HelperOwnershipRuntimeReview.self, from: JSONEncoder().encode(review)) == review)
+    var external = graph
+    external.dependencies?.functions["root"]?.dependencies.insert("sdk-body")
+    #expect(try context(external) != expected)
+    for scenario in ["head bytes", "base bytes", "runtime", "compiler effects", "lifecycle", "scope", "build flags", "compiler inputs", "missing binding", "missing source"] {
+        var current = graph, old = source, scope = rule
+        switch scenario {
+        case "head bytes": current.sources["UI:UI.swift"] = .parse("func value() { /* changed */ }", path: "UI.swift", module: "UI")
+        case "base bytes": old.base["UI:UI.swift"] = .parse("func other() {}", path: "UI.swift", module: "UI")
+        case "runtime": current.buildArtifact?.simulatorRuntimes = "other"
+        case "compiler effects": current.dependencies?.functions["root"]?.dependencies.insert("new-external")
+        case "lifecycle": current.dependencies?.tests[current.tests[0]]?.insert("new-lifecycle")
+        case "scope": scope.sharedState = [.init(name: "changed state", observers: ["UI/Suite"])]
+        case "build flags": current.buildArtifact?.context["flags"] = "changed"
+        case "compiler inputs":
+            current.buildArtifact?.helperBindingBuild?.inputFiles["sdk"] = "other bytes"
+            let fingerprint = current.buildArtifact?.helperBindingBuild?.fingerprint
+            current.buildArtifact?.helperBindingInputs = fingerprint
+        case "missing binding": current.buildArtifact?.helperBindingBuild = nil
+        default: current.sources["UI:UI.swift"]?.sourceBlobIDs = nil
+        }
+        let changed = HelperOwnershipRuntimeContext.capture(current: current, source: old, tests: Set(current.tests), rule: scope)
+        #expect(changed.map(review.matches) != true, "\(scenario)")
+    }
+    for guarantees in [[], Array(review.guarantees.dropLast()), review.guarantees + [review.guarantees[0]]] {
+        var invalid = review; invalid.guarantees = guarantees
+        #expect(!invalid.matches(expected))
+    }
+    var empty = review; empty.evidence = "  "
+    #expect(!empty.matches(expected))
+}
+
+func authenticateOwnershipReviewBuild(_ graph: inout XcodeTestGraph) throws {
+    var artifact = try #require(graph.buildArtifact)
+    artifact.simulatorRuntimes = "runtime"
+    artifact.helperFormattingBuild = .init(fingerprint: "effective-build", buildLogDigest: artifact.buildLogDigest,
+        buildSettingsDigest: artifact.buildSettingsDigest)
+    let binding = HelperBindingBuildEvidence(sourceInputs: "sources", inputFiles: ["sdk": "bytes"], importedModules: ["UI": ["XCTest"]],
+        buildLogDigest: artifact.buildLogDigest, buildSettingsDigest: artifact.buildSettingsDigest,
+        productsDigest: try XcodeGraphCache.key(artifact.products))
+    artifact.helperBindingBuild = binding
+    artifact.helperBindingInputs = binding.fingerprint
+    graph.buildArtifact = artifact
+}

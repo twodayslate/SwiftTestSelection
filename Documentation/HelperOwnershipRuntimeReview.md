@@ -1,0 +1,62 @@
+# Reviewing runtime effects for helper ownership
+
+A `helperOwnershipRules` entry may include a `runtimeReview`. This is an explicit
+consumer assertion about SDK callbacks and the application, backed by independent
+review. A generated fingerprint or a passing test run does not establish these
+properties. The default selection is unchanged without a matching review.
+
+The review must establish all four guarantees:
+
+- `callbacks-complete-before-return`: callbacks used by the reviewed helper and
+  the proposed exclusions finish before their operation returns, including
+  completion, timeout and interruption.
+- `application-and-sdk-effects-have-only-declared-state-observers`: all effects
+  relevant to this helper change are covered by the rule's callers and declared
+  shared-state observers. Include accessibility getters and superclass behavior,
+  persistent preferences, launch/reset code, and cross-process communication.
+- `application-cannot-observe-compared-runner-source-files`: the launched app
+  cannot distinguish the compared runner source files through filesystem reads,
+  resources, diagnostics, or another process.
+- `runtime-cannot-invoke-reviewed-declarations-or-test-selectors`: opaque runtime
+  operations cannot introduce additional callers of the reviewed declarations
+  or XCTest entries.
+
+The `evidence` string must identify the source and SDK implementation review
+supporting those guarantees. Feature names, receiver types, and observed callback
+counts alone are insufficient. Review both revisions; a head build cannot supply
+historical compiler bindings.
+
+The selector independently checks historical callers, immediate call sites,
+escaped references, overloads, lifecycle ownership, fixture readers, resource and
+Clang inputs, source-file consumers, and selector dispatch. A runtime review
+cannot waive those checks. It covers unmodeled runtime effects and the app-input
+barrier for `XCUIApplication.launch` and `activate`; subprocesses and other
+application launch APIs remain conservative. Other reasons to select a test
+continue to apply.
+
+## Capture and review
+
+1. Capture the original comparison with one head build, strict mappings and the
+   independent selection scopes. Retain the products and graph.
+2. Run repository-backed `mapping-review` with the proposed ownership rules.
+   Decisions that reach runtime checking expose `runtimeReviewContext`.
+3. Independently review the effects above. Add that exact context, all four
+   guarantee strings, and the supporting evidence to each rule's `runtimeReview`.
+4. Repeat `mapping-review` over the same immutable graph. Inspect the primary
+   report, every independent scope, and the consumer's final execution policy.
+   Verify retained products before executing the resulting exact identifiers.
+
+The context binds the expanded ownership policy, both revisions' source bytes,
+complete changed-path inventory, build and simulator runtime identity, sealed
+compiler inputs, and each excluded test's complete captured closure, including
+lifecycle roots and external references. It intentionally binds one capture;
+recapturing compiler inputs requires a new review. Editing a caller, source file,
+state observer, build flag, runtime, or compiled edge invalidates it. Missing or
+stale evidence retains the ordinary runtime fallback. The context is evidence
+identity, not an automatically generated approval.
+
+Old graphs that lack matching compiler-input evidence cannot obtain this review.
+When the retained inputs are available, replay can recheck their Clang inventory.
+Xcode's JSON `all-product-headers.yaml` with version zero and no roots is accepted
+as an empty Clang overlay. Redirections, fallthrough changes, unsupported keys,
+missing files and unverified PCM overlays remain conservative.

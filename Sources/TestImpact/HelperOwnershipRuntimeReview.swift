@@ -1,0 +1,91 @@
+// SPDX-FileCopyrightText: 2026 Zachary Gorak
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+import Foundation
+
+/// Explicit consumer review of SDK and application effects, never inferred
+/// purity from successful execution or feature membership.
+public struct HelperOwnershipRuntimeReview: Codable, Equatable, Sendable {
+    public var context: HelperOwnershipRuntimeContext
+    public var guarantees: [String]
+    public var evidence: String
+
+    public static let requiredGuarantees = [
+        "callbacks-complete-before-return",
+        "application-and-sdk-effects-have-only-declared-state-observers",
+        "application-cannot-observe-compared-runner-source-files",
+        "runtime-cannot-invoke-reviewed-declarations-or-test-selectors"
+    ]
+
+    func matches(_ expected: HelperOwnershipRuntimeContext) -> Bool {
+        context == expected && Set(guarantees) == Set(Self.requiredGuarantees) &&
+            guarantees.count == Self.requiredGuarantees.count &&
+            !evidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+/// Exact file bytes, build/runtime identity and complete compiled closures of
+/// the proposed exclusions. Changing a caller, lifecycle root, external symbol
+/// or source file invalidates the review.
+public struct HelperOwnershipRuntimeContext: Codable, Equatable, Sendable {
+    public var version = 1
+    public var baseSources: String
+    public var headSources: String
+    public var changedPaths: [String]
+    public var ownership: String
+    public var buildContext: String
+    public var compilerInputs: String
+    public var compiledTests: [String: String]
+
+    static func capture(current: XcodeTestGraph, source: XcodeHeadOnlySources,
+                        tests: Set<String>, rule: HelperOwnershipRule) -> Self? {
+        guard let artifact = current.buildArtifact,
+              artifact.helperFormattingBuild?.matches(artifact) == true,
+              let binding = artifact.helperBindingBuild, binding.matches(artifact),
+              binding.fingerprint == artifact.helperBindingInputs,
+              artifact.simulatorRuntimes?.isEmpty == false,
+              let evidence = source.runtimeBoundaryEvidence,
+              let graph = current.dependencies, !tests.isEmpty else { return nil }
+        func sources(_ snapshots: [String: SwiftSourceSnapshot], unowned: [String: SwiftSourceSnapshot] = [:]) -> String? {
+            var files: [String: String] = [:]
+            for (prefix, values) in [("owned:", snapshots), ("unowned:", unowned)] {
+                for (key, value) in values {
+                    guard value.diagnostics.isEmpty, let blobs = value.sourceBlobIDs, !blobs.isEmpty else { return nil }
+                    files[prefix + key] = blobs.sorted().joined(separator: "\n")
+                }
+            }
+            return files.isEmpty ? nil : try? XcodeGraphCache.key(files)
+        }
+        guard let base = sources(source.base, unowned: source.unownedBaseSources), let head = sources(current.sources) else { return nil }
+        var compiled: [String: String] = [:]
+        for test in tests.sorted() {
+            guard let roots = graph.tests[test], !roots.isEmpty, roots.allSatisfy({ graph.functions[$0] != nil }),
+                  graph.testDiagnostics[test]?.isEmpty ?? true else { return nil }
+            var pending = Array(roots), nodes: [String: String] = [:]
+            while let id = pending.popLast() {
+                if nodes[id] != nil { continue }
+                guard let node = graph.functions[id] else {
+                    // SDK bodies are not captured. Their exact referenced
+                    // identities remain part of the explicit effect review.
+                    nodes[id] = "external"
+                    continue
+                }
+                nodes[id] = HelperBindingContracts.digest(node)
+                pending.append(contentsOf: node.dependencies)
+                // External references stay in the caller digest. Only captured
+                // implementations extend this closure.
+                pending.append(contentsOf: (node.compilerReferences ?? []).filter { graph.functions[$0] != nil })
+            }
+            compiled[test] = try? XcodeGraphCache.key(nodes)
+        }
+        guard compiled.count == tests.count else { return nil }
+        var scope = rule
+        scope.runtimeReview = nil
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let scopeData = try? encoder.encode(scope) else { return nil }
+        return .init(baseSources: base, headSources: head, changedPaths: evidence.changedPaths.sorted(),
+                     ownership: XcodeGraphCache.digest(scopeData),
+                     buildContext: HelperFormattingContracts.buildContext(current),
+                     compilerInputs: binding.fingerprint, compiledTests: compiled)
+    }
+}

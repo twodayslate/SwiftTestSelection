@@ -357,7 +357,8 @@ enum XCTestSelectorDispatch {
                                 codingSites: [String: Set<String>] = [:],
                                 noncopyingArrayModules: Set<String> = [],
                                 expectationOwners: [String: Set<SourceRegion>] = [:],
-                                fileInputs: XCTestSourceFileAccess.RunnerInputs? = nil) -> String? {
+                                fileInputs: XCTestSourceFileAccess.RunnerInputs? = nil,
+                                reviewedApplicationEffects: Bool = false) -> String? {
         let bridgeFreeModules = fileInputs.map {
             !$0.repositoryModules.isEmpty && $0.repositoryModules.isSubset(of: noncopyingArrayModules) ? noncopyingArrayModules : []
         } ?? noncopyingArrayModules
@@ -368,7 +369,8 @@ enum XCTestSelectorDispatch {
             guard visited.insert(id).inserted, let node = graph.functions[id] else { continue }
             // A launched app or subprocess can inspect the checkout outside
             // the runner's compiled call graph.
-            if !node.dynamicDeclarations.isDisjoint(with: applicationLaunches) {
+            let launches = node.dynamicDeclarations.intersection(applicationLaunches)
+            if !launches.isEmpty && !(reviewedApplicationEffects && launches.isSubset(of: ["XCUIApplication.launch", "XCUIApplication.activate"])) {
                 return "Application launched through " + node.name + " has unverified runtime file inputs."
             }
             if let fileInputs {
@@ -455,7 +457,7 @@ enum XCTestSelectorDispatch {
     static func blocker(module: String, current: XcodeTestGraph, base: [String: SwiftSourceSnapshot],
                         evidence: HeadOnlyRuntimeSourceEvidence, names: Set<String>, excluded: Set<String>,
                         reviewedMember: (file: String, declaration: String)? = nil,
-                        retainedByRuntime: inout [String: String]) -> String? {
+                        retainedByRuntime: inout [String: String], reviewedRuntimeTests: Set<String> = []) -> String? {
         // UI tests run in their own runner. If the compiler import inventory is
         // unavailable, inspect all captured project modules. A historical import
         // edit invalidates the narrower head closure.
@@ -657,7 +659,9 @@ enum XCTestSelectorDispatch {
             noncopyingArrayModules: noncopyingArrayModules)
         for test in excluded.sorted() {
             retainedByRuntime[test] = compilerBlocker(for: test, graph: graph, predicateSites: predicateSites, codingSites: codingSites,
-                noncopyingArrayModules: noncopyingArrayModules, expectationOwners: expectationOwners, fileInputs: fileInputs) ?? effects.blocker(for: test)
+                noncopyingArrayModules: noncopyingArrayModules, expectationOwners: expectationOwners, fileInputs: fileInputs,
+                reviewedApplicationEffects: reviewedRuntimeTests.contains(test)) ??
+                (reviewedRuntimeTests.contains(test) ? nil : effects.blocker(for: test))
         }
         return nil
     }

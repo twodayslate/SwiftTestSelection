@@ -170,6 +170,19 @@ enum XcodeResourceInputs {
             guard let name = parts.first, let flag = directories[name] else { return option }
             return parts.count == 1 ? flag : flag + parts[1]
         }
+        // Xcode emits an all-product-headers overlay even for projects with no
+        // exported headers. A sealed empty overlay cannot redirect an input.
+        // Other overlays, including one that changes fallthrough, stay opaque.
+        var filtered: [String] = [], cursor = 0
+        while cursor < clang.count {
+            if clang[cursor] == "-ivfsoverlay" {
+                guard cursor + 1 < clang.count, emptyClangOverlay(clang[cursor + 1]) else { return nil }
+                cursor += 2
+            } else {
+                filtered.append(clang[cursor]); cursor += 1
+            }
+        }
+        clang = filtered
         // With -remap-file the PCM can name an SDK header even though Clang
         // read project bytes. An unexpanded response file can supply the same option.
         let clangInputs: Set<Substring> = ["-fmodule-map-file", "-fmodule-file", "-fmodule-map-file-home-is-cwd",
@@ -202,6 +215,23 @@ enum XcodeResourceInputs {
             return roots.contains(path)
         }
         return systemMaps ? roots : nil
+    }
+
+    private static func emptyClangOverlay(_ path: String) -> Bool {
+        guard path.hasPrefix("/"), let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              Set(object.keys).isSubset(of: ["version", "roots", "case-sensitive"]),
+              let value = try? JSONDecoder().decode(EmptyClangOverlay.self, from: data),
+              value.version == 0, value.roots.isEmpty else { return false }
+        if let sensitivity = object["case-sensitive"] {
+            return sensitivity is Bool || ["true", "false"].contains(sensitivity as? String ?? "")
+        }
+        return true
+    }
+
+    private struct EmptyClangOverlay: Decodable {
+        var version: Int
+        var roots: [String]
     }
 
     struct Inventory {

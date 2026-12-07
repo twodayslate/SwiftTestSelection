@@ -320,11 +320,37 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
         let saved = try JSONDecoder().decode(HeadOnlyBuildEvidence.self, from: data)
         #expect((saved.resourceValidationFailure(for: ["Reviewed.swift"]) == nil) == (evidence == true))
     }
-    for version in 5...7 {
+    for version in 5...8 {
         proof.version = version
         proof.hasOnlySystemClangInputs = true
         #expect(proof.resourceValidationFailure(for: ["Reviewed.swift"]) != nil)
     }
+}
+
+@Test func emptyClangDriverOverlayCannotRedirectHeadersOrHideRealFiles() throws {
+    let f = try EvidenceFixture()
+    let developer = "/Xcode/Contents/Developer"
+    let sdk = developer + "/Platforms/iPhoneSimulator.platform/Developer/SDKs/Test.sdk"
+    let compiler = developer + "/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc"
+    let overlay = f.folder.appendingPathComponent("all-product-headers.yaml")
+    let entry: [String: Any] = ["moduleName": "Swift", "modulePath": "/build/Swift.swiftmodule"]
+    func allows() -> Bool {
+        XcodeResourceInputs.systemClangRoots(compiler: compiler,
+            arguments: ["-sdk", sdk, "-Xcc", "-ivfsoverlay", "-Xcc", overlay.path], imports: [entry], derived: f.derived) != nil
+    }
+    for contents in [#"{"version":0,"roots":[]}"#, #"{"case-sensitive":"false","roots":[],"version":0}"#] {
+        try f.write(contents, to: overlay)
+        #expect(allows())
+    }
+    for contents in [#"{"version":false,"roots":[]}"#, #"{"version":1,"roots":[]}"#,
+                     #"{"version":0,"roots":[],"fallthrough":false}"#,
+                     #"{"version":0,"roots":[{"type":"file","name":"/sdk/Header.h","external-contents":"/project/Header.h"}]}"#,
+                     #"{"version":0,"roots":[],"case-sensitive":"invalid"}"#, ""] {
+        try f.write(contents, to: overlay)
+        #expect(!allows())
+    }
+    try FileManager.default.removeItem(at: overlay)
+    #expect(!allows())
 }
 
 #if os(macOS)

@@ -5,7 +5,7 @@ import Foundation
 /// Persist the original head-only build audit so saved selection cannot discard
 /// script/generated-input uncertainty or invent documentation exemptions.
 public struct HeadOnlyBuildEvidence: Codable, Sendable {
-    static let currentVersion = 8
+    static let currentVersion = 9
     public var version = Self.currentVersion
     public var buildLogDigest: String
     public var buildSettingsDigest: String
@@ -21,7 +21,7 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
     var resourceInputs: [String]?
     /// A missing field on replay cannot establish complete input coverage.
     var resourceCoverage: XcodeResourceInputs.Coverage? = .complete
-    /// Version 8 verifies the expanded driver arguments, header remapping, import maps and PCM header inventories.
+    /// Version 9 also recognizes sealed empty Clang driver overlays.
     var hasOnlySystemClangInputs: Bool?
 
     func matches(_ artifact: XcodeBuildArtifact) -> Bool {

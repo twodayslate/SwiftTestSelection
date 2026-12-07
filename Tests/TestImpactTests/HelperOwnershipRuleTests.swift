@@ -693,6 +693,55 @@ private func captureExport(root: URL, base: String, head: String) throws -> Capt
                                   calendar: fixture.calendar, write: fixture.write, git: fixture.git)
 }
 
+@Test func reviewedOwnershipRuntimeEffectsRequireExactReviewAndPreserveSourceReaders() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let fixture = ReviewedOwnershipFixture(root: root)
+    let inputs = try fixture.prepare(calendarBody: "let app = XCUIApplication(); app.launch()")
+    var current = inputs.current, source = inputs.evidence, rule = inputs.rule
+    try authenticateOwnershipReviewBuild(&current)
+    func select() -> ImpactReport {
+        current.mappings?.helperOwnershipRules = [rule]
+        source.mappings = current.mappings
+        return XcodeHeadOnlySelector.select(current: current, source: source,
+            changes: [.init(path: "Package.swift")], baseRevision: inputs.base)
+    }
+    let denied = select()
+    #expect(Set(denied.selectedTests) == Set(fixture.tests))
+    #expect(denied.helperOwnershipDecisions?.first?.retainedByRuntime?[fixture.calendar]?.contains("Application launched") == true)
+    let context = try #require(denied.helperOwnershipDecisions?.first?.runtimeReviewContext)
+    rule.runtimeReview = .init(context: context, guarantees: HelperOwnershipRuntimeReview.requiredGuarantees,
+        evidence: "Fixture app and SDK effects were reviewed, including callback lifetimes and source access.")
+    let accepted = select()
+    #expect(accepted.helperOwnershipDecisions?.first?.excludedFromFallback == [fixture.calendar])
+    #expect(Set(accepted.selectedTests) == Set([fixture.caller, fixture.observer, fixture.future]))
+    let originalGraph = try #require(current.dependencies)
+    let entry = try #require(originalGraph.functions.values.first { $0.name == "Calendar.testDay()" }?.id)
+    for declaration in ["Process.run", "NSObject.setValue", "XCTest.run"] {
+        current.dependencies = originalGraph
+        current.dependencies?.functions[entry]?.dynamicDeclarations.insert(declaration)
+        let reviewedHazard = try #require(HelperOwnershipRuntimeContext.capture(
+            current: current, source: source, tests: [fixture.calendar], rule: rule))
+        rule.runtimeReview?.context = reviewedHazard
+        #expect(Set(select().selectedTests) == Set(fixture.tests), "\(declaration)")
+    }
+    current.dependencies = originalGraph
+    // Even a newly reviewed scope cannot authorize a compiled source reader.
+    rule.excluding = [fixture.calendar, fixture.future]
+    let expandedContext = try #require(HelperOwnershipRuntimeContext.capture(
+        current: current, source: source, tests: [fixture.calendar, fixture.future], rule: rule))
+    rule.runtimeReview?.context = expandedContext
+    let reader = select()
+    #expect(reader.helperOwnershipDecisions?.first?.excludedFromFallback == [fixture.calendar])
+    #expect(reader.helperOwnershipDecisions?.first?.retainedByRuntime?[fixture.future]?.contains("changed source path") == true)
+    #expect(reader.selectedTests == accepted.selectedTests)
+    // Scope edits cannot reuse the earlier review, even when source bytes match.
+    rule.callers = [fixture.caller, fixture.observer]
+    let stale = select()
+    #expect(Set(stale.selectedTests) == Set(fixture.tests))
+}
+
 private struct ReviewedOwnershipFixture {
     let root: URL
     let caller = "UI/Notes/testCaller()", observer = "UI/Notes/testObserver()"
@@ -714,7 +763,7 @@ private struct ReviewedOwnershipFixture {
             .text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    func prepare() throws -> Inputs {
+    func prepare(calendarBody: String = "") throws -> Inputs {
         let before = """
         import XCTest
         final class Notes: XCTestCase {
@@ -722,8 +771,8 @@ private struct ReviewedOwnershipFixture {
             func testObserver() {}
             private func oldHelper() { XCTAssertTrue(true) }
         }
-        final class Calendar: XCTestCase {
-            func testDay() {}
+        @MainActor final class Calendar: XCTestCase {
+            func testDay() { \(calendarBody) }
             func testNewCase() { _ = callerPathLength() }
             private func callerPathLength(_ path: String = #filePath) -> Int {
                 path.utf8.count
