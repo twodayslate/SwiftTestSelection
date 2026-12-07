@@ -64,7 +64,7 @@ import Testing
     func blocked(_ body: String, old: String? = nil, extra: String = "", legacy: Bool = false) throws -> Bool {
         func file(_ body: String) -> SwiftSourceSnapshot {
             var value = SwiftSourceSnapshot.parse("import XCTest\nfunc run() { \(body) }\n" + extra, path: "UI.swift", module: "UI")
-            if legacy { value.ownershipPredicateAudit?.literalFormatRegions = nil }
+            if legacy { value.ownershipPredicateAudit?.literalConstructorRegions = nil }
             return value
         }
         let before = file(old ?? body), after = file(body)
@@ -85,9 +85,113 @@ import Testing
         #expect(try blocked(body), "\(body)")
         #expect(try blocked(literal, old: body), "historical: \(body)")
     }
+    for use in [#"_ = OtherPredicate(format: "label == %@", custom)"#,
+                #"let predicate: OtherPredicate = .init(format: "label == %@", custom)"#,
+                #"let constructor = OtherPredicate.init(format:_:); _ = constructor("label == %@", custom)"#,
+                #"func nested() { _ = OtherPredicate(format: "label == %@", custom) }"#] {
+        let body = literal + "; " + use
+        let alias = "typealias OtherPredicate = NSPredicate"
+        #expect(try blocked(body, extra: alias), "aliased: \(use)")
+        #expect(try blocked(literal, old: body, extra: alias), "historical alias: \(use)")
+    }
     #expect(try blocked(literal, extra: "typealias NSPredicate = CustomPredicate"))
     #expect(try blocked(literal, extra: "typealias StringLiteralType = CustomLiteral"))
     #expect(try blocked(literal, legacy: true))
+}
+
+@Test func aliasedPredicateVarargsRetainSourceReadingEncodingWitnesses() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = "Cases.swift"
+    let source = #"""
+    import XCTest
+    struct Argument: CVarArg {
+        var _cVarArgEncoding: [Int] {
+            _ = try? String(contentsOfFile: #filePath, encoding: .utf8)
+            return [1]
+        }
+    }
+    final class Cases: XCTestCase {
+        func testLiteral() { _ = NSPredicate(format: "label == %@", "Search") }
+        func testDirect() {
+            _ = NSPredicate(format: "exists == true")
+            _ = NSPredicate(format: "label == %d", Argument())
+        }
+        func testAlias() {
+            _ = NSPredicate(format: "exists == true")
+            _ = OtherPredicate(format: "label == %d", Argument())
+        }
+        func testQualifiedAlias() {
+            _ = NSPredicate(format: "exists == true")
+            _ = Namespace.Predicate(format: "label == %d", Argument())
+        }
+    }
+    """#
+    let aliases = "import XCTest\ntypealias OtherPredicate = NSPredicate\nenum Namespace { typealias Predicate = NSPredicate }"
+    let tests = ["Literal", "Direct", "Alias", "QualifiedAlias"].map { "UI/Cases/test" + $0 + "()" }
+    let captured = try boundaryGraph([path: source, "Aliases.swift": aliases], tests: tests, root: root)
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let evidence = HeadOnlyRuntimeSourceEvidence(baseRevision: "base", headRevision: "head", changedPaths: [path],
+            sourcePaths: [path, "Aliases.swift"], regularSourcePaths: [path, "Aliases.swift"],
+            sourceBlobIDs: Dictionary(uniqueKeysWithValues: try current.sources.map { entry in
+                (String(entry.key.dropFirst(3)), try #require(entry.value.sourceBlobIDs?.first))
+            }), structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
+        var retained: [String: String] = [:]
+        #expect(XCTestSelectorDispatch.blocker(module: "UI", current: current, base: current.sources, evidence: evidence,
+            names: ["oldHelper"], excluded: Set(tests), retainedByRuntime: &retained, reviewedRuntimeTests: Set(tests)) == nil)
+        #expect(Set(retained.keys) == Set(tests.dropFirst()))
+    }
+}
+
+@Test func archivedPredicateLiteralProofsRequireAuthenticatedRefresh() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = "Cases.swift", key = "UI:" + path
+    let source = #"""
+    import XCTest
+    typealias OtherPredicate = NSPredicate
+    func literal() { _ = NSPredicate(format: "label == %@", "Search") }
+    func alias(_ custom: any CVarArg) { _ = NSPredicate(format: "exists == true"); _ = OtherPredicate(format: "label == %@", custom) }
+    """#
+    var old = SwiftSourceSnapshot.parse(source, path: path, module: "UI")
+    old.parserVersion = 82
+    // The old inventory incorrectly certified both functions. Its serialized
+    // key must not be accepted as the complete constructor audit.
+    old.ownershipPredicateAudit?.literalConstructorRegions = Set(old.units.filter { $0.kind == "function" }.map(\.region))
+    let json = String(decoding: try JSONEncoder().encode(old), as: UTF8.self)
+        .replacingOccurrences(of: "\"literalConstructorRegions\":", with: "\"literalFormatRegions\":")
+    let legacy = try JSONDecoder().decode(SwiftSourceSnapshot.self, from: Data(json.utf8))
+    func blocked(_ snapshot: SwiftSourceSnapshot, line: Int) throws -> Bool {
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [], repositoryModules: ["UI"])
+        try #require(inputs.record(base: snapshot, head: snapshot, path: path, module: "UI") == nil)
+        var node = FunctionNode(id: "root", module: "UI", name: "run()", regions: [.init(path: path, startLine: line, endLine: line)])
+        node.compilerReferences = ["$sSo11NSPredicateC10FoundationE6format_ABSSh_s7CVarArg_pdtcfC"]
+        node.receiverGenericCalls = []
+        return inputs.hasUnverifiedRuntimeWitness(node, in: .init())
+    }
+    #expect(try blocked(legacy, line: 3))
+    #expect(try blocked(legacy, line: 4))
+    try Data(source.utf8).write(to: root.appendingPathComponent(path))
+    _ = try CommandRunner.run("git", ["init", "-q"], at: root)
+    _ = try CommandRunner.run("git", ["add", path], at: root)
+    _ = try CommandRunner.run("git", ["-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-qm", "source"], at: root)
+    for authenticated in [false, true] {
+        var graph = XcodeTestGraph(targets: [], tests: [])
+        graph.modules = ["UI": "UI"]
+        graph.runtimeInventory = .init(imports: ["UI": []], hosts: [:])
+        graph.sources[key] = legacy
+        if !authenticated { graph.sources[key]?.sourceBlobIDs = ["different"] }
+        graph.mappings = .init(features: [])
+        graph.mappings?.helperOwnershipRules = [.init(target: "UI", source: path, declaration: "literal",
+            callers: ["UI/Cases/testCaller()"], sharedState: [], excluding: ["UI/Cases/testOther()"], rationale: "Fixture")]
+        // An edit elsewhere in the comparison still refreshes this runner file.
+        try graph.refreshLegacyComparisonSyntax(paths: ["Other.swift"], revision: "HEAD", root: root)
+        let refreshed = try #require(graph.sources[key])
+        #expect(try blocked(refreshed, line: 3) == !authenticated)
+        #expect(try blocked(refreshed, line: 4))
+    }
 }
 
 @Test func reviewedValueBridgesRejectSubclassesAliasesAndErasedOperands() throws {

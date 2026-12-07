@@ -697,7 +697,7 @@ enum XCTestSourceFileAccess {
 
         private static func hasOnlyClosedPredicateFormats(_ unit: SourceUnit, in source: SwiftSourceSnapshot) -> Bool {
             if source.helperImportsLocal == true,
-               source.ownershipPredicateAudit?.literalFormatRegions?.contains(unit.region) == true { return true }
+               source.ownershipPredicateAudit?.literalConstructorRegions?.contains(unit.region) == true { return true }
             // Reuse the authenticated call-arity inventory. A bare initializer
             // reference or another format call cannot authenticate an SDK
             // varargs invocation merely because one empty constructor exists.

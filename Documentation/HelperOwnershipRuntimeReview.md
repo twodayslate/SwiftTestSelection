@@ -68,7 +68,10 @@ conservative.
 Predicate varargs have a source proof for immediate constructors whose format
 and arguments are all string literals in both revisions. Any unknown operand,
 initializer reference, interpolation, nested unverified use or literal-type
-alias invalidates it. Other CVarArg consumers remain opaque. Foundation
+alias invalidates it. Every `format:` use participates in the proof: aliased
+and contextual constructors retain fallback even alongside a valid literal
+`NSPredicate` call. Older function-wide proofs are refreshed from authenticated
+source before reuse. Other CVarArg consumers remain opaque. Foundation
 collection bridges additionally require closed scalar operands and a complete
 class/alias inventory that excludes Foundation storage subclasses in both
 runner revisions. The concrete NSString-to-String bridge requires that same
