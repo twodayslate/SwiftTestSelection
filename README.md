@@ -830,8 +830,13 @@ Warm graph hits explicitly report reuse; when retaining products, a fresh head
 build and capture validation still occur. Unsupported/incomplete primary coverage
 replays that module and explains why. Valid canonical fragments from empty or
 platform-excluded Swift primaries contribute no functions but retain the other
-fragments in their module. Unsupported function-free layouts replay; missing or
-changed sealed files are integrity failures and never silently replay.
+fragments in their module. Function-free fragments may also contain re-exported
+imports, macro declarations, protocols, extensions and witness/dispatch tables.
+Their Swift declarations and table structure are validated within the complete
+canonical header and file-mapping envelope; table evidence is merged with the
+module's other fragments. Unsupported layouts replay only when replay is allowed;
+otherwise diagnostics identify the module, fragment path and rejected layout.
+Missing or changed sealed files are integrity failures and never silently replay.
 
 `analysisEvents` separates build wall time, `captureValidation` (wrapper setup,
 settings and seals), per-module `captureConsumption`, `compilerReplay`,
