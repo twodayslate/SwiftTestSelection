@@ -86,7 +86,7 @@ struct XCTestRuntimeEffects {
     /// thunks forward metatypes. Close their effects only when every project
     /// class has a proven, unrelated XCTest/NSObject root in both revisions.
     /// Unknown parents and alias chains retain coverage.
-    private static func closedValueStorage(_ revisions: [[SwiftSourceSnapshot]]) -> Bool {
+    static func closedValueStorage(_ revisions: [[SwiftSourceSnapshot]]) -> Bool {
         revisions.allSatisfy { files in
             let names = Set(files.flatMap { $0.ownershipDeclaredNames ?? $0.identifierNames ?? [] })
             guard names.isDisjoint(with: ["XCUIApplication", "NSPredicate", "XCTNSPredicateExpectation", "XCTestCase", "NSObject", "XCTest", "Foundation"]),

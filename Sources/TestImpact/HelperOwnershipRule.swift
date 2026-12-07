@@ -413,7 +413,7 @@ extension HelperOwnershipRule {
               let policy = try? headMapping.expanded(head), let historical = try? baseMapping.expanded(base),
               policy == historical
         else { return reject("Both revisions must declare the same reviewed callers and shared-state observers.") }
-        guard sourceEvidence.hasAuditedCallerInputs, sourceEvidence.diagnostics.isEmpty, buildFailure == nil,
+        guard sourceEvidence.hasAuditedCallerInputs, buildFailure == nil,
               let artifact = current.buildArtifact, let build = artifact.headOnlyBuildEvidence, build.matches(artifact),
               build.uncertainty == nil, let evidence = sourceEvidence.runtimeBoundaryEvidence,
               evidence.baseRevision == baseRevision, evidence.headRevision == artifact.revision,
@@ -436,6 +436,17 @@ extension HelperOwnershipRule {
                   let blob = evidence.sourceBlobIDs[path], let file = current.sources[owner + ":" + path]
             else { return false }
             return file.diagnostics.isEmpty && file.sourceBlobIDs?.contains(blob) == true
+        }
+        // A full comparison also diagnoses the absent historical body of a
+        // newly added app source. Its own edit keeps its fallback, but that
+        // proven absence supplies no historical caller of this UI declaration.
+        // Ignore only those exact diagnostics after authenticating ownership
+        // and bytes above; missing existing/UI sources still block the proof.
+        let additionDiagnostics = Set(outsideAdditions.map {
+            "No base source boundary for \($0) at \(baseRevision)"
+        })
+        guard sourceEvidence.diagnostics.allSatisfy(additionDiagnostics.contains) else {
+            return reject("Incomplete Git, build or caller inventory.")
         }
         if let failure = evidence.ownershipValidationFailure(ignoringDocumentation: documentation, confirmedSources: confirmed,
                                                     allowingAdditions: outsideAdditions) { return reject(failure) }

@@ -145,11 +145,17 @@
           "headRevision": "4d05d6f281b34d7b692ca9db6a57efe783ca82d4",
           "headSources": "a47b22e28a75b1c22c2010063206366f8f645484874d449ae07e5edb1e7173e7",
           "ownership": "051146fe5ac9e7d9ef11815bae6e6da548259e06bdd9816b81c51c36a3144545",
-          "version": 2
+          "runnerModules": [
+            "ChainOfCustodyUITests",
+            "SnapshotTesting"
+          ],
+          "version": 3
         },
-        "evidence": "Reviewed original #380 source and SnapshotTesting actor identities/exports and Xcode 27.2 arm64 simulator XCTestCore lifetime, app accessibility, fixture/reset and file-input boundaries as documented in SwiftTestSelection Documentation/Issue101Ownership/380-runtime-review.md; exact SDK and source hashes are in the accompanying capture evidence.",
+        "evidence": "Reviewed original #380 source and SnapshotTesting actor and closed witness identities/conformances/exports and Xcode 27.2 arm64 simulator XCTestCore lifetime, app accessibility, fixture/reset and file-input boundaries as documented in SwiftTestSelection Documentation/Issue101Ownership/380-runtime-review.md; exact SDK and source hashes are in the accompanying capture evidence.",
         "guarantees": [
           "runner-imported-actor-identities-are-authenticated",
+          "runner-imported-witness-identities-and-conformances-are-authenticated",
+          "predicate-block-bindings-cannot-invoke-project-code",
           "callbacks-complete-before-return",
           "application-and-sdk-effects-have-only-declared-state-observers",
           "application-cannot-observe-compared-runner-source-files",
@@ -197,11 +203,17 @@
           "headRevision": "4d05d6f281b34d7b692ca9db6a57efe783ca82d4",
           "headSources": "a47b22e28a75b1c22c2010063206366f8f645484874d449ae07e5edb1e7173e7",
           "ownership": "3960af7c3c84afc5b8923fa5b44ab75cb7edd692b71f2b93b4fd6c0e84261e35",
-          "version": 2
+          "runnerModules": [
+            "ChainOfCustodyUITests",
+            "SnapshotTesting"
+          ],
+          "version": 3
         },
-        "evidence": "Reviewed original #380 source and SnapshotTesting actor identities/exports and Xcode 27.2 arm64 simulator XCTestCore lifetime, app accessibility, fixture/reset and file-input boundaries as documented in SwiftTestSelection Documentation/Issue101Ownership/380-runtime-review.md; exact SDK and source hashes are in the accompanying capture evidence.",
+        "evidence": "Reviewed original #380 source and SnapshotTesting actor and closed witness identities/conformances/exports and Xcode 27.2 arm64 simulator XCTestCore lifetime, app accessibility, fixture/reset and file-input boundaries as documented in SwiftTestSelection Documentation/Issue101Ownership/380-runtime-review.md; exact SDK and source hashes are in the accompanying capture evidence.",
         "guarantees": [
           "runner-imported-actor-identities-are-authenticated",
+          "runner-imported-witness-identities-and-conformances-are-authenticated",
+          "predicate-block-bindings-cannot-invoke-project-code",
           "callbacks-complete-before-return",
           "application-and-sdk-effects-have-only-declared-state-observers",
           "application-cannot-observe-compared-runner-source-files",

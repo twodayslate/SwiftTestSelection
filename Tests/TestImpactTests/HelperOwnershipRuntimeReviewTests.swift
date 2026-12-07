@@ -4,6 +4,407 @@ import Foundation
 import Testing
 @testable import TestImpact
 
+@Test func closedComparisonPruningPreservesInputCallbacksAndUnknownTypes() throws {
+    let equal = "$s6XCTest14XCTAssertEqual___4file4lineyxyKXK_xyKXKSSyXKs12StaticStringVSutSQRzlF"
+    func dependencies(_ arguments: String = "Int", alias: String = "", reviewed: Bool = true,
+                      direct: Bool = true) throws -> Set<String> {
+        let file = SwiftSourceSnapshot.parse("import XCTest\nfunc run() {}\n" + alias, path: "UI.swift", module: "UI")
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [], repositoryModules: ["UI"], formattingExtensions: [],
+            sourceRevisions: [["UI:UI.swift": file], ["UI:UI.swift": file]], reviewedWitnessImports: reviewed, runtimeModules: ["UI"])
+        try #require(inputs.record(base: file, head: file, path: "UI.swift", module: "UI") == nil)
+        var node = FunctionNode(id: "root", module: "UI", name: "run()", regions: [.init(path: "UI.swift", startLine: 2, endLine: 2)],
+            dependencies: [equal, "operand", "message"])
+        node.compilerReferences = node.dependencies; node.receiverGenericCalls = [equal + "\t" + arguments]
+        if !direct { node.compilerReferences?.remove(equal); node.receiverGenericCalls = [] }
+        var graph = DependencyGraph(); graph.compilerImplicitImports = ["UI": []]
+        return inputs.runtimeDependencies(of: node, in: graph)
+    }
+    #expect(try dependencies() == ["operand", "message"])
+    let all: Set<String> = [equal, "operand", "message"]
+    #expect(try dependencies(reviewed: false) == all)
+    #expect(try dependencies("Any") == all)
+    #expect(try dependencies("Custom") == all)
+    #expect(try dependencies(alias: "typealias Int = Custom") == all)
+    // A dispatch-table candidate has no authenticated concrete application at
+    // this caller, even when its SDK spelling names a comparison operation.
+    #expect(try dependencies(direct: false) == all)
+}
+
+@Test func reviewedPredicateBridgeIsExactAndKeepsOtherCallbackAndFileGuards() {
+    let bridge = SDKReceiverContracts.dictionaryFromObjectiveC
+    var thunk = FunctionNode(id: SDKReceiverContracts.predicateBlockThunk, module: "UI", name: "predicate block")
+    thunk.captureModules = ["UI", "Hosted"]; thunk.compilerReferences = [bridge]; thunk.dependencies = [bridge]
+    thunk.receiverGenericCalls = [bridge + "\tString, Any"]; thunk.dynamicCallSignatures = []; thunk.fileOperandCallees = []
+    let inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [], repositoryModules: ["UI"],
+        reviewedWitnessImports: true, runtimeModules: ["UI"])
+    func blocker(_ node: FunctionNode, reviewed: Bool = true) -> String? {
+        let graph = DependencyGraph(functions: [node.id: node], tests: ["UI/Suite/test()": [node.id]])
+        return XCTestSelectorDispatch.compilerBlocker(for: "UI/Suite/test()", graph: graph, noncopyingArrayModules: ["UI"],
+            fileInputs: inputs, reviewedApplicationEffects: reviewed)
+    }
+    #expect(blocker(thunk) == nil)
+    #expect(blocker(thunk, reviewed: false) != nil)
+    for scenario in ["other adapter", "other operand", "missing calls", "missing origins", "other process", "callback", "file read"] {
+        var changed = thunk
+        switch scenario {
+        case "other adapter": changed.id = "other"
+        case "other operand": changed.receiverGenericCalls?.insert(bridge + "\tString, Custom")
+        case "missing calls": changed.receiverGenericCalls = nil
+        case "missing origins": changed.captureModules = nil
+        case "other process": changed.captureModules = ["Hosted"]
+        case "callback": changed.dynamicDeclarations = ["Timer.invalidate"]
+        default: changed.dynamicDeclarations = ["FileManager.contents"]
+        }
+        #expect(blocker(changed) != nil, "\(scenario)")
+    }
+}
+
+@Test func literalPredicateVarargsRequireCompleteBodiesAndHistoricalLiterals() throws {
+    let format = "$sSo11NSPredicateC10FoundationE6format_ABSSh_s7CVarArg_pdtcfC"
+    func blocked(_ body: String, old: String? = nil, extra: String = "", legacy: Bool = false) throws -> Bool {
+        func file(_ body: String) -> SwiftSourceSnapshot {
+            var value = SwiftSourceSnapshot.parse("import XCTest\nfunc run() { \(body) }\n" + extra, path: "UI.swift", module: "UI")
+            if legacy { value.ownershipPredicateAudit?.literalConstructorRegions = nil }
+            return value
+        }
+        let before = file(old ?? body), after = file(body)
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [], repositoryModules: ["UI"],
+            sourceRevisions: [["UI:UI.swift": before], ["UI:UI.swift": after]])
+        try #require(inputs.record(base: before, head: after, path: "UI.swift", module: "UI") == nil)
+        var node = FunctionNode(id: "root", module: "UI", name: "run()", regions: [.init(path: "UI.swift", startLine: 2, endLine: 2)])
+        node.compilerReferences = [format]; node.receiverGenericCalls = []
+        return inputs.hasUnverifiedRuntimeWitness(node, in: .init())
+    }
+    #expect(try !blocked(#"_ = NSPredicate(format: "exists == true")"#))
+    #expect(try !blocked(#"_ = Foundation.NSPredicate(format: "label == %@ OR identifier == %@", "Search", "search")"#))
+    let literal = #"_ = NSPredicate(format: "label == %@", "Search")"#
+    for body in [#"_ = NSPredicate(format: "label == %@", custom)"#,
+                 #"_ = NSPredicate(format: "label == %@", "\(custom)")"#,
+                 #"let constructor = NSPredicate.init(format:_:); _ = NSPredicate(format: "label == %@", "Search")"#,
+                 literal + #"; func nested() { _ = NSPredicate(format: "label == %@", custom) }"#] {
+        #expect(try blocked(body), "\(body)")
+        #expect(try blocked(literal, old: body), "historical: \(body)")
+    }
+    for use in [#"_ = OtherPredicate(format: "label == %@", custom)"#,
+                #"let predicate: OtherPredicate = .init(format: "label == %@", custom)"#,
+                #"let constructor = OtherPredicate.init(format:_:); _ = constructor("label == %@", custom)"#,
+                #"func nested() { _ = OtherPredicate(format: "label == %@", custom) }"#] {
+        let body = literal + "; " + use
+        let alias = "typealias OtherPredicate = NSPredicate"
+        #expect(try blocked(body, extra: alias), "aliased: \(use)")
+        #expect(try blocked(literal, old: body, extra: alias), "historical alias: \(use)")
+    }
+    #expect(try blocked(literal, extra: "typealias NSPredicate = CustomPredicate"))
+    #expect(try blocked(literal, extra: "typealias StringLiteralType = CustomLiteral"))
+    #expect(try blocked(literal, legacy: true))
+}
+
+@Test func aliasedPredicateVarargsRetainSourceReadingEncodingWitnesses() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = "Cases.swift"
+    let source = #"""
+    import XCTest
+    struct Argument: CVarArg {
+        var _cVarArgEncoding: [Int] {
+            _ = try? String(contentsOfFile: #filePath, encoding: .utf8)
+            return [1]
+        }
+    }
+    final class Cases: XCTestCase {
+        func testLiteral() { _ = NSPredicate(format: "label == %@", "Search") }
+        func testDirect() {
+            _ = NSPredicate(format: "exists == true")
+            _ = NSPredicate(format: "label == %d", Argument())
+        }
+        func testAlias() {
+            _ = NSPredicate(format: "exists == true")
+            _ = OtherPredicate(format: "label == %d", Argument())
+        }
+        func testQualifiedAlias() {
+            _ = NSPredicate(format: "exists == true")
+            _ = Namespace.Predicate(format: "label == %d", Argument())
+        }
+    }
+    """#
+    let aliases = "import XCTest\ntypealias OtherPredicate = NSPredicate\nenum Namespace { typealias Predicate = NSPredicate }"
+    let tests = ["Literal", "Direct", "Alias", "QualifiedAlias"].map { "UI/Cases/test" + $0 + "()" }
+    let captured = try boundaryGraph([path: source, "Aliases.swift": aliases], tests: tests, root: root)
+    for current in [captured, try GraphArchive.decode(GraphArchive.encode(captured))] {
+        let evidence = HeadOnlyRuntimeSourceEvidence(baseRevision: "base", headRevision: "head", changedPaths: [path],
+            sourcePaths: [path, "Aliases.swift"], regularSourcePaths: [path, "Aliases.swift"],
+            sourceBlobIDs: Dictionary(uniqueKeysWithValues: try current.sources.map { entry in
+                (String(entry.key.dropFirst(3)), try #require(entry.value.sourceBlobIDs?.first))
+            }), structuralFailure: nil, buildInputPaths: [], archiveBuildInputs: [])
+        var retained: [String: String] = [:]
+        #expect(XCTestSelectorDispatch.blocker(module: "UI", current: current, base: current.sources, evidence: evidence,
+            names: ["oldHelper"], excluded: Set(tests), retainedByRuntime: &retained, reviewedRuntimeTests: Set(tests)) == nil)
+        #expect(Set(retained.keys) == Set(tests.dropFirst()))
+    }
+}
+
+@Test func archivedPredicateLiteralProofsRequireAuthenticatedRefresh() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let path = "Cases.swift", key = "UI:" + path
+    let source = #"""
+    import XCTest
+    typealias OtherPredicate = NSPredicate
+    func literal() { _ = NSPredicate(format: "label == %@", "Search") }
+    func alias(_ custom: any CVarArg) { _ = NSPredicate(format: "exists == true"); _ = OtherPredicate(format: "label == %@", custom) }
+    """#
+    var old = SwiftSourceSnapshot.parse(source, path: path, module: "UI")
+    old.parserVersion = 82
+    // The old inventory incorrectly certified both functions. Its serialized
+    // key must not be accepted as the complete constructor audit.
+    old.ownershipPredicateAudit?.literalConstructorRegions = Set(old.units.filter { $0.kind == "function" }.map(\.region))
+    let json = String(decoding: try JSONEncoder().encode(old), as: UTF8.self)
+        .replacingOccurrences(of: "\"literalConstructorRegions\":", with: "\"literalFormatRegions\":")
+    let legacy = try JSONDecoder().decode(SwiftSourceSnapshot.self, from: Data(json.utf8))
+    func blocked(_ snapshot: SwiftSourceSnapshot, line: Int) throws -> Bool {
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [], repositoryModules: ["UI"])
+        try #require(inputs.record(base: snapshot, head: snapshot, path: path, module: "UI") == nil)
+        var node = FunctionNode(id: "root", module: "UI", name: "run()", regions: [.init(path: path, startLine: line, endLine: line)])
+        node.compilerReferences = ["$sSo11NSPredicateC10FoundationE6format_ABSSh_s7CVarArg_pdtcfC"]
+        node.receiverGenericCalls = []
+        return inputs.hasUnverifiedRuntimeWitness(node, in: .init())
+    }
+    #expect(try blocked(legacy, line: 3))
+    #expect(try blocked(legacy, line: 4))
+    try Data(source.utf8).write(to: root.appendingPathComponent(path))
+    _ = try CommandRunner.run("git", ["init", "-q"], at: root)
+    _ = try CommandRunner.run("git", ["add", path], at: root)
+    _ = try CommandRunner.run("git", ["-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-qm", "source"], at: root)
+    for authenticated in [false, true] {
+        var graph = XcodeTestGraph(targets: [], tests: [])
+        graph.modules = ["UI": "UI"]
+        graph.runtimeInventory = .init(imports: ["UI": []], hosts: [:])
+        graph.sources[key] = legacy
+        if !authenticated { graph.sources[key]?.sourceBlobIDs = ["different"] }
+        graph.mappings = .init(features: [])
+        graph.mappings?.helperOwnershipRules = [.init(target: "UI", source: path, declaration: "literal",
+            callers: ["UI/Cases/testCaller()"], sharedState: [], excluding: ["UI/Cases/testOther()"], rationale: "Fixture")]
+        // An edit elsewhere in the comparison still refreshes this runner file.
+        try graph.refreshLegacyComparisonSyntax(paths: ["Other.swift"], revision: "HEAD", root: root)
+        let refreshed = try #require(graph.sources[key])
+        #expect(try blocked(refreshed, line: 3) == !authenticated)
+        #expect(try blocked(refreshed, line: 4))
+    }
+}
+
+@Test func reviewedValueBridgesRejectSubclassesAliasesAndErasedOperands() throws {
+    let bridge = SDKReceiverContracts.dictionaryFromObjectiveC
+    func verified(_ extra: String = "", old: String? = nil, arguments: String = "String, String", reviewed: Bool = true,
+                  missing: Bool = false) throws -> Set<String> {
+        func file(_ extra: String) -> SwiftSourceSnapshot {
+            var value = SwiftSourceSnapshot.parse("import XCTest\nfunc run() {}\n" + extra, path: "UI.swift", module: "UI")
+            if missing { value.superclasses = nil }
+            return value
+        }
+        let before = file(old ?? extra), after = file(extra)
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [], repositoryModules: ["UI"],
+            sourceRevisions: [["UI:UI.swift": before], ["UI:UI.swift": after]], reviewedWitnessImports: reviewed)
+        try #require(inputs.record(base: before, head: after, path: "UI.swift", module: "UI") == nil)
+        var node = FunctionNode(id: "root", module: "UI", name: "run()", regions: [.init(path: "UI.swift", startLine: 2, endLine: 2)])
+        node.compilerReferences = [bridge]; node.receiverGenericCalls = [bridge + "\t" + arguments]
+        return inputs.verifiedValueBridges(in: node)
+    }
+    #expect(try verified() == [bridge])
+    #expect(try verified(reviewed: false).isEmpty)
+    #expect(try verified(missing: true).isEmpty)
+    for arguments in ["String, Any", "String, Custom", "Self, String", "String"] {
+        #expect(try verified(arguments: arguments).isEmpty, "\(arguments)")
+    }
+    for extra in ["class CustomArray: NSArray {}", "class CustomString: NSString {}", "typealias String = CustomString",
+                  "typealias Parent = NSArray\nclass CustomArray: Parent {}", "@_exported import Unknown"] {
+        #expect(try verified(extra).isEmpty, "\(extra)")
+        #expect(try verified(old: extra).isEmpty, "historical: \(extra)")
+    }
+}
+
+@Test func concreteStringBridgeStillRequiresCompleteSubclassAndBindingProofs() throws {
+    let bridge = SDKReceiverContracts.stringFromObjectiveC
+    func verified(_ extra: String = "", old: String? = nil, reviewed: Bool = true, missing: Bool = false) throws -> Set<String> {
+        func file(_ extra: String) -> SwiftSourceSnapshot {
+            var value = SwiftSourceSnapshot.parse("import XCTest\nfunc run() {}\n" + extra, path: "UI.swift", module: "UI")
+            if missing { value.superclasses = nil }
+            return value
+        }
+        let before = file(old ?? extra), after = file(extra)
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [], repositoryModules: ["UI"],
+            sourceRevisions: [["UI:UI.swift": before], ["UI:UI.swift": after]], reviewedWitnessImports: reviewed)
+        try #require(inputs.record(base: before, head: after, path: "UI.swift", module: "UI") == nil)
+        var node = FunctionNode(id: "root", module: "UI", name: "run()", regions: [.init(path: "UI.swift", startLine: 2, endLine: 2)])
+        node.compilerReferences = [bridge]; node.receiverGenericCalls = []
+        return inputs.verifiedValueBridges(in: node)
+    }
+    #expect(try verified() == [bridge])
+    #expect(try verified(reviewed: false).isEmpty)
+    #expect(try verified(missing: true).isEmpty)
+    for declaration in ["class CustomString: NSString {}", "typealias NSString = CustomString", "typealias String = CustomString"] {
+        #expect(try verified(declaration).isEmpty)
+        #expect(try verified(old: declaration).isEmpty)
+    }
+}
+
+@Test func importedEnumEqualityRequiresExactReviewedForwarderAndBindings() throws {
+    let symbol = "$sSo20XCUIApplicationStateVSQSCSQ2eeoiySbx_xtFZTW"
+    let raw = SDKReceiverContracts.rawRepresentableEquality
+    let path = "UI.swift", key = "UI:UI.swift"
+    func inputs(_ declaration: String = "", reviewed: Bool = true, modules: Set<String>? = ["UI"]) throws -> XCTestSourceFileAccess.RunnerInputs {
+        let file = SwiftSourceSnapshot.parse("import XCTest\nimport ImportedSupport\n" + declaration, path: path, module: "UI")
+        var result = XCTestSourceFileAccess.RunnerInputs(changedPaths: [], repositoryModules: ["UI"],
+            sourceRevisions: [[key: file], [key: file]], reviewedWitnessImports: reviewed, runtimeModules: modules)
+        try #require(result.record(base: file, head: file, path: path, module: "UI") == nil)
+        return result
+    }
+    var node = FunctionNode(id: symbol, module: "UI", name: "imported equality", dependencies: [raw])
+    node.captureModules = ["UI"]; node.compilerReferences = [raw]
+    node.receiverGenericCalls = [raw + "\tXCUIApplication.State"]
+    node.hasModeledDiscoveryInstructions = true; node.stateAccesses = []; node.receiverIndirectErrorEffects = []
+    #expect(try inputs().hasClosedImportedEnumEquality(node))
+    #expect(try !inputs(reviewed: false).hasClosedImportedEnumEquality(node))
+    #expect(try !inputs(modules: nil).hasClosedImportedEnumEquality(node))
+    #expect(try !inputs("typealias XCUIApplication = CustomApplication").hasClosedImportedEnumEquality(node))
+    #expect(try !inputs("extension XCUIApplication { typealias State = CustomState }").hasClosedImportedEnumEquality(node))
+    var waiter = node
+    waiter.id = "$sSo15XCTWaiterResultVSQSCSQ2eeoiySbx_xtFZTW"
+    waiter.receiverGenericCalls = [raw + "\tXCTWaiter.Result"]
+    #expect(try inputs().hasClosedImportedEnumEquality(waiter))
+    #expect(try !inputs("typealias XCTWaiter = CustomWaiter").hasClosedImportedEnumEquality(waiter))
+    #expect(try !inputs("extension XCTWaiter { typealias Result = CustomResult }").hasClosedImportedEnumEquality(waiter))
+    for scenario in ["custom witness", "unknown operand", "custom operand", "missing substitutions", "extra operand", "extra callback",
+                     "missing references", "unknown instructions", "unknown state", "state write", "indirect call", "dynamic call", "uncertainty",
+                     "project source", "other process", "missing origins"] {
+        var changed = node
+        switch scenario {
+        case "custom witness": changed.id = "project-witness"
+        case "unknown operand": changed.receiverGenericCalls = [raw + "\tSelf"]
+        case "custom operand": changed.receiverGenericCalls = [raw + "\tCustomState"]
+        case "missing substitutions": changed.receiverGenericCalls = nil
+        case "extra operand": changed.receiverGenericCalls?.insert(raw + "\tCustomState")
+        case "extra callback": changed.dependencies.insert("callback")
+        case "missing references": changed.compilerReferences = nil
+        case "unknown instructions": changed.hasModeledDiscoveryInstructions = nil
+        case "unknown state": changed.stateAccesses = nil
+        case "state write": changed.stateAccesses = ["state"]
+        case "indirect call": changed.receiverIndirectErrorEffects = ["callback"]
+        case "dynamic call": changed.dynamicDeclarations = ["NSObject.perform"]
+        case "uncertainty": changed.uncertainties = ["unmodeled"]
+        case "project source": changed.regions = [.init(path: path, startLine: 1, endLine: 1)]
+        case "other process": changed.captureModules = ["Hosted"]
+        default: changed.captureModules = nil
+        }
+        #expect(try !inputs().hasClosedImportedEnumEquality(changed), "\(scenario)")
+    }
+}
+
+@Test func reviewedRunnerDispatchKeepsExplicitAndUncertainOrigins() {
+    func dependencies(reviewed: Bool = true, modules: Set<String>? = ["UI", "Support"], references: Set<String>? = ["direct", "callback"]) -> Set<String> {
+        var caller = FunctionNode(id: "root", module: "UI", name: "test()")
+        caller.dependencies = ["direct", "callback", "foreign", "local", "shared", "imported", "legacy", "empty", "external"]
+        caller.compilerReferences = references
+        var graph = DependencyGraph()
+        for (id, origins): (String, Set<String>?) in [
+            ("direct", ["OtherProcess"]), ("callback", ["OtherProcess"]), ("foreign", ["OtherProcess"]),
+            ("local", ["UI"]), ("shared", ["UI", "OtherProcess"]), ("imported", ["Support"]),
+            ("legacy", nil), ("empty", [])
+        ] {
+            var node = FunctionNode(id: id, module: "DisplayOwner", name: id)
+            node.captureModules = origins; graph.functions[id] = node
+        }
+        let inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [], repositoryModules: ["UI"],
+            reviewedWitnessImports: reviewed, runtimeModules: modules)
+        return inputs.runtimeDependencies(of: caller, in: graph)
+    }
+    let all: Set<String> = ["direct", "callback", "foreign", "local", "shared", "imported", "legacy", "empty", "external"]
+    #expect(dependencies() == all.subtracting(["foreign"]))
+    #expect(dependencies(reviewed: false) == all)
+    #expect(dependencies(modules: nil) == all)
+    #expect(dependencies(modules: []) == all)
+    #expect(dependencies(references: nil) == all)
+}
+
+@Test func reviewedBridgeImportsStillRequireCompleteBridgeFreeRunnerSources() {
+    let key = "UI:Tests.swift"
+    func modules(_ extra: String = "", reviewed: Bool = true, missing: Bool = false) -> Set<String> {
+        let ordinary = SwiftSourceSnapshot.parse("import XCTest\nimport ImportedSupport\n@MainActor final class Cases: XCTestCase {}",
+            path: "Tests.swift", module: "UI")
+        var changed = SwiftSourceSnapshot.parse("import XCTest\nimport ImportedSupport\n@MainActor final class Cases: XCTestCase {}\n" + extra,
+            path: "Tests.swift", module: "UI")
+        if missing { changed.helperDeclarationIssues = nil; changed.helperDeclarationsComplete = nil }
+        return XCTestFoundationCallbacks.noncopyingArrayModules(base: [key: ordinary], head: [key: changed], keys: [key],
+            imports: ["UI": ["ImportedSupport"]], reviewedImports: reviewed)
+    }
+    #expect(modules(reviewed: false).isEmpty)
+    #expect(modules() == ["UI"])
+    for declaration in ["struct Payload: Error {}", "typealias Bridge = Swift._ObjectiveCBridgeable",
+                        "protocol Bridge: Foundation.ReferenceConvertible {}", "final class Payload { deinit {} }",
+                        "@UnknownMacro func value() {}", "@_exported import OtherSupport"] {
+        #expect(modules(declaration).isEmpty, "\(declaration)")
+    }
+    #expect(modules(missing: true).isEmpty)
+}
+
+@Test func sharedSDKBridgeOriginsNeedTheReviewedRunnerImportClosure() {
+    func inputs(reviewed: Bool = true, modules: Set<String>? = ["UI", "Support"]) -> XCTestSourceFileAccess.RunnerInputs {
+        .init(changedPaths: [], repositoryModules: ["UI", "Support"], reviewedWitnessImports: reviewed, runtimeModules: modules)
+    }
+    #expect(inputs().verifiesBridgeOrigins(["UI", "OtherProcess"], modules: ["UI", "Support"]))
+    #expect(!inputs(reviewed: false).verifiesBridgeOrigins(["UI", "OtherProcess"], modules: ["UI", "Support"]))
+    #expect(!inputs(modules: nil).verifiesBridgeOrigins(["UI", "OtherProcess"], modules: ["UI", "Support"]))
+    #expect(!inputs().verifiesBridgeOrigins(["UI", "Support"], modules: ["UI"]))
+    #expect(!inputs().verifiesBridgeOrigins(["OtherProcess"], modules: ["UI", "Support"]))
+    #expect(!inputs().verifiesBridgeOrigins(nil, modules: ["UI", "Support"]))
+    #expect(!inputs().verifiesBridgeOrigins([], modules: ["UI", "Support"]))
+}
+
+@Test func reviewedWitnessImportsPreserveClosedTypesAndLocalBindings() throws {
+    let equal = "$s6XCTest14XCTAssertEqual___4file4lineyxyKXK_xyKXKSSyXKs12StaticStringVSutSQRzlF"
+    let key = "UI:Tests.swift"
+    func blocked(reviewed: Bool, arguments: String = "XCTWaiter.Result", base: String = "", head: String = "",
+                 calls: Bool = true, inventory: Bool = true, implicit: Set<String>? = ["ImportedSupport"]) throws -> Bool {
+        func snapshot(_ extra: String) -> SwiftSourceSnapshot {
+            var result = SwiftSourceSnapshot.parse("import XCTest\nimport ImportedSupport\nfunc test() {}\n" + extra,
+                path: "Tests.swift", module: "UI")
+            if !inventory {
+                for index in result.units.indices { result.units[index].receiverUnsupportedImports = nil }
+            }
+            return result
+        }
+        let before = snapshot(base), after = snapshot(head)
+        let revisions = [[key: before], [key: after]]
+        let formatting = XCTestSourceFileAccess.RunnerInputs.formattingExtensionTypes(in: revisions, runnerKeys: [key],
+            reviewedWitnessImports: reviewed)
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [], repositoryModules: ["UI"],
+            formattingExtensions: formatting, sourceRevisions: revisions, reviewedWitnessImports: reviewed)
+        try #require(inputs.record(base: before, head: after, path: "Tests.swift", module: "UI") == nil)
+        var node = FunctionNode(id: "test", module: "UI", name: "test()",
+            regions: [.init(path: "Tests.swift", startLine: 3, endLine: 3)])
+        node.compilerReferences = [equal]
+        node.receiverGenericCalls = calls ? [equal + "\t" + arguments] : nil
+        var graph = DependencyGraph(functions: [node.id: node])
+        graph.compilerImplicitImports = implicit.map { ["UI": $0] }
+        return inputs.hasUnverifiedRuntimeWitness(node, in: graph)
+    }
+    #expect(try blocked(reviewed: false))
+    #expect(try !blocked(reviewed: true))
+    for arguments in ["Any", "CustomValue", "Foreign.XCTWaiter.Result", "Array<CustomValue>"] {
+        #expect(try blocked(reviewed: true, arguments: arguments), "\(arguments)")
+    }
+    for declaration in ["typealias XCTWaiter = ForeignWaiter", "struct XCTWaiter {}",
+                        "extension XCTWaiter.Result: @retroactive TextOutputStreamable {}",
+                        "@_exported import OtherSupport"] {
+        #expect(try blocked(reviewed: true, base: declaration), "base: \(declaration)")
+        #expect(try blocked(reviewed: true, head: declaration), "head: \(declaration)")
+    }
+    #expect(try blocked(reviewed: true, calls: false))
+    #expect(try blocked(reviewed: true, inventory: false))
+    #expect(try blocked(reviewed: true, implicit: nil))
+}
+
 @Test func reviewedActorImportsDoNotWaiveOtherDeclarationOrLifetimeChecks() {
     func blocker(_ body: String, reviewed: Bool, cleanup: Bool = false, queries: Bool = false) -> String? {
         let source = SwiftSourceSnapshot.parse("import UnknownPackage\n@MainActor final class Example {\n" + body + "\n}",
@@ -61,12 +462,13 @@ import Testing
     scoped.runtimeBoundaryEvidence = .init(baseRevision: "different-base", headRevision: "head", changedPaths: ["UI.swift"],
         sourcePaths: ["UI.swift"], regularSourcePaths: ["UI.swift"], sourceBlobIDs: [:], buildInputPaths: [])
     #expect(try context(graph, scoped) != expected)
-    for scenario in ["head bytes", "base bytes", "runtime", "compiler effects", "lifecycle", "scope", "build flags", "compiler inputs", "missing binding", "missing source"] {
+    for scenario in ["head bytes", "base bytes", "runtime", "runner imports", "compiler effects", "lifecycle", "scope", "build flags", "compiler inputs", "missing binding", "missing source"] {
         var current = graph, old = source, scope = policy
         switch scenario {
         case "head bytes": current.sources["UI:UI.swift"] = .parse("func value() { /* changed */ }", path: "UI.swift", module: "UI")
         case "base bytes": old.base["UI:UI.swift"] = .parse("func other() {}", path: "UI.swift", module: "UI")
         case "runtime": current.buildArtifact?.simulatorRuntimes = "other"
+        case "runner imports": current.runtimeInventory = .init(imports: ["UI": ["Other"], "Other": []], hosts: [:])
         case "compiler effects": current.dependencies?.functions["root"]?.dependencies.insert("new-external")
         case "lifecycle": current.dependencies?.tests[current.tests[0]]?.insert("new-lifecycle")
         case "scope": scope.rule.sharedState = [.init(name: "changed state", observers: ["UI/Suite"])]
@@ -85,6 +487,11 @@ import Testing
         var invalid = review; invalid.guarantees = guarantees
         #expect(!invalid.matches(expected))
     }
+    var oldReview = review
+    oldReview.guarantees.removeAll { $0 == "runner-imported-witness-identities-and-conformances-are-authenticated" }
+    #expect(!oldReview.matches(expected))
+    oldReview = review; oldReview.context.version = 2
+    #expect(!oldReview.matches(expected))
     var empty = review; empty.evidence = "  "
     #expect(!empty.matches(expected))
 

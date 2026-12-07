@@ -41,6 +41,9 @@ enum XCTestPredicateDispatch {
         var requiredMethods: Set<ValueMethod> = []
         var markerBindings: [String: String] = [:]
         var defaultedFormatFunctions: [String: [Parameters]] = [:]
+        /// Functions whose every possible predicate-format call is an immediate
+        /// SDK constructor with literal varargs. Nil predates the alias-complete audit.
+        var literalConstructorRegions: Set<SourceRegion>? = nil
     }
 
     struct ValueMethod: Codable, Hashable, Sendable {
@@ -487,9 +490,54 @@ enum XCTestPredicateDispatch {
         return true
     }
 
+    private static func literalConstructorRegions(in identifiers: [String: [TokenSyntax]], locations: SourceLocationConverter,
+                                                  path: String) -> Set<SourceRegion> {
+        var functions: [SyntaxIdentifier: FunctionDeclSyntax] = [:], invalid = Set<SyntaxIdentifier>()
+        // A type alias or contextual .init has no NSPredicate token at the call.
+        // Every format label/reference must therefore participate in the proof
+        // before a function-wide exemption can cover its compiled initializer.
+        let formatUses = (identifiers["format"] ?? []).filter {
+            $0.parent?.as(LabeledExprSyntax.self)?.label?.id == $0.id || $0.parent?.is(DeclNameArgumentSyntax.self) == true
+        }
+        for token in (identifiers["NSPredicate"] ?? []) + formatUses {
+            var owners: [FunctionDeclSyntax] = [], ancestor = token.parent
+            while let node = ancestor {
+                if let function = node.as(FunctionDeclSyntax.self) { owners.append(function); functions[function.id] = function }
+                ancestor = node.parent
+            }
+            guard !owners.isEmpty else { continue }
+            var call: FunctionCallExprSyntax?
+            if let argument = token.parent?.as(LabeledExprSyntax.self), argument.label?.id == token.id {
+                call = argument.parent?.parent?.as(FunctionCallExprSyntax.self)
+            } else if let reference = token.parent?.as(DeclReferenceExprSyntax.self) {
+                let member = reference.parent?.as(MemberAccessExprSyntax.self)
+                let expression = member.map(Syntax.init) ?? Syntax(reference)
+                if let candidate = expression.parent?.as(FunctionCallExprSyntax.self), candidate.calledExpression.id == expression.id {
+                    call = candidate
+                }
+            }
+            let valid = call.map { call in
+                ["NSPredicate", "Foundation.NSPredicate"].contains(call.calledExpression.trimmedDescription) &&
+                call.trailingClosure == nil && call.additionalTrailingClosures.isEmpty &&
+                call.arguments.first?.label?.text == "format" &&
+                call.arguments.enumerated().allSatisfy { index, argument in
+                    guard index == 0 || argument.label == nil,
+                          let literal = argument.expression.as(StringLiteralExprSyntax.self) else { return false }
+                    return literal.segments.allSatisfy { $0.is(StringSegmentSyntax.self) }
+                }
+            } ?? false
+            if !valid { invalid.formUnion(owners.map(\.id)) }
+        }
+        return Set(functions.filter { !invalid.contains($0.key) }.values.map {
+            .init(path: path, startLine: locations.location(for: $0.positionAfterSkippingLeadingTrivia).line,
+                  endLine: locations.location(for: $0.endPositionBeforeTrailingTrivia).line)
+        })
+    }
+
     static func evidence(in identifiers: [String: [TokenSyntax]], tree: SourceFileSyntax,
                          locations: SourceLocationConverter, path: String) -> Evidence? {
         var evidence = Evidence()
+        evidence.literalConstructorRegions = literalConstructorRegions(in: identifiers, locations: locations, path: path)
         evidence.applicationFactories = applicationFactories(in: identifiers)
         recordValueMethods(in: identifiers, tree: tree, evidence: &evidence)
         // A declaration alone performs no dispatch. Bind ordinary Swift calls and

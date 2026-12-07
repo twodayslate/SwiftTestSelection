@@ -11,6 +11,8 @@ public struct HelperOwnershipRuntimeReview: Codable, Equatable, Sendable {
 
     public static let requiredGuarantees = [
         "runner-imported-actor-identities-are-authenticated",
+        "runner-imported-witness-identities-and-conformances-are-authenticated",
+        "predicate-block-bindings-cannot-invoke-project-code",
         "callbacks-complete-before-return",
         "application-and-sdk-effects-have-only-declared-state-observers",
         "application-cannot-observe-compared-runner-source-files",
@@ -28,7 +30,7 @@ public struct HelperOwnershipRuntimeReview: Codable, Equatable, Sendable {
 /// the proposed exclusions. Changing a caller, lifecycle root, external symbol
 /// or source file invalidates the review.
 public struct HelperOwnershipRuntimeContext: Codable, Equatable, Sendable {
-    public var version = 2
+    public var version = 3
     public var baseRevision: String
     public var headRevision: String
     public var baseSources: String
@@ -38,6 +40,7 @@ public struct HelperOwnershipRuntimeContext: Codable, Equatable, Sendable {
     public var buildContext: String
     public var compilerInputs: String
     public var compiledTests: [String: String]
+    public var runnerModules: [String]? = nil
 
     static func capture(current: XcodeTestGraph, source: XcodeHeadOnlySources,
                         tests: Set<String>, policy: ExpandedOwnership) -> Self? {
@@ -94,6 +97,7 @@ public struct HelperOwnershipRuntimeContext: Codable, Equatable, Sendable {
                      baseSources: base, headSources: head, changedPaths: evidence.changedPaths.sorted(),
                      ownership: HelperBindingContracts.digest(scope),
                      buildContext: HelperFormattingContracts.buildContext(current),
-                     compilerInputs: binding.fingerprint, compiledTests: compiled)
+                     compilerInputs: binding.fingerprint, compiledTests: compiled,
+                     runnerModules: current.runtimeInventory?.importedModules(from: [module])?.sorted())
     }
 }

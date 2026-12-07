@@ -349,6 +349,9 @@ enum XCTestSourceFileAccess {
         private var comparisonShadows: Set<String>? = []
         private let formattingExtensions: Set<String>?
         private let typeRevisions: [[String: OwnershipTypeIndex]]
+        private let reviewedWitnessImports: Bool
+        private let runtimeModules: Set<String>?
+        private let closedValueStorage: Bool
         private static let formattingProtocols: Set<String> = [
             "TextOutputStreamable", "CustomStringConvertible", "CustomDebugStringConvertible", "CustomReflectable"
         ]
@@ -357,10 +360,15 @@ enum XCTestSourceFileAccess {
         var repositoryModules: Set<String>
 
         init(changedPaths: Set<String>, repositoryModules: Set<String>, formattingExtensions: Set<String>? = nil,
-             sourceRevisions: [[String: SwiftSourceSnapshot]] = []) {
+             sourceRevisions: [[String: SwiftSourceSnapshot]] = [], reviewedWitnessImports: Bool = false,
+             runtimeModules: Set<String>? = nil) {
             self.changedPaths = changedPaths
             self.repositoryModules = repositoryModules
             self.formattingExtensions = formattingExtensions
+            self.reviewedWitnessImports = reviewedWitnessImports
+            self.runtimeModules = runtimeModules
+            closedValueStorage = sourceRevisions.count == 2 && sourceRevisions.allSatisfy { !$0.isEmpty } &&
+                XCTestRuntimeEffects.closedValueStorage(sourceRevisions.map { Array($0.values) })
             typeRevisions = sourceRevisions.map { revision in
                 Dictionary(grouping: revision.keys) { String($0.prefix { $0 != ":" }) }.mapValues { keys in
                     OwnershipTypeIndex(keys.compactMap { revision[$0] }, module: String(keys[0].prefix { $0 != ":" }))
@@ -368,11 +376,78 @@ enum XCTestSourceFileAccess {
             }
         }
 
-        static func formattingExtensionTypes(in revisions: [[String: SwiftSourceSnapshot]], runnerKeys: Set<String>) -> Set<String>? {
+        /// Shared SDK thunks merge captures from independent test processes.
+        /// Only a complete, reviewed runner import closure can separate them.
+        /// Missing origins or a bridge-capable module in this runner still fail.
+        func verifiesBridgeOrigins(_ origins: Set<String>?, modules: Set<String>) -> Bool {
+            guard let origins, !origins.isEmpty else { return false }
+            let active = reviewedWitnessImports ? runtimeModules.map(origins.intersection) ?? origins : origins
+            return !active.isEmpty && active.isSubset(of: modules)
+        }
+
+        /// Dispatch tables are merged across all captured processes. A complete
+        /// reviewed import inventory can discard candidates contributed only by
+        /// another process. Explicit references (including escaped callbacks)
+        /// always survive, even when the callee was captured elsewhere.
+        func runtimeDependencies(of node: FunctionNode, in graph: DependencyGraph) -> Set<String> {
+            guard reviewedWitnessImports, let runtimeModules, !runtimeModules.isEmpty,
+                  let references = node.compilerReferences else { return node.dependencies }
+            let closedComparisons = !hasUnverifiedRuntimeWitness(node, in: graph)
+            return node.dependencies.filter { id in
+                // The verified substitutions close these SDK value/collection
+                // witnesses. Walking an uninstantiated serialized body would
+                // expand its generic dispatch to unrelated conformances. Input
+                // producers and callback references remain caller dependencies.
+                if closedComparisons && references.contains(id) && SDKReceiverContracts.consumesComparisonWitness(id) { return false }
+                if references.contains(id) { return true }
+                guard let origins = graph.functions[id]?.captureModules, !origins.isEmpty else { return true }
+                return !origins.isDisjoint(with: runtimeModules)
+            }
+        }
+
+        func hasClosedImportedEnumEquality(_ node: FunctionNode) -> Bool {
+            guard reviewedWitnessImports, let runtimeModules, !runtimeModules.isEmpty,
+                  let operand = SDKReceiverContracts.importedEnumEqualityWitnesses[node.id],
+                  comparisonShadows?.isDisjoint(with: operand.split(separator: ".").map(String.init)) == true,
+                  let origins = node.captureModules, !origins.isDisjoint(with: runtimeModules),
+                  node.regions.isEmpty, node.dynamicDeclarations.isEmpty, node.uncertainties.isEmpty,
+                  node.hasModeledDiscoveryInstructions == true, node.stateAccesses == [],
+                  node.receiverIndirectErrorEffects == [],
+                  node.compilerReferences == [SDKReceiverContracts.rawRepresentableEquality],
+                  node.dependencies == node.compilerReferences,
+                  node.receiverGenericCalls == [SDKReceiverContracts.rawRepresentableEquality + "\t" + operand] else { return false }
+            return true
+        }
+
+        func verifiedValueBridges(in node: FunctionNode) -> Set<String> {
+            guard reviewedWitnessImports, closedValueStorage, let calls = node.receiverGenericCalls,
+                  let shadows = comparisonShadows, !node.regions.isEmpty,
+                  node.regions.allSatisfy({ comparisonSources.contains($0.path) }) else { return [] }
+            return Set((node.compilerReferences ?? []).filter { symbol in
+                // The concrete String bridge has no generic substitutions.
+                // Its NSString operand still needs the complete, two-revision
+                // proof excluding project Foundation storage subclasses.
+                if symbol == SDKReceiverContracts.stringFromObjectiveC {
+                    return shadows.isDisjoint(with: ["String", "NSString", "Swift", "Foundation"])
+                }
+                guard symbol.contains("BridgeFromObjectiveC"), SDKReceiverContracts.generic.contains(symbol) else { return false }
+                let prefix = symbol + "\t"
+                let arguments = calls.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
+                return !arguments.isEmpty && arguments.allSatisfy { arguments in
+                    guard let names = SDKReceiverContracts.closedCollectionBridgeTypes(arguments, for: symbol) else { return false }
+                    return names.allSatisfy { $0.split(separator: ".").allSatisfy { !shadows.contains(String($0)) } }
+                }
+            })
+        }
+
+        static func formattingExtensionTypes(in revisions: [[String: SwiftSourceSnapshot]], runnerKeys: Set<String>,
+                                             reviewedWitnessImports: Bool = false) -> Set<String>? {
             var owners = Set<String>()
             for revision in revisions {
                 let runner = revision.filter { runnerKeys.contains($0.key) }
-                guard runner.values.allSatisfy({ $0.units.allSatisfy { $0.receiverUnsupportedImports?.isEmpty == true } }) else { return nil }
+                guard runner.values.allSatisfy({ $0.units.allSatisfy {
+                    $0.receiverUnsupportedImports.map { reviewedWitnessImports || $0.isEmpty } == true
+                } }) else { return nil }
                 guard runner.values.contains(where: { $0.identifierNames?.isDisjoint(with: formattingProtocols) != true }) else { continue }
                 let modules = Dictionary(grouping: runner.keys) { String($0.prefix { $0 != ":" }) }
                 for (module, keys) in modules {
@@ -530,14 +605,16 @@ enum XCTestSourceFileAccess {
                     comparisonShadows?.formUnion(Self.dictionaryViewShadows(names, in: source, index: index))
                 } else { comparisonShadows = nil }
             }
-            if snapshots.allSatisfy({ $0.units.allSatisfy { $0.receiverUnsupportedImports?.isEmpty == true } }) {
+            if snapshots.allSatisfy({ $0.units.allSatisfy {
+                $0.receiverUnsupportedImports.map { reviewedWitnessImports || $0.isEmpty } == true
+            } }) {
                 comparisonSources.insert(path)
                 if let base, head.receiverPhysicalLocations == true, base.receiverPhysicalLocations == true {
                     let historical = Dictionary(grouping: base.units, by: \.key)
                     for unit in head.units where unit.kind == "function" {
                         guard let peers = historical[unit.key], peers.count == 1, let old = peers.first,
-                              Self.hasOnlyEmptyPredicateFormats(unit, in: head),
-                              Self.hasOnlyEmptyPredicateFormats(old, in: base) else { continue }
+                              Self.hasOnlyClosedPredicateFormats(unit, in: head),
+                              Self.hasOnlyClosedPredicateFormats(old, in: base) else { continue }
                         emptyPredicateFormats[path, default: []].insert(unit.region)
                     }
                 }
@@ -618,7 +695,9 @@ enum XCTestSourceFileAccess {
             }
         }
 
-        private static func hasOnlyEmptyPredicateFormats(_ unit: SourceUnit, in source: SwiftSourceSnapshot) -> Bool {
+        private static func hasOnlyClosedPredicateFormats(_ unit: SourceUnit, in source: SwiftSourceSnapshot) -> Bool {
+            if source.helperImportsLocal == true,
+               source.ownershipPredicateAudit?.literalConstructorRegions?.contains(unit.region) == true { return true }
             // Reuse the authenticated call-arity inventory. A bare initializer
             // reference or another format call cannot authenticate an SDK
             // varargs invocation merely because one empty constructor exists.
@@ -641,7 +720,8 @@ enum XCTestSourceFileAccess {
                 guard SDKReceiverContracts.consumesRuntimeWitness(symbol) else { return false }
                 if verifiedBridges.contains(symbol) { return false }
                 if symbol.hasPrefix("$sSo11NSPredicateC10FoundationE6format"),
-                   comparisonShadows?.contains("NSPredicate") == false, !node.regions.isEmpty,
+                   comparisonShadows?.isDisjoint(with: ["NSPredicate", "Foundation", "StringLiteralType", "Swift"]) == true,
+                   !node.regions.isEmpty,
                    node.regions.allSatisfy({ region in
                        emptyPredicateFormats[region.path]?.contains { owner in
                            owner.startLine <= region.startLine && region.endLine <= owner.endLine
@@ -658,7 +738,7 @@ enum XCTestSourceFileAccess {
                 shadows = []
             } else {
                 guard let comparisonShadows, let imports = graph.compilerImplicitImports?[node.module],
-                      imports.isSubset(of: SDKTestHelperSyntax.trustedCallerModules), !node.regions.isEmpty,
+                      (reviewedWitnessImports || imports.isSubset(of: SDKTestHelperSyntax.trustedCallerModules)), !node.regions.isEmpty,
                       node.regions.allSatisfy({ comparisonSources.contains($0.path) }) else { return true }
                 shadows = comparisonShadows
             }

@@ -8,6 +8,18 @@ import Foundation
 /// Generic operations additionally require compiler-captured substitutions;
 /// protocol dispatch on an arbitrary user type is not a trusted primitive.
 enum SDKReceiverContracts {
+    /// Importer-synthesized equality forwards to Swift's RawRepresentable
+    /// implementation. These exact SDK enums have integer RawValue witnesses;
+    /// arbitrary project RawRepresentable conformances do not qualify.
+    static let importedEnumEqualityWitnesses: [String: String] = [
+        "$sSo20XCUIApplicationStateVSQSCSQ2eeoiySbx_xtFZTW": "XCUIApplication.State",
+        "$sSo15XCTWaiterResultVSQSCSQ2eeoiySbx_xtFZTW": "XCTWaiter.Result"
+    ]
+    static let rawRepresentableEquality = "$ss2eeoiySbx_xtSYRzSQ8RawValueRpzlF"
+    static let predicateBlockThunk = "$sypSgSDySSypGSgSbIegngd_yXlSgSo12NSDictionaryCSgSbIeyByyd_TR"
+    static let dictionaryFromObjectiveC = "$sSD10FoundationE36_unconditionallyBridgeFromObjectiveCySDyxq_GSo12NSDictionaryCSgFZ"
+    static let arrayFromObjectiveC = "$sSa10FoundationE36_unconditionallyBridgeFromObjectiveCySayxGSo7NSArrayCSgFZ"
+    static let stringFromObjectiveC = "$sSS10FoundationE36_unconditionallyBridgeFromObjectiveCySSSo8NSStringCSgFZ"
     static let objectBridge = "$ss27_bridgeAnythingToObjectiveCyyXlxlF"
     static let arrayBridge = "$sSa10FoundationE19_bridgeToObjectiveCSo7NSArrayCyF"
     static let unreachableNil = "@unreachable-literal-nil"
@@ -339,7 +351,7 @@ enum SDKReceiverContracts {
              "$ss4dump", "$ss6MirrorV10reflecting"].contains(where: symbol.hasPrefix)
     }
 
-    static let comparisonBindingNames = bindingNames.union(nestedBindingNames).union(["ArraySlice", "ContiguousArray", "SystemRandomNumberGenerator", "Swift"])
+    static let comparisonBindingNames = bindingNames.union(nestedBindingNames).union(["ArraySlice", "ContiguousArray", "SystemRandomNumberGenerator", "Swift", "Foundation", "StringLiteralType", "NSString"])
     static let dictionaryViewNames: Set<String> = ["Keys", "Values"]
 
     private static func collectionTypeNames(_ arguments: String, for symbol: String, witness: CollectionWitness,
@@ -570,6 +582,13 @@ enum SDKReceiverContracts {
     }
 
     static func typeNames(_ arguments: String) -> Set<String>? { parsedTypes(arguments)?.names }
+
+    static func closedCollectionBridgeTypes(_ arguments: String, for symbol: String) -> Set<String>? {
+        let count = symbol == dictionaryFromObjectiveC ? 2 : symbol == arrayFromObjectiveC ? 1 : 0
+        guard count > 0, let types = parsedTypes(arguments), types.parameters.count == count,
+              types.parameters.allSatisfy(closedBridge) else { return nil }
+        return types.names
+    }
 
     /// Split only at the outer type level, respecting SIL function arrows.
     private static func typeComponents(_ text: Substring, separatedBy separator: Character = ",") -> [Substring]? {

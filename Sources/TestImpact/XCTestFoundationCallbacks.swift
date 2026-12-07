@@ -206,19 +206,26 @@ enum XCTestFoundationCallbacks {
     /// rule out project bridging and element destruction, including aliases
     /// and refining protocols. Erased element releases can hide deinitializers.
     static func noncopyingArrayModules(base: [String: SwiftSourceSnapshot], head: [String: SwiftSourceSnapshot],
-                                      keys: Set<String>, imports: [String: Set<String>]?) -> Set<String> {
+                                      keys: Set<String>, imports: [String: Set<String>]?, reviewedImports: Bool = false) -> Set<String> {
         let bridgingProtocols: Set<String> = ["_ObjectiveCBridgeable", "ReferenceConvertible", "Error", "LocalizedError",
             "CustomNSError", "RecoverableError", "_ObjectiveCBridgeableError", "_BridgedNSError", "_BridgedStoredNSError"]
         let modules = Dictionary(grouping: keys) { String($0.prefix { $0 != ":" }) }
         let verified = Set<String>(modules.compactMap { module, files in
-            guard imports?[module]?.isSubset(of: SDKTestHelperSyntax.trustedCallerModules) == true,
+            guard imports?[module].map({ reviewedImports || $0.isSubset(of: SDKTestHelperSyntax.trustedCallerModules) }) == true,
                   files.allSatisfy({ key in
                       [base[key], head[key]].allSatisfy { source in
-                          guard let source, source.helperImportsLocal == true, source.helperDeclarationsComplete == true,
+                          guard let source, source.helperImportsLocal == true,
+                                source.helperDeclarationsComplete == true || (reviewedImports &&
+                                    source.helperDeclarationIssues?.isEmpty == false &&
+                                    source.helperDeclarationIssues?.allSatisfy({
+                                        $0.kind == "unresolved-global-actor" && ["@MainActor", "@Swift.MainActor"].contains($0.spelling)
+                                    }) == true),
                                 let names = source.identifierNames, names.isDisjoint(with: bridgingProtocols),
                                 let members = source.dispatchMembers,
                                 !members.contains(where: { $0.hasSuffix(".deinit") }) else { return false }
-                          return source.units.allSatisfy { $0.receiverUnsupportedImports?.isEmpty == true }
+                          return source.units.allSatisfy {
+                              $0.receiverUnsupportedImports.map { reviewedImports || $0.isEmpty } == true
+                          }
                       }
                   }) else { return nil }
             return module
@@ -228,7 +235,8 @@ enum XCTestFoundationCallbacks {
         return verified.count == modules.count ? verified : []
     }
 
-    static func mayInvokeCallback(_ node: FunctionNode, verifiedCodingSites sites: Set<String>, noncopyingArrays: Bool = false) -> Bool {
+    static func mayInvokeCallback(_ node: FunctionNode, verifiedCodingSites sites: Set<String>, noncopyingArrays: Bool = false,
+                                  reviewedBridges: Set<String> = []) -> Bool {
         if !node.dynamicDeclarations.isDisjoint(with: callbacks) { return true }
         // Operators such as Measurement.== and < lower to protocol witnesses,
         // losing the Foundation owner in the declaration. Inspect their
@@ -263,7 +271,8 @@ enum XCTestFoundationCallbacks {
             if coders[decl] != nil, !verifiedCoder(decl, node: node, sites: sites) { return true }
         }
         return (node.compilerReferences ?? node.dependencies).contains { symbol in
-            ownedCallbackReference(symbol) || coreFoundationCallback(symbol) || errorBridgeSymbols.contains(where: symbol.hasPrefix) ||
+            if reviewedBridges.contains(symbol) { return false }
+            return ownedCallbackReference(symbol) || coreFoundationCallback(symbol) || errorBridgeSymbols.contains(where: symbol.hasPrefix) ||
                 // Bridging NSString/NSData/etc. into Swift can enter a
                 // subclass's primitive getters inside Foundation. The result
                 // being a Swift value does not close the input object's type.
