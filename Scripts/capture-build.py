@@ -19,6 +19,9 @@ import sys
 import time
 import re
 
+sys.path.insert(0, str(Path(__file__).parent / 'Experimental'))
+from capture_inputs import macro_input_snapshot
+
 
 def validate_xcodebuild_arguments(arguments):
     reserved = {
@@ -188,6 +191,7 @@ def build(args, session):
     command += additional
     settings_path = session / 'settings.json'
     settings = subprocess.check_output(command + ['-showBuildSettings', '-json'], cwd=root, env=env)
+    macro_inputs = macro_input_snapshot(root, args.derived_data)
     helper_files = [Path(__file__), prepare, prepare.with_name('capture_swiftc.py'), prepare.with_name('capture_inputs.py')]
     helper_identity = hashlib.sha256(json.dumps({p.name: digest(p) for p in helper_files}, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     identity = dict(helper=helper_identity, tree=tree, context=args.context, toolchain=toolchain, settings=hashlib.sha256(settings).hexdigest(), command=command,
@@ -195,6 +199,9 @@ def build(args, session):
     seal_path = session / 'build.json'
     previous = json.loads(seal_path.read_text()) if seal_path.exists() else {}
     compatible = previous.get('root') == str(root) and all(previous.get('inputIdentity', {}).get(k) == identity[k] for k in ['helper', 'toolchain', 'settings', 'command', 'context', 'xcodebuildArguments'])
+    # An incremental compiler can skip macro expansion after an external input
+    # change. Never bless those old products with a new resource snapshot.
+    compatible = compatible and previous.get('macroInputs') == macro_inputs
     if had_build and not compatible:
         raise ValueError('No compatible complete compiler inventory; use fresh DerivedData for a new or incompatible session')
     # Invalidate the old seal before the first build mutation, including failures.
@@ -208,6 +215,8 @@ def build(args, session):
     if result.returncode: raise ValueError('Build failed; complete log retained at ' + str(log_path))
     if tree != source_identity() or (not exported and revision != output(['git', 'rev-parse', 'HEAD'], cwd=root).strip()):
         raise ValueError('Source changed during build')
+    if macro_inputs != macro_input_snapshot(root, args.derived_data):
+        raise ValueError('Declared macro package/resource inputs changed during build')
     if settings != subprocess.check_output(command + ['-showBuildSettings', '-json'], cwd=root, env=env):
         raise ValueError('Build settings changed during build')
     log = log_path.read_text()
@@ -243,7 +252,8 @@ def build(args, session):
     seal = dict(schemaVersion=1, root=str(root), revision=revision, toolchain=toolchain,
                 sourceExportDigest=export_digest, helperIdentity=helper_identity, buildSeconds=build_seconds,
                 buildLogDigest=digest(log_path), buildSettingsDigest=digest(settings_path),
-                products=products, manifests=manifests, inventory=inventory, drivers=drivers, inputIdentity=identity)
+                products=products, manifests=manifests, inventory=inventory, drivers=drivers, inputIdentity=identity,
+                macroInputs=macro_inputs)
     atomic(seal_path, seal)
     print(json.dumps(dict(silCapture=str(session), buildLog=str(log_path), buildSettings=str(settings_path), revision=revision), indent=2))
 

@@ -9,14 +9,15 @@ struct XcodeFreshExtractionInputs {
     let imports: [String: [String]]
     let sources: [String: String]
 
-    static func read(log: String, source: URL) throws -> Self {
+    static func read(log: String, source: URL, captured: CapturedSIL? = nil) throws -> Self {
+        try captured?.validateFiles()
         let sources = try ArtifactFiles.sourceInputs(log: log, directory: source)
-        let (files, imports) = try HelperBindingBuildEvidence.compilerInputs(log: log, source: source)
+        let (files, imports) = try HelperBindingBuildEvidence.compilerInputs(log: log, source: source, captured: captured)
         return .init(files: files, imports: imports, sources: sources)
     }
 
-    func validate(log: String, source: URL) throws {
-        let current = try Self.read(log: log, source: source)
+    func validate(log: String, source: URL, captured: CapturedSIL? = nil) throws {
+        let current = try Self.read(log: log, source: source, captured: captured)
         guard files == current.files, imports == current.imports, sources == current.sources else {
             throw ImpactError("Compiler inputs changed during fresh extraction")
         }

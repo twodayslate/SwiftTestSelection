@@ -56,6 +56,23 @@ import Testing
     let capture = try load()
     #expect(capture.diagnostics.isEmpty)
     #expect(try capture.parse(module: "M", sourceRoot: root)?.functions["a"] != nil)
+    // Loaded binary bytes belong to the frontend journal, independently of
+    // whether this consumer supplied the access contract needed for inventory.
+    let originalJournal = try Data(contentsOf: manifest), originalSeal = try Data(contentsOf: sealPath)
+    let resolvedBinary = try #require(realpath(product.path, nil)); defer { free(resolvedBinary) }
+    let binaryPath = String(cString: resolvedBinary)
+    var withPlugin = complete
+    withPlugin["pluginBinaries"] = [binaryPath: try ArtifactFiles.digest(product)]
+    try JSONSerialization.data(withJSONObject: withPlugin).write(to: manifest)
+    seal["manifests"] = ["job/manifest.json": try ArtifactFiles.digest(manifest)]
+    #expect(try load().pluginBinaries[binaryPath] == ArtifactFiles.digest(product))
+    withPlugin["pluginBinaries"] = [binaryPath: "stale-plugin-bytes"]
+    try JSONSerialization.data(withJSONObject: withPlugin).write(to: manifest)
+    seal["manifests"] = ["job/manifest.json": try ArtifactFiles.digest(manifest)]
+    #expect(throws: (any Error).self) { try load() }
+    try originalJournal.write(to: manifest)
+    seal["manifests"] = ["job/manifest.json": try ArtifactFiles.digest(manifest)]
+    try originalSeal.write(to: sealPath)
     for file in [product, log, settings] {
         let original = try Data(contentsOf: file)
         try Data("changed after load".utf8).write(to: file)

@@ -80,6 +80,15 @@ try:
               '--test-plan', 'AllTests', '--configuration', 'Debug', '--destination', args.destination]
     run(['xcodebuild', '-resolvePackageDependencies', '-project', source / 'ImpactDemo.xcodeproj',
          '-scheme', 'ImpactDemo'], name='resolve')
+    resolution = json.loads(next(source.rglob('Package.resolved')).read_text())
+    pins = {pin['identity']: pin['state']['revision'] for pin in resolution['pins']}
+    # This fixture's reviewed macro expands syntax only. Pin its implementation
+    # and SwiftSyntax dependency explicitly; successful compilation is not the
+    # input access contract.
+    (source / '.swift-test-selection-macro-inputs.json').write_text(json.dumps(dict(version=1,
+        plugins=[dict(module='CasePathsMacros', package='swift-case-paths', access='syntax-and-declared-files')],
+        packages={name: pins[name] for name in ['swift-case-paths', 'swift-syntax']},
+        files=[], externalFiles={}), indent=2) + '\n')
     git('init', '-q')
     base = commit('Package-macro baseline')
     unit.write_text(unit.read_text().replace('XCTAssertEqual(sharingTitle(), "Sharing")',
@@ -124,6 +133,9 @@ try:
     assert json.loads(graph['buildArtifact']['context']['xcodebuildArguments']) == additional
     seal = json.loads((bundle / 'SILCapture/build.json').read_text())
     assert seal['inputIdentity']['xcodebuildArguments'] == additional
+    assert seal['macroInputs']['modules'] == {'CasePathsMacros': 'swift-case-paths'}
+    assert graph['buildArtifact'].get('helperBindingBuild'), graph['buildArtifact'].get('helperBindingBuildFailure')
+    assert not any('Fresh compiler input inventory unavailable' in d.get('fallback', {}).get('firstBoundary', '') for d in report['diagnostics'])
     invocations = list(map(json.loads, calls.read_text().splitlines()))
     builds = [v for v in invocations if 'build-for-testing' in v and '-showBuildSettings' not in v]
     assert len(builds) == 1 and Path(builds[0][builds[0].index('-derivedDataPath') + 1]).resolve().parent == bundle

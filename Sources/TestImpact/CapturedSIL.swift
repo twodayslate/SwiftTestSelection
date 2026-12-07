@@ -15,6 +15,9 @@ struct CapturedSIL: Sendable {
     var frontendPath: String? = nil
     var helperIdentity: String? = nil
     var exportedSources: (root: URL, files: [String: String])? = nil
+    var macroInputs: CapturedMacroInputs? = nil
+    var pluginBinaries: [String: String] = [:]
+    var moduleSources: [String: [String]] = [:]
 
     var buildSeal: (productsDirectory: URL, products: [String: String], logDigest: String, settingsDigest: String)? = nil
 
@@ -38,6 +41,7 @@ struct CapturedSIL: Sendable {
         var sourceExportDigest: String?
         var helperIdentity: String?
         var buildSeconds: Double?
+        var macroInputs: CapturedMacroInputs?
     }
     struct Job: Decodable {
         var status: String
@@ -49,6 +53,7 @@ struct CapturedSIL: Sendable {
         var primaryFiles: [String]
         var silFiles: [String]
         var silSHA256: [String: String]
+        var pluginBinaries: [String: String]?
 
         func moduleInterfaceCommand() -> [String]? {
             guard let compiler, compiler.hasPrefix("/") else { return nil }
@@ -113,6 +118,7 @@ struct CapturedSIL: Sendable {
             fingerprints[path] = digest
         }
         var invalid = Set<String>(), diagnostics: [String] = []
+        var pluginBinaries: [String: String] = [:]
         var printingArguments: [String: [String]] = [:], conflictingArguments = Set<String>()
         for (relative, digest) in seal.manifests.sorted(by: { $0.key < $1.key }) {
             let path = directory.appendingPathComponent(relative).standardizedFileURL.resolvingSymlinksInPath()
@@ -123,6 +129,28 @@ struct CapturedSIL: Sendable {
             let job = try JSONDecoder().decode(Job.self, from: Data(contentsOf: path))
             guard let i = job.arguments.firstIndex(of: "-module-name"), i + 1 < job.arguments.count else { throw ImpactError("Captured job has no module") }
             let module = job.arguments[i + 1]
+            if seal.macroInputs != nil {
+                let arguments = job.arguments.filter { $0 != "-Xfrontend" }
+                var loaded = Set<String>()
+                for index in arguments.indices {
+                    let parts = arguments[index].split(separator: "=", maxSplits: 1).map(String.init)
+                    guard let flag = parts.first, ["-load-plugin-executable", "-load-plugin-library"].contains(flag) else { continue }
+                    var operand = parts.count == 2 ? parts[1] : index + 1 < arguments.count ? arguments[index + 1] : ""
+                    if flag == "-load-plugin-executable", let separator = operand.lastIndex(of: "#") { operand = String(operand[..<separator]) }
+                    guard !operand.isEmpty, !operand.hasPrefix("-") else { throw ImpactError("Module \(module): missing captured macro plugin operand") }
+                    loaded.insert(canonical(URL(fileURLWithPath: operand, relativeTo: URL(fileURLWithPath: job.directory)).path))
+                }
+                guard let binaries = job.pluginBinaries, Set(binaries.keys) == loaded else {
+                    throw ImpactError("Module \(module): missing exact loaded macro plugin binary inventory")
+                }
+            }
+            for (binary, hash) in job.pluginBinaries ?? [:] {
+                guard binary.hasPrefix("/"), canonical(binary) == binary else {
+                    throw ImpactError("Module \(module): unbounded captured macro plugin binary: \(binary)")
+                }
+                try record(binary, hash)
+                pluginBinaries[binary] = hash
+            }
             let optimizations = job.arguments.filter { ["-Onone", "-O", "-Osize", "-Ounchecked"].contains($0) }
             guard job.status == "complete", optimizations.last == "-Onone", job.arguments.contains("-g"),
                   Set(job.sourceFiles) == Set(job.sources.keys), !job.sources.isEmpty,
@@ -161,8 +189,12 @@ struct CapturedSIL: Sendable {
         }
         var result = Self(modules: modules, fingerprints: fingerprints, diagnostics: diagnostics, frontendPath: directory.appendingPathComponent("wrapper/bin/swift-frontend").path, helperIdentity: seal.helperIdentity)
         result.compiledSourcePaths = Set(seal.inventory.values.flatMap { $0.map(canonical) })
+        result.moduleSources = seal.inventory.mapValues { $0.map(canonical) }
+        result.macroInputs = seal.macroInputs
+        result.pluginBinaries = pluginBinaries
         result.moduleInterfaceCommands = printingArguments.filter { modules[$0.key] != nil && !conflictingArguments.contains($0.key) }
         result.buildSeal = (inputs.derivedData.appendingPathComponent("Build/Products"), products, logDigest, settingsDigest)
+        try result.macroInputs?.validate(root: root, derived: inputs.derivedData)
         try result.validateFiles()
         return result
     }
@@ -188,6 +220,10 @@ struct CapturedSIL: Sendable {
         return result
     }
     func validateFiles() throws {
+        if let macroInputs, let buildSeal {
+            try macroInputs.validate(root: URL(fileURLWithPath: macroInputs.contract).deletingLastPathComponent(),
+                derived: buildSeal.productsDirectory.deletingLastPathComponent().deletingLastPathComponent())
+        }
         if let buildSeal, try ArtifactFiles.manifest(at: buildSeal.productsDirectory) != buildSeal.products {
             throw ImpactError("Test products changed after SIL capture")
         }

@@ -806,6 +806,55 @@ python3 Scripts/xcode_macro_validation_test.py \
 The fixture also passes the host architecture explicitly so macro dependencies
 fit capture's existing one-compiler-invocation-per-module requirement.
 
+Package macro executables can participate in fresh compiler-input validation
+when the consumer commits a reviewed `.swift-test-selection-macro-inputs.json`
+at its repository root:
+
+```json
+{
+  "version": 1,
+  "plugins": [
+    {"module": "CasePathsMacros", "package": "swift-case-paths", "access": "syntax-and-declared-files"}
+  ],
+  "packages": {
+    "swift-case-paths": "cb4cba6a8a46a86db0d37dbe09935ead6b24c91a",
+    "swift-syntax": "0687f71944021d616d34d922343dcef086855920"
+  },
+  "files": [],
+  "externalFiles": {}
+}
+```
+
+This is an explicit consumer assertion after reviewing the pinned plugins and
+their dependencies: expansion depends only on the compiler's syntax/context,
+the declared packages' tracked file contents, and the named repository/external
+file contents. Plugins must not mutate these inputs or depend on file timestamps,
+undeclared directory listings or other filesystem metadata.
+Declare every package containing plugin code or resources, including transitive
+dependencies. `files` contains repository-relative regular files;
+`externalFiles` maps canonical absolute filenames to exact SHA-256 digests.
+The contract excludes undeclared environment, time, network, subprocess and Git
+metadata reads. A plugin with such reads cannot use this contract. Capture does
+not sandbox plugins or infer this assertion from successful compilation.
+
+The helper checks each package's exact `Package.resolved` revision, Git blob
+bytes, executable modes and full tracked file inventory before and after the
+head build. It rejects untracked files, missing files, symlinks and submodules.
+Each frontend job also seals the loaded executable/library bytes before and
+after compilation. Extraction authenticates package executable modules against
+their captured compiler sources and sealed products, and rechecks the declared
+files and package inventories. Changed macro inputs require a fresh capture;
+an incremental build cannot reseal old expansions with a new resource snapshot.
+
+Missing contracts or unsupported inputs keep a diagnostic naming the consuming
+module, plugin and boundary needing evidence. Custom library plugins, external
+plugin servers and custom search directories remain conservative; toolchain
+plugin directories retain their existing bounded manifest checks. This contract
+discharges the compiler-input inventory diagnostic only. Macro semantics,
+runtime uncertainty and other selection fallbacks keep their existing rules.
+See the [TCA contract adoption and validation record](Documentation/Issue110Validation.md)
+for the pinned five-plugin example and reproduction commands.
+
 The analyzer seals each Git archive export against its exact revision and file
 manifest, preserves locked package resolution, and builds the retained head once.
 It validates capture sources, outputs, context and products before publishing the

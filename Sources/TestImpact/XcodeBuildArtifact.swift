@@ -142,7 +142,7 @@ extension XcodeAnalysis {
         graph.buildArtifact?.simulatorRuntimes = try ArtifactFiles.runtimeFingerprint(options: options, at: root)
         graph.buildArtifact?.helperFormattingBuild = try? .capture(log: Data(log.utf8), settings: data, source: root, derived: inputs.derivedData, captured: captured)
         do {
-            let evidence = try HelperBindingBuildEvidence.capture(log: log, source: root, sourceInputs: sourceInputs, artifact: graph.buildArtifact!)
+            let evidence = try HelperBindingBuildEvidence.capture(log: log, source: root, sourceInputs: sourceInputs, artifact: graph.buildArtifact!, captured: captured)
             graph.buildArtifact?.helperBindingBuild = evidence
             graph.buildArtifact?.helperBindingInputs = evidence.fingerprint
         } catch {

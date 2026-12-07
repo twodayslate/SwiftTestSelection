@@ -460,14 +460,14 @@ extension XcodeAnalysis {
                 if !reuseAnalysis {
                     do {
                         freshInputs = try timed("freshInputValidation", revision: revision) {
-                            try XcodeFreshExtractionInputs.read(log: buildText, source: source)
+                            try XcodeFreshExtractionInputs.read(log: buildText, source: source, captured: captured)
                         }
                     } catch { freshInputFailure = "Fresh compiler input inventory unavailable: \(error)" }
                 }
                 result = try measured.analyzeBuild(options, sourceRoot: source, derived: derived, log: buildText, settingsData: settings, moduleCache: moduleCache, captured: captured, allowCompilerReplay: moduleCache != nil, freshIndex: true)
                 try extractionCancellation.check()
                 if let freshInputs {
-                    try timed("freshInputRecheck", revision: revision) { try freshInputs.validate(log: buildText, source: source) }
+                    try timed("freshInputRecheck", revision: revision) { try freshInputs.validate(log: buildText, source: source, captured: captured) }
                 }
                 if let freshInputFailure { result.diagnostics.append(freshInputFailure) }
                 try captured?.validateFiles()

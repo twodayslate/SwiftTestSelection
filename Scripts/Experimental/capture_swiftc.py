@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 import uuid
-from capture_inputs import frontend_inputs
+from capture_inputs import frontend_inputs, plugin_binaries
 
 compiler = os.environ['IMPACT_REAL_SWIFTC']
 arguments = sys.argv[1:]
@@ -43,7 +43,9 @@ def digest_file(path):
 
 source_files, primaries, input_lists = frontend_inputs(arguments, os.getcwd())
 sources = {a: digest_file(a) for a in source_files}
+plugins = plugin_binaries(arguments, os.getcwd())
 record = dict(inputLists=input_lists, sources=sources, sourceFiles=source_files, primaryFiles=primaries, schemaVersion=1,
+              pluginBinaries=plugins,
               compiler=compiler, directory=os.getcwd(), arguments=arguments,
               started=time.time(), status='incomplete')
 manifest = job / 'manifest.json'
@@ -95,7 +97,7 @@ result = subprocess.run([compiler, *capture_arguments])
 record.update(exitCode=result.returncode, seconds=time.time()-record['started'],
               compilerPeakRSSBytes=resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
 if result.returncode == 0 and sources and all(path.is_file() and path.stat().st_size for path in outputs) and all(
-        pathlib.Path(p).is_file() and digest_file(p) == digest for p, digest in {**sources, **input_lists}.items()):
+        pathlib.Path(p).is_file() and digest_file(p) == digest for p, digest in {**sources, **input_lists, **plugins}.items()):
     record.update(status='complete', silBytes=sum(path.stat().st_size for path in outputs),
                   silSHA256={path.name: digest_file(path) for path in outputs})
 else:
