@@ -11,6 +11,7 @@ public struct HelperOwnershipRuntimeReview: Codable, Equatable, Sendable {
 
     public static let requiredGuarantees = [
         "runner-imported-actor-identities-are-authenticated",
+        "runner-imported-witness-identities-and-conformances-are-authenticated",
         "callbacks-complete-before-return",
         "application-and-sdk-effects-have-only-declared-state-observers",
         "application-cannot-observe-compared-runner-source-files",
@@ -28,7 +29,7 @@ public struct HelperOwnershipRuntimeReview: Codable, Equatable, Sendable {
 /// the proposed exclusions. Changing a caller, lifecycle root, external symbol
 /// or source file invalidates the review.
 public struct HelperOwnershipRuntimeContext: Codable, Equatable, Sendable {
-    public var version = 2
+    public var version = 3
     public var baseRevision: String
     public var headRevision: String
     public var baseSources: String

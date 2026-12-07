@@ -349,6 +349,7 @@ enum XCTestSourceFileAccess {
         private var comparisonShadows: Set<String>? = []
         private let formattingExtensions: Set<String>?
         private let typeRevisions: [[String: OwnershipTypeIndex]]
+        private let reviewedWitnessImports: Bool
         private static let formattingProtocols: Set<String> = [
             "TextOutputStreamable", "CustomStringConvertible", "CustomDebugStringConvertible", "CustomReflectable"
         ]
@@ -357,10 +358,11 @@ enum XCTestSourceFileAccess {
         var repositoryModules: Set<String>
 
         init(changedPaths: Set<String>, repositoryModules: Set<String>, formattingExtensions: Set<String>? = nil,
-             sourceRevisions: [[String: SwiftSourceSnapshot]] = []) {
+             sourceRevisions: [[String: SwiftSourceSnapshot]] = [], reviewedWitnessImports: Bool = false) {
             self.changedPaths = changedPaths
             self.repositoryModules = repositoryModules
             self.formattingExtensions = formattingExtensions
+            self.reviewedWitnessImports = reviewedWitnessImports
             typeRevisions = sourceRevisions.map { revision in
                 Dictionary(grouping: revision.keys) { String($0.prefix { $0 != ":" }) }.mapValues { keys in
                     OwnershipTypeIndex(keys.compactMap { revision[$0] }, module: String(keys[0].prefix { $0 != ":" }))
@@ -368,11 +370,14 @@ enum XCTestSourceFileAccess {
             }
         }
 
-        static func formattingExtensionTypes(in revisions: [[String: SwiftSourceSnapshot]], runnerKeys: Set<String>) -> Set<String>? {
+        static func formattingExtensionTypes(in revisions: [[String: SwiftSourceSnapshot]], runnerKeys: Set<String>,
+                                             reviewedWitnessImports: Bool = false) -> Set<String>? {
             var owners = Set<String>()
             for revision in revisions {
                 let runner = revision.filter { runnerKeys.contains($0.key) }
-                guard runner.values.allSatisfy({ $0.units.allSatisfy { $0.receiverUnsupportedImports?.isEmpty == true } }) else { return nil }
+                guard runner.values.allSatisfy({ $0.units.allSatisfy {
+                    $0.receiverUnsupportedImports.map { reviewedWitnessImports || $0.isEmpty } == true
+                } }) else { return nil }
                 guard runner.values.contains(where: { $0.identifierNames?.isDisjoint(with: formattingProtocols) != true }) else { continue }
                 let modules = Dictionary(grouping: runner.keys) { String($0.prefix { $0 != ":" }) }
                 for (module, keys) in modules {
@@ -530,7 +535,9 @@ enum XCTestSourceFileAccess {
                     comparisonShadows?.formUnion(Self.dictionaryViewShadows(names, in: source, index: index))
                 } else { comparisonShadows = nil }
             }
-            if snapshots.allSatisfy({ $0.units.allSatisfy { $0.receiverUnsupportedImports?.isEmpty == true } }) {
+            if snapshots.allSatisfy({ $0.units.allSatisfy {
+                $0.receiverUnsupportedImports.map { reviewedWitnessImports || $0.isEmpty } == true
+            } }) {
                 comparisonSources.insert(path)
                 if let base, head.receiverPhysicalLocations == true, base.receiverPhysicalLocations == true {
                     let historical = Dictionary(grouping: base.units, by: \.key)
@@ -658,7 +665,7 @@ enum XCTestSourceFileAccess {
                 shadows = []
             } else {
                 guard let comparisonShadows, let imports = graph.compilerImplicitImports?[node.module],
-                      imports.isSubset(of: SDKTestHelperSyntax.trustedCallerModules), !node.regions.isEmpty,
+                      (reviewedWitnessImports || imports.isSubset(of: SDKTestHelperSyntax.trustedCallerModules)), !node.regions.isEmpty,
                       node.regions.allSatisfy({ comparisonSources.contains($0.path) }) else { return true }
                 shadows = comparisonShadows
             }

@@ -499,10 +499,15 @@ enum XCTestSelectorDispatch {
         // The shared dependency graph also contains application-process witnesses.
         // Only a source compiled into this runner can supply its caller's path.
         let runnerPaths = Set(keys.map { String($0.dropFirst(owner($0).count + 1)) })
+        // This authenticates imported identities and conformances only. The
+        // closed witness contracts and both revisions' local shadow/extension
+        // inventories remain mandatory, including under a runtime review.
+        let reviewedWitnessImports = !excluded.isEmpty && excluded.isSubset(of: reviewedRuntimeTests)
         var fileInputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: evidence.changedPaths.intersection(runnerPaths),
             repositoryModules: Set(keys.map(owner)), formattingExtensions: XCTestSourceFileAccess.RunnerInputs.formattingExtensionTypes(
-                in: [base, current.sources], runnerKeys: keys),
-            sourceRevisions: [base.filter { keys.contains($0.key) }, current.sources.filter { keys.contains($0.key) }])
+                in: [base, current.sources], runnerKeys: keys, reviewedWitnessImports: reviewedWitnessImports),
+            sourceRevisions: [base.filter { keys.contains($0.key) }, current.sources.filter { keys.contains($0.key) }],
+            reviewedWitnessImports: reviewedWitnessImports)
         // The base has no compiler index. Reuse an overload binding only when
         // the audited member is the sole change to the runner's source declarations.
         lazy var reuseFileBindings: Bool = {

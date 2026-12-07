@@ -5,11 +5,16 @@ consumer assertion about SDK callbacks and the application, backed by independen
 review. A generated fingerprint or a passing test run does not establish these
 properties. The default selection is unchanged without a matching review.
 
-The review must establish all five guarantees:
+The review must establish all six guarantees:
 
 - `runner-imported-actor-identities-are-authenticated`: imported modules and
   re-exports at both revisions resolve `@MainActor` and `@Swift.MainActor` to the
   Swift actor, with no namesake macro or additional declaration effects.
+- `runner-imported-witness-identities-and-conformances-are-authenticated`: all
+  runner imports and re-exports at both revisions preserve the identities and
+  conformances used by the closed SDK witness contracts. Review imported aliases,
+  nested types and retroactive formatting conformances, including transitive
+  exports. A printed generic substitution alone does not authenticate its type.
 - `callbacks-complete-before-return`: callbacks used by the reviewed helper and
   the proposed exclusions finish before their operation returns, including
   completion, timeout and interruption.
@@ -35,6 +40,10 @@ Clang inputs, source-file consumers, and selector dispatch. A runtime review
 cannot waive those checks. Only the specific imported-actor ambiguity above can
 use the actor review; other unknown attributes, project destructors, XCTest
 observers and runtime metadata mutation remain conservative. A matching SDK
+import review can authenticate imports for the closed witness contracts; it
+cannot admit arbitrary types, erase generic operands, or waive either revision's
+local aliases, declarations and formatting extensions. Missing import or generic
+call inventories still retain fallback. A matching SDK
 effect review also covers opaque SDK value cleanup. The runtime identity review
 can cover `class_getClassMethod` and `class_getInstanceMethod` existence queries;
 other runtime metadata operations retain their checks. It covers unmodeled runtime effects and the app-input
@@ -48,13 +57,13 @@ continue to apply.
    independent selection scopes. Retain the products and graph.
 2. Run repository-backed `mapping-review` with the proposed ownership rules.
    Decisions that reach runtime checking expose `runtimeReviewContext`.
-3. Independently review the effects above. Add that exact context, all five
+3. Independently review the effects above. Add that exact context, all six
    guarantee strings, and the supporting evidence to each rule's `runtimeReview`.
 4. Repeat `mapping-review` over the same immutable graph. Inspect the primary
    report, every independent scope, and the consumer's final execution policy.
    Verify retained products before executing the resulting exact identifiers.
 
-The version 2 context binds the expanded ownership policy, including each named
+The version 3 context requires the imported-witness review and binds the expanded ownership policy, including each named
 fixture state's association, readers, independence/reset declarations, reset
 source pins and rationale, as well as both revisions' source bytes,
 complete changed-path inventory, build and simulator runtime identity, sealed

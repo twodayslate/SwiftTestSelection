@@ -4,6 +4,50 @@ import Foundation
 import Testing
 @testable import TestImpact
 
+@Test func reviewedWitnessImportsPreserveClosedTypesAndLocalBindings() throws {
+    let equal = "$s6XCTest14XCTAssertEqual___4file4lineyxyKXK_xyKXKSSyXKs12StaticStringVSutSQRzlF"
+    let key = "UI:Tests.swift"
+    func blocked(reviewed: Bool, arguments: String = "XCTWaiter.Result", base: String = "", head: String = "",
+                 calls: Bool = true, inventory: Bool = true, implicit: Set<String>? = ["ImportedSupport"]) throws -> Bool {
+        func snapshot(_ extra: String) -> SwiftSourceSnapshot {
+            var result = SwiftSourceSnapshot.parse("import XCTest\nimport ImportedSupport\nfunc test() {}\n" + extra,
+                path: "Tests.swift", module: "UI")
+            if !inventory {
+                for index in result.units.indices { result.units[index].receiverUnsupportedImports = nil }
+            }
+            return result
+        }
+        let before = snapshot(base), after = snapshot(head)
+        let revisions = [[key: before], [key: after]]
+        let formatting = XCTestSourceFileAccess.RunnerInputs.formattingExtensionTypes(in: revisions, runnerKeys: [key],
+            reviewedWitnessImports: reviewed)
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [], repositoryModules: ["UI"],
+            formattingExtensions: formatting, sourceRevisions: revisions, reviewedWitnessImports: reviewed)
+        try #require(inputs.record(base: before, head: after, path: "Tests.swift", module: "UI") == nil)
+        var node = FunctionNode(id: "test", module: "UI", name: "test()",
+            regions: [.init(path: "Tests.swift", startLine: 3, endLine: 3)])
+        node.compilerReferences = [equal]
+        node.receiverGenericCalls = calls ? [equal + "\t" + arguments] : nil
+        var graph = DependencyGraph(functions: [node.id: node])
+        graph.compilerImplicitImports = implicit.map { ["UI": $0] }
+        return inputs.hasUnverifiedRuntimeWitness(node, in: graph)
+    }
+    #expect(try blocked(reviewed: false))
+    #expect(try !blocked(reviewed: true))
+    for arguments in ["Any", "CustomValue", "Foreign.XCTWaiter.Result", "Array<CustomValue>"] {
+        #expect(try blocked(reviewed: true, arguments: arguments), "\(arguments)")
+    }
+    for declaration in ["typealias XCTWaiter = ForeignWaiter", "struct XCTWaiter {}",
+                        "extension XCTWaiter.Result: @retroactive TextOutputStreamable {}",
+                        "@_exported import OtherSupport"] {
+        #expect(try blocked(reviewed: true, base: declaration), "base: \(declaration)")
+        #expect(try blocked(reviewed: true, head: declaration), "head: \(declaration)")
+    }
+    #expect(try blocked(reviewed: true, calls: false))
+    #expect(try blocked(reviewed: true, inventory: false))
+    #expect(try blocked(reviewed: true, implicit: nil))
+}
+
 @Test func reviewedActorImportsDoNotWaiveOtherDeclarationOrLifetimeChecks() {
     func blocker(_ body: String, reviewed: Bool, cleanup: Bool = false, queries: Bool = false) -> String? {
         let source = SwiftSourceSnapshot.parse("import UnknownPackage\n@MainActor final class Example {\n" + body + "\n}",
