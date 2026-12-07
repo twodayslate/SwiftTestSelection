@@ -176,7 +176,7 @@ enum XcodeResourceInputs {
         var filtered: [String] = [], cursor = 0
         while cursor < clang.count {
             if clang[cursor] == "-ivfsoverlay" {
-                guard cursor + 1 < clang.count, emptyClangOverlay(clang[cursor + 1]) else { return nil }
+                guard cursor + 1 < clang.count, emptyClangOverlay(clang[cursor + 1], derived: derived) else { return nil }
                 cursor += 2
             } else {
                 filtered.append(clang[cursor]); cursor += 1
@@ -217,8 +217,16 @@ enum XcodeResourceInputs {
         return systemMaps ? roots : nil
     }
 
-    private static func emptyClangOverlay(_ path: String) -> Bool {
-        guard path.hasPrefix("/"), let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+    private static func emptyClangOverlay(_ path: String, derived: URL) -> Bool {
+        let file = URL(fileURLWithPath: path).standardizedFileURL
+        let generated = derived.appendingPathComponent("Build/Intermediates.noindex").standardizedFileURL
+        let logical = generated.path + "/", physical = generated.resolvingSymlinksInPath().path + "/"
+        // A repository overlay could have redirected historical inputs even
+        // when its current contents are empty. Only generated build overlays
+        // qualify; ordinary source/build-input comparison still applies.
+        guard path.hasPrefix("/"), file.path.hasPrefix(logical) || file.path.hasPrefix(physical),
+              file.resolvingSymlinksInPath().path.hasPrefix(physical),
+              let data = try? Data(contentsOf: file),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               Set(object.keys).isSubset(of: ["version", "roots", "case-sensitive"]),
               let value = try? JSONDecoder().decode(EmptyClangOverlay.self, from: data),

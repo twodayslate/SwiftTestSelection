@@ -8,6 +8,7 @@ import Testing
     let snapshot = SwiftSourceSnapshot.parse("func value() {}", path: "UI.swift", module: "UI")
     let node = FunctionNode(id: "root", module: "UI", name: "Suite.test()")
     var graph = XcodeTestGraph(targets: [], tests: ["UI/Suite/test()"])
+    graph.modules = ["UI": "UI"]
     graph.dependencies = DependencyGraph()
     graph.dependencies?.functions = ["root": node]
     graph.dependencies?.tests = ["UI/Suite/test()": ["root"]]
@@ -31,6 +32,12 @@ import Testing
     var external = graph
     external.dependencies?.functions["root"]?.dependencies.insert("sdk-body")
     #expect(try context(external) != expected)
+    var scoped = source
+    scoped.base["App:App.swift"] = .parse("func unrelatedAppPlaceholder() {}", path: "App.swift", module: "App")
+    #expect(try context(graph, scoped) == expected)
+    scoped.runtimeBoundaryEvidence = .init(baseRevision: "different-base", headRevision: "head", changedPaths: ["UI.swift"],
+        sourcePaths: ["UI.swift"], regularSourcePaths: ["UI.swift"], sourceBlobIDs: [:], buildInputPaths: [])
+    #expect(try context(graph, scoped) != expected)
     for scenario in ["head bytes", "base bytes", "runtime", "compiler effects", "lifecycle", "scope", "build flags", "compiler inputs", "missing binding", "missing source"] {
         var current = graph, old = source, scope = rule
         switch scenario {

@@ -332,25 +332,30 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
     let developer = "/Xcode/Contents/Developer"
     let sdk = developer + "/Platforms/iPhoneSimulator.platform/Developer/SDKs/Test.sdk"
     let compiler = developer + "/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc"
-    let overlay = f.folder.appendingPathComponent("all-product-headers.yaml")
+    let overlay = f.derived.appendingPathComponent("Build/Intermediates.noindex/all-product-headers.yaml")
     let entry: [String: Any] = ["moduleName": "Swift", "modulePath": "/build/Swift.swiftmodule"]
-    func allows() -> Bool {
+    func allows(_ path: URL) -> Bool {
         XcodeResourceInputs.systemClangRoots(compiler: compiler,
-            arguments: ["-sdk", sdk, "-Xcc", "-ivfsoverlay", "-Xcc", overlay.path], imports: [entry], derived: f.derived) != nil
+            arguments: ["-sdk", sdk, "-Xcc", "-ivfsoverlay", "-Xcc", path.path], imports: [entry], derived: f.derived) != nil
     }
     for contents in [#"{"version":0,"roots":[]}"#, #"{"case-sensitive":"false","roots":[],"version":0}"#] {
         try f.write(contents, to: overlay)
-        #expect(allows())
+        #expect(allows(overlay))
     }
     for contents in [#"{"version":false,"roots":[]}"#, #"{"version":1,"roots":[]}"#,
                      #"{"version":0,"roots":[],"fallthrough":false}"#,
                      #"{"version":0,"roots":[{"type":"file","name":"/sdk/Header.h","external-contents":"/project/Header.h"}]}"#,
                      #"{"version":0,"roots":[],"case-sensitive":"invalid"}"#, ""] {
         try f.write(contents, to: overlay)
-        #expect(!allows())
+        #expect(!allows(overlay))
     }
     try FileManager.default.removeItem(at: overlay)
-    #expect(!allows())
+    #expect(!allows(overlay))
+    let repositoryOverlay = f.root.appendingPathComponent("Overlay.md")
+    try f.write(#"{"version":0,"roots":[]}"#, to: repositoryOverlay)
+    #expect(!allows(repositoryOverlay))
+    try FileManager.default.createSymbolicLink(at: overlay, withDestinationURL: repositoryOverlay)
+    #expect(!allows(overlay))
 }
 
 #if os(macOS)

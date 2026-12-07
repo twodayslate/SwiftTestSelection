@@ -28,6 +28,8 @@ public struct HelperOwnershipRuntimeReview: Codable, Equatable, Sendable {
 /// or source file invalidates the review.
 public struct HelperOwnershipRuntimeContext: Codable, Equatable, Sendable {
     public var version = 1
+    public var baseRevision: String
+    public var headRevision: String
     public var baseSources: String
     public var headSources: String
     public var changedPaths: [String]
@@ -44,6 +46,7 @@ public struct HelperOwnershipRuntimeContext: Codable, Equatable, Sendable {
               binding.fingerprint == artifact.helperBindingInputs,
               artifact.simulatorRuntimes?.isEmpty == false,
               let evidence = source.runtimeBoundaryEvidence,
+              let module = current.modules[rule.target],
               let graph = current.dependencies, !tests.isEmpty else { return nil }
         func sources(_ snapshots: [String: SwiftSourceSnapshot], unowned: [String: SwiftSourceSnapshot] = [:]) -> String? {
             var files: [String: String] = [:]
@@ -55,7 +58,11 @@ public struct HelperOwnershipRuntimeContext: Codable, Equatable, Sendable {
             }
             return files.isEmpty ? nil : try? XcodeGraphCache.key(files)
         }
-        guard let base = sources(source.base, unowned: source.unownedBaseSources), let head = sources(current.sources) else { return nil }
+        // A scoped query may carry head placeholders for unrelated app files.
+        // Git's complete base revision authenticates those historical bytes;
+        // the independently audited runner inventory is identical in every scope.
+        let runner = source.base.filter { $0.key.hasPrefix(module + ":") }
+        guard let base = sources(runner, unowned: source.unownedBaseSources), let head = sources(current.sources) else { return nil }
         var compiled: [String: String] = [:]
         for test in tests.sorted() {
             guard let roots = graph.tests[test], !roots.isEmpty, roots.allSatisfy({ graph.functions[$0] != nil }),
@@ -83,7 +90,8 @@ public struct HelperOwnershipRuntimeContext: Codable, Equatable, Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         guard let scopeData = try? encoder.encode(scope) else { return nil }
-        return .init(baseSources: base, headSources: head, changedPaths: evidence.changedPaths.sorted(),
+        return .init(baseRevision: evidence.baseRevision, headRevision: evidence.headRevision,
+                     baseSources: base, headSources: head, changedPaths: evidence.changedPaths.sorted(),
                      ownership: XcodeGraphCache.digest(scopeData),
                      buildContext: HelperFormattingContracts.buildContext(current),
                      compilerInputs: binding.fingerprint, compiledTests: compiled)

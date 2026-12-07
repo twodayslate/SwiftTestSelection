@@ -57,6 +57,7 @@ identity, not an automatically generated approval.
 
 Old graphs that lack matching compiler-input evidence cannot obtain this review.
 When the retained inputs are available, replay can recheck their Clang inventory.
-Xcode's JSON `all-product-headers.yaml` with version zero and no roots is accepted
-as an empty Clang overlay. Redirections, fallthrough changes, unsupported keys,
+Xcode's generated JSON `all-product-headers.yaml` with version zero and no roots
+is accepted as an empty Clang overlay. Repository overlays, redirections,
+fallthrough changes, unsupported keys,
 missing files and unverified PCM overlays remain conservative.
