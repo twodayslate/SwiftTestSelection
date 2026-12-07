@@ -350,6 +350,8 @@ enum XCTestSourceFileAccess {
         private let formattingExtensions: Set<String>?
         private let typeRevisions: [[String: OwnershipTypeIndex]]
         private let reviewedWitnessImports: Bool
+        private let runtimeModules: Set<String>?
+        private let closedValueStorage: Bool
         private static let formattingProtocols: Set<String> = [
             "TextOutputStreamable", "CustomStringConvertible", "CustomDebugStringConvertible", "CustomReflectable"
         ]
@@ -358,16 +360,78 @@ enum XCTestSourceFileAccess {
         var repositoryModules: Set<String>
 
         init(changedPaths: Set<String>, repositoryModules: Set<String>, formattingExtensions: Set<String>? = nil,
-             sourceRevisions: [[String: SwiftSourceSnapshot]] = [], reviewedWitnessImports: Bool = false) {
+             sourceRevisions: [[String: SwiftSourceSnapshot]] = [], reviewedWitnessImports: Bool = false,
+             runtimeModules: Set<String>? = nil) {
             self.changedPaths = changedPaths
             self.repositoryModules = repositoryModules
             self.formattingExtensions = formattingExtensions
             self.reviewedWitnessImports = reviewedWitnessImports
+            self.runtimeModules = runtimeModules
+            closedValueStorage = sourceRevisions.count == 2 && sourceRevisions.allSatisfy { !$0.isEmpty } &&
+                XCTestRuntimeEffects.closedValueStorage(sourceRevisions.map { Array($0.values) })
             typeRevisions = sourceRevisions.map { revision in
                 Dictionary(grouping: revision.keys) { String($0.prefix { $0 != ":" }) }.mapValues { keys in
                     OwnershipTypeIndex(keys.compactMap { revision[$0] }, module: String(keys[0].prefix { $0 != ":" }))
                 }
             }
+        }
+
+        /// Shared SDK thunks merge captures from independent test processes.
+        /// Only a complete, reviewed runner import closure can separate them.
+        /// Missing origins or a bridge-capable module in this runner still fail.
+        func verifiesBridgeOrigins(_ origins: Set<String>?, modules: Set<String>) -> Bool {
+            guard let origins, !origins.isEmpty else { return false }
+            let active = reviewedWitnessImports ? runtimeModules.map(origins.intersection) ?? origins : origins
+            return !active.isEmpty && active.isSubset(of: modules)
+        }
+
+        /// Dispatch tables are merged across all captured processes. A complete
+        /// reviewed import inventory can discard candidates contributed only by
+        /// another process. Explicit references (including escaped callbacks)
+        /// always survive, even when the callee was captured elsewhere.
+        func runtimeDependencies(of node: FunctionNode, in graph: DependencyGraph) -> Set<String> {
+            guard reviewedWitnessImports, let runtimeModules, !runtimeModules.isEmpty,
+                  let references = node.compilerReferences else { return node.dependencies }
+            let closedComparisons = !hasUnverifiedRuntimeWitness(node, in: graph)
+            return node.dependencies.filter { id in
+                // The verified substitutions close these SDK value/collection
+                // witnesses. Walking an uninstantiated serialized body would
+                // expand its generic dispatch to unrelated conformances. Input
+                // producers and callback references remain caller dependencies.
+                if closedComparisons && SDKReceiverContracts.consumesComparisonWitness(id) { return false }
+                if references.contains(id) { return true }
+                guard let origins = graph.functions[id]?.captureModules, !origins.isEmpty else { return true }
+                return !origins.isDisjoint(with: runtimeModules)
+            }
+        }
+
+        func hasClosedImportedEnumEquality(_ node: FunctionNode) -> Bool {
+            guard reviewedWitnessImports, let runtimeModules, !runtimeModules.isEmpty,
+                  let names = SDKReceiverContracts.importedEnumEqualityWitnesses[node.id],
+                  comparisonShadows?.isDisjoint(with: names) == true,
+                  let origins = node.captureModules, !origins.isDisjoint(with: runtimeModules),
+                  node.regions.isEmpty, node.dynamicDeclarations.isEmpty, node.uncertainties.isEmpty,
+                  node.hasModeledDiscoveryInstructions == true, node.stateAccesses == [],
+                  node.receiverIndirectErrorEffects == [],
+                  node.compilerReferences == [SDKReceiverContracts.rawRepresentableEquality],
+                  node.dependencies == node.compilerReferences,
+                  node.receiverGenericCalls == [SDKReceiverContracts.rawRepresentableEquality + "\tXCUIApplication.State"] else { return false }
+            return true
+        }
+
+        func verifiedValueBridges(in node: FunctionNode) -> Set<String> {
+            guard reviewedWitnessImports, closedValueStorage, let calls = node.receiverGenericCalls,
+                  let shadows = comparisonShadows, !node.regions.isEmpty,
+                  node.regions.allSatisfy({ comparisonSources.contains($0.path) }) else { return [] }
+            return Set((node.compilerReferences ?? []).filter { symbol in
+                guard symbol.contains("BridgeFromObjectiveC"), SDKReceiverContracts.generic.contains(symbol) else { return false }
+                let prefix = symbol + "\t"
+                let arguments = calls.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }
+                return !arguments.isEmpty && arguments.allSatisfy { arguments in
+                    guard let names = SDKReceiverContracts.closedCollectionBridgeTypes(arguments, for: symbol) else { return false }
+                    return names.allSatisfy { $0.split(separator: ".").allSatisfy { !shadows.contains(String($0)) } }
+                }
+            })
         }
 
         static func formattingExtensionTypes(in revisions: [[String: SwiftSourceSnapshot]], runnerKeys: Set<String>,
@@ -543,8 +607,8 @@ enum XCTestSourceFileAccess {
                     let historical = Dictionary(grouping: base.units, by: \.key)
                     for unit in head.units where unit.kind == "function" {
                         guard let peers = historical[unit.key], peers.count == 1, let old = peers.first,
-                              Self.hasOnlyEmptyPredicateFormats(unit, in: head),
-                              Self.hasOnlyEmptyPredicateFormats(old, in: base) else { continue }
+                              Self.hasOnlyClosedPredicateFormats(unit, in: head),
+                              Self.hasOnlyClosedPredicateFormats(old, in: base) else { continue }
                         emptyPredicateFormats[path, default: []].insert(unit.region)
                     }
                 }
@@ -625,7 +689,9 @@ enum XCTestSourceFileAccess {
             }
         }
 
-        private static func hasOnlyEmptyPredicateFormats(_ unit: SourceUnit, in source: SwiftSourceSnapshot) -> Bool {
+        private static func hasOnlyClosedPredicateFormats(_ unit: SourceUnit, in source: SwiftSourceSnapshot) -> Bool {
+            if source.helperImportsLocal == true,
+               source.ownershipPredicateAudit?.literalFormatRegions?.contains(unit.region) == true { return true }
             // Reuse the authenticated call-arity inventory. A bare initializer
             // reference or another format call cannot authenticate an SDK
             // varargs invocation merely because one empty constructor exists.
@@ -648,7 +714,8 @@ enum XCTestSourceFileAccess {
                 guard SDKReceiverContracts.consumesRuntimeWitness(symbol) else { return false }
                 if verifiedBridges.contains(symbol) { return false }
                 if symbol.hasPrefix("$sSo11NSPredicateC10FoundationE6format"),
-                   comparisonShadows?.contains("NSPredicate") == false, !node.regions.isEmpty,
+                   comparisonShadows?.isDisjoint(with: ["NSPredicate", "Foundation", "StringLiteralType", "Swift"]) == true,
+                   !node.regions.isEmpty,
                    node.regions.allSatisfy({ region in
                        emptyPredicateFormats[region.path]?.contains { owner in
                            owner.startLine <= region.startLine && region.endLine <= owner.endLine

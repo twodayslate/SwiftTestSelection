@@ -367,6 +367,10 @@ enum XCTestSelectorDispatch {
         var hasChangedCaller = false, hasFileConsumer = false
         while let id = pending.popLast() {
             guard visited.insert(id).inserted, let node = graph.functions[id] else { continue }
+            // A concrete importer witness with closed SDK RawValue semantics
+            // does not invoke every candidate in the uninstantiated generic
+            // RawRepresentable body. Authenticate the exact forwarding shape.
+            if fileInputs?.hasClosedImportedEnumEquality(node) == true { continue }
             // A launched app or subprocess can inspect the checkout outside
             // the runner's compiled call graph.
             let launches = node.dynamicDeclarations.intersection(applicationLaunches)
@@ -382,10 +386,17 @@ enum XCTestSelectorDispatch {
                 // these exact noncopying bridges. A constant predicate alone
                 // cannot rule out a project Error supplied as its object.
                 var verifiedBridges = Set<String>()
-                if let origins = node.captureModules, !origins.isEmpty, origins.isSubset(of: bridgeFreeModules) {
+                if fileInputs.verifiesBridgeOrigins(node.captureModules, modules: bridgeFreeModules) {
                     if expectationThunks.contains(node.id) { verifiedBridges.insert(SDKReceiverContracts.objectBridge) }
                     if XCTestFoundationCallbacks.noncopyingArrayInitializers.contains(node.id) {
                         verifiedBridges.insert(SDKReceiverContracts.arrayBridge)
+                    }
+                    // The explicit runtime review also audits the SDK and
+                    // source producers of this adapter's substitution bindings.
+                    // It is not a contract for arbitrary Dictionary<String, Any>.
+                    if reviewedApplicationEffects, node.id == SDKReceiverContracts.predicateBlockThunk,
+                       node.receiverGenericCalls == [SDKReceiverContracts.dictionaryFromObjectiveC + "\tString, Any"] {
+                        verifiedBridges.insert(SDKReceiverContracts.dictionaryFromObjectiveC)
                     }
                 }
                 if fileInputs.hasUnverifiedRuntimeWitness(node, in: graph, verifiedBridges: verifiedBridges) {
@@ -413,8 +424,13 @@ enum XCTestSelectorDispatch {
                                                           "NSMutableOrderedSet.sort"]) {
                 return "Compiled exclusion can invoke a selector through key-value coding in " + node.name
             }
+            var reviewedPredicateBridge: Set<String> = reviewedApplicationEffects && node.id == SDKReceiverContracts.predicateBlockThunk &&
+                fileInputs?.verifiesBridgeOrigins(node.captureModules, modules: bridgeFreeModules) == true &&
+                node.receiverGenericCalls == [SDKReceiverContracts.dictionaryFromObjectiveC + "\tString, Any"]
+                ? [SDKReceiverContracts.dictionaryFromObjectiveC] : []
+            reviewedPredicateBridge.formUnion(fileInputs?.verifiedValueBridges(in: node) ?? [])
             if XCTestFoundationCallbacks.mayInvokeCallback(node, verifiedCodingSites: codingSites[node.module] ?? [],
-                noncopyingArrays: bridgeFreeModules.contains(node.module)) {
+                noncopyingArrays: bridgeFreeModules.contains(node.module), reviewedBridges: reviewedPredicateBridge) {
                 return "Compiled exclusion can invoke a Foundation callback through " + node.name
             }
             if consumesExpectation(node), !node.regions.contains(where: { region in
@@ -433,7 +449,7 @@ enum XCTestSelectorDispatch {
             }
             guard let signatures = node.dynamicCallSignatures else {
                 if !node.dynamicDeclarations.isEmpty { return "Missing compiled selector signatures for " + node.name }
-                pending.append(contentsOf: node.dependencies.sorted())
+                pending.append(contentsOf: (fileInputs?.runtimeDependencies(of: node, in: graph) ?? node.dependencies).sorted())
                 continue
             }
             for signature in signatures where signature.contains("Selector") {
@@ -443,7 +459,7 @@ enum XCTestSelectorDispatch {
                    node.name.hasSuffix(".init(selector:)") || node.name.hasSuffix(".__allocating_init(selector:)") { continue }
                 return "Compiled exclusion can dispatch a selector through " + node.name
             }
-            pending.append(contentsOf: node.dependencies.sorted())
+            pending.append(contentsOf: (fileInputs?.runtimeDependencies(of: node, in: graph) ?? node.dependencies).sorted())
         }
         if hasChangedCaller, fileInputs?.hasUnlocatedDefault == true {
             return "A changed runner source can supply a file path to an unlocated caller default."
@@ -507,7 +523,7 @@ enum XCTestSelectorDispatch {
             repositoryModules: Set(keys.map(owner)), formattingExtensions: XCTestSourceFileAccess.RunnerInputs.formattingExtensionTypes(
                 in: [base, current.sources], runnerKeys: keys, reviewedWitnessImports: reviewedWitnessImports),
             sourceRevisions: [base.filter { keys.contains($0.key) }, current.sources.filter { keys.contains($0.key) }],
-            reviewedWitnessImports: reviewedWitnessImports)
+            reviewedWitnessImports: reviewedWitnessImports, runtimeModules: closure)
         // The base has no compiler index. Reuse an overload binding only when
         // the audited member is the sole change to the runner's source declarations.
         lazy var reuseFileBindings: Bool = {
@@ -661,7 +677,7 @@ enum XCTestSelectorDispatch {
         let codingSites = XCTestFoundationCallbacks.verifiedSites(base: base, head: current.sources, keys: keys,
             imports: graph.compilerImplicitImports)
         let noncopyingArrayModules = XCTestFoundationCallbacks.noncopyingArrayModules(base: base, head: current.sources,
-            keys: keys, imports: graph.compilerImplicitImports)
+            keys: keys, imports: graph.compilerImplicitImports, reviewedImports: reviewedWitnessImports)
         let effects = XCTestRuntimeEffects(graph: graph, inputs: fileInputs, revisions: [base, current.sources], keys: keys,
             predicateSites: predicateSites, codingSites: codingSites, expectationOwners: expectationOwners,
             noncopyingArrayModules: noncopyingArrayModules)

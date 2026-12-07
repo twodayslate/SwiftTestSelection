@@ -888,6 +888,18 @@ private struct ReviewedOwnershipFixture {
         #expect(decision.status == "applied", "\(decision.reason)")
         #expect(decision.excludedFromFallback == [calendar])
         #expect(Set(report.selectedTests) == Set([caller, observer, future]))
+        let fullChanges = try GitChanges.readComparison(base: inputs.base, head: inputs.current.buildArtifact!.revision, at: root)
+        let fullSources = try XcodeHeadOnlySources.read(current: inputs.current, changes: fullChanges, base: inputs.base,
+            root: root, mappingPath: ".swift-test-selection.json")
+        #expect(fullSources.diagnostics == ["No base source boundary for Added.swift at \(inputs.base)"])
+        let full = select(inputs.current, fullSources, changes: fullChanges)
+        #expect(full.helperOwnershipDecisions?.first?.status == "applied")
+        // The added app file has no historical compiler body. That separate
+        // edit must retain coverage even though the helper proof succeeds.
+        #expect(full.selectedTests.contains(calendar))
+        var missingExisting = fullSources
+        missingExisting.diagnostics.append("No base source boundary for Existing.swift at \(inputs.base)")
+        #expect(select(inputs.current, missingExisting, changes: fullChanges).helperOwnershipDecisions?.first?.status == "unproven")
         var readerRule = inputs.rule, readerGraph = inputs.current, readerInputs = inputs.evidence
         readerRule.excluding = [future]
         readerGraph.mappings?.helperOwnershipRules = [readerRule]

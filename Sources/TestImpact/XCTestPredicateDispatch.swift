@@ -41,6 +41,9 @@ enum XCTestPredicateDispatch {
         var requiredMethods: Set<ValueMethod> = []
         var markerBindings: [String: String] = [:]
         var defaultedFormatFunctions: [String: [Parameters]] = [:]
+        /// Functions whose every predicate-format use is an immediate
+        /// constructor with literal SDK varargs. Nil predates this inventory.
+        var literalFormatRegions: Set<SourceRegion>? = nil
     }
 
     struct ValueMethod: Codable, Hashable, Sendable {
@@ -487,9 +490,43 @@ enum XCTestPredicateDispatch {
         return true
     }
 
+    private static func literalFormatRegions(in identifiers: [String: [TokenSyntax]], locations: SourceLocationConverter,
+                                             path: String) -> Set<SourceRegion> {
+        var functions: [SyntaxIdentifier: FunctionDeclSyntax] = [:], invalid = Set<SyntaxIdentifier>()
+        for token in identifiers["NSPredicate"] ?? [] {
+            var owners: [FunctionDeclSyntax] = [], ancestor = token.parent
+            while let node = ancestor {
+                if let function = node.as(FunctionDeclSyntax.self) { owners.append(function); functions[function.id] = function }
+                ancestor = node.parent
+            }
+            guard !owners.isEmpty else { continue }
+            var valid = false
+            if let reference = token.parent?.as(DeclReferenceExprSyntax.self) {
+                let member = reference.parent?.as(MemberAccessExprSyntax.self)
+                let expression = member.map(Syntax.init) ?? Syntax(reference)
+                if let call = expression.parent?.as(FunctionCallExprSyntax.self), call.calledExpression.id == expression.id,
+                   ["NSPredicate", "Foundation.NSPredicate"].contains(call.calledExpression.trimmedDescription),
+                   call.trailingClosure == nil, call.additionalTrailingClosures.isEmpty,
+                   call.arguments.first?.label?.text == "format" {
+                    valid = call.arguments.enumerated().allSatisfy { index, argument in
+                        guard index == 0 || argument.label == nil,
+                              let literal = argument.expression.as(StringLiteralExprSyntax.self) else { return false }
+                        return literal.segments.allSatisfy { $0.is(StringSegmentSyntax.self) }
+                    }
+                }
+            }
+            if !valid { invalid.formUnion(owners.map(\.id)) }
+        }
+        return Set(functions.filter { !invalid.contains($0.key) }.values.map {
+            .init(path: path, startLine: locations.location(for: $0.positionAfterSkippingLeadingTrivia).line,
+                  endLine: locations.location(for: $0.endPositionBeforeTrailingTrivia).line)
+        })
+    }
+
     static func evidence(in identifiers: [String: [TokenSyntax]], tree: SourceFileSyntax,
                          locations: SourceLocationConverter, path: String) -> Evidence? {
         var evidence = Evidence()
+        evidence.literalFormatRegions = literalFormatRegions(in: identifiers, locations: locations, path: path)
         evidence.applicationFactories = applicationFactories(in: identifiers)
         recordValueMethods(in: identifiers, tree: tree, evidence: &evidence)
         // A declaration alone performs no dispatch. Bind ordinary Swift calls and
