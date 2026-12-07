@@ -90,6 +90,9 @@ single file, and use the resulting revision as HEAD below. Use the analyzer and
 helper from this same checkout, an installed iOS 26.2 Simulator, and a new BUNDLE.
 
 ~~~sh
+swift build --package-path "$SWIFT_TEST_SELECTION" -c release --jobs 3
+TOOL="$SWIFT_TEST_SELECTION/.build/release/swift-test-impact"
+
 "$TOOL" select \
   --project "$CONSUMER/ChainOfCustody.xcodeproj" \
   --scheme ChainOfCustody --test-plan ChainOfCustody \
@@ -110,3 +113,37 @@ helper from this same checkout, an installed iOS 26.2 Simulator, and a new BUNDL
 
 The validation command also uses the original empty regression-support scope
 query and records each xcodebuild argv list to independently count builds.
+
+## Final fresh-capture result
+
+The optimized analyzer built from `e5b868b443c4c31b102ffcd39bd2934e75c4cdca`
+completed the fresh consumer query and retained verification successfully.
+The [machine-readable result](Issue110Validation.json) records the revisions,
+tool and plugin fingerprints, package pins, event counts and consumer checks.
+
+| Check | Result |
+| --- | --- |
+| Head builds / base compiler builds / compiler replays | 1 / 0 / 0 |
+| Captured frontend journals | 385 |
+| Captured / consumed compiler modules | 51 / 51 |
+| Reviewed package plugins / pinned implementation packages | 5 / 6 |
+| Authenticated macro input files | 2,321 |
+| Fresh input validation and final recheck | Passed |
+| Compiler extraction failures / incomplete-graph diagnostics | 0 / 0 |
+| Strict UI mappings | 399 |
+| Unmapped tests / unmatched selectors / unresolved boundaries | 0 / 0 / 0 |
+| Retained bundle publication and tool verification | Passed |
+| Consumer normalization and retained verification | Passed |
+
+The raw report selects 2,793 tests and retains 91 existing `head_only_build_input`
+diagnostics. The consumer's unchanged normalization and regression policy yield
+2,394 non-UI tests, 34 base UI tests, zero selected regressions and 365 deferred
+regressions. This validates the macro input boundary; it makes no test-equivalence
+or CI-savings claim. No consumer tests were executed by this capture/verification
+query.
+
+Local evidence is retained under `/tmp/coc-110-validation-release-final/`:
+`calls.jsonl`, `selection.log`, `impact.json`, `head-build/SILCapture/build.json`,
+`head-build/head-graph.json`, `head-build/complete.json`, `verify.json`,
+`audit-summary.json` and `consumer-verification.json`. The analyzer and four
+capture-helper file hashes were frozen before the query and rechecked afterward.
