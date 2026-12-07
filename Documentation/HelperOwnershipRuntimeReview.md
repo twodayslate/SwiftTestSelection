@@ -47,7 +47,7 @@ historical compiler bindings.
 
 The selector independently checks historical callers, immediate call sites,
 escaped references, overloads, lifecycle ownership, fixture readers, resource and
-Clang inputs, source-file consumers, and selector dispatch. A runtime review
+Clang inputs, source-file consumers, and selector dispatch. A witness review
 cannot waive those checks. Only the specific imported-actor ambiguity above can
 use the actor review; other unknown attributes, project destructors, XCTest
 observers and runtime metadata mutation remain conservative. A matching SDK
@@ -99,6 +99,25 @@ qualify. The selector preserves explicit producer and callback references and al
 independent file, selector, KVC and lifecycle checks. A reviewed SDK reference can close
 its own Foundation callback boundary; it cannot authorize arbitrary bridges in
 the function or give another function a producer proof.
+
+File inputs have a separate `files` review list. Each entry binds one `caller`
+and exact candidate `body`, with nonempty `evidence` and both guarantees:
+
+- `all-file-path-and-request-producers-are-authenticated`: audit all incoming
+  paths, URL/request operands, defaults, configuration and environment overrides
+  in both revisions. Include symlinks and filesystem mutation where relevant.
+- `file-operations-cannot-observe-compared-runner-sources`: every operation in
+  that body is confined to reviewed non-source inputs and outputs and cannot
+  reveal the changed runner files or their metadata.
+
+`runtimeReviewContext.fileCandidates` lists captured dependency bodies that may
+consume file operands; it supplies no approval. A file review requires the full
+matching runtime context, reference and file-operand inventories, a source-free
+dependency body and a runner capture origin. It does not approve repository
+readers, another body's paths, a new producer or missing capture evidence.
+Callbacks, witnesses, selectors, explicit dependencies and lifecycle effects
+retain their separate checks. A source path used to derive a PNG directory is
+not itself a proof that the resulting read cannot observe source files.
 
 A version 4 review can authenticate a pinned dependency body's missing source
 location only when all its capture origins belong to the complete runner import

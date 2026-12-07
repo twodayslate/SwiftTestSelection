@@ -5,6 +5,12 @@ import SwiftSyntax
 
 /// A runner can observe source bytes without a Swift call to the edited declaration.
 enum XCTestSourceFileAccess {
+    static func isFileInputCandidate(_ node: FunctionNode, in graph: DependencyGraph) -> Bool {
+        mayReadExternalFile(node, in: graph) || hasUnverifiedFileArguments(node, in: graph) ||
+            node.fileOperandCallees?.isEmpty == false || node.dynamicDeclarations.contains {
+                $0.hasPrefix("FileManager.") || $0.hasPrefix("FileHandle.") || $0.hasPrefix("InputStream.")
+            }
+    }
     private static let cReaders: Set<String> = [
         "fopen", "freopen", "open", "openat", "opendir", "readlink", "stat", "lstat", "fstatat",
         "getattrlist", "getattrlistat", "access", "mmap"
@@ -353,6 +359,7 @@ enum XCTestSourceFileAccess {
         private let runtimeModules: Set<String>?
         private let closedValueStorage: Bool
         private let reviewedWitnesses: [HelperOwnershipRuntimeWitnessReview]
+        private let reviewedFiles: [HelperOwnershipRuntimeFileReview]
         private static let formattingProtocols: Set<String> = [
             "TextOutputStreamable", "CustomStringConvertible", "CustomDebugStringConvertible", "CustomReflectable"
         ]
@@ -362,13 +369,15 @@ enum XCTestSourceFileAccess {
 
         init(changedPaths: Set<String>, repositoryModules: Set<String>, formattingExtensions: Set<String>? = nil,
              sourceRevisions: [[String: SwiftSourceSnapshot]] = [], reviewedWitnessImports: Bool = false,
-             runtimeModules: Set<String>? = nil, reviewedWitnesses: [HelperOwnershipRuntimeWitnessReview] = []) {
+             runtimeModules: Set<String>? = nil, reviewedWitnesses: [HelperOwnershipRuntimeWitnessReview] = [],
+             reviewedFiles: [HelperOwnershipRuntimeFileReview] = []) {
             self.changedPaths = changedPaths
             self.repositoryModules = repositoryModules
             self.formattingExtensions = formattingExtensions
             self.reviewedWitnessImports = reviewedWitnessImports
             self.runtimeModules = runtimeModules
             self.reviewedWitnesses = reviewedWitnesses
+            self.reviewedFiles = reviewedFiles
             closedValueStorage = sourceRevisions.count == 2 && sourceRevisions.allSatisfy { !$0.isEmpty } &&
                 XCTestRuntimeEffects.closedValueStorage(sourceRevisions.map { Array($0.values) })
             typeRevisions = sourceRevisions.map { revision in
@@ -803,6 +812,13 @@ enum XCTestSourceFileAccess {
                   let origins = node.captureModules, let runtimeModules, !origins.isDisjoint(with: runtimeModules),
                   let review = reviewedWitnesses.first(where: { $0.caller == node.id }), review.matches(node) else { return [] }
             return Set(review.symbols)
+        }
+
+        func hasReviewedFileInputs(_ node: FunctionNode) -> Bool {
+            guard reviewedWitnessImports, node.regions.isEmpty, !repositoryModules.contains(node.module),
+                  let origins = node.captureModules, let runtimeModules, !origins.isDisjoint(with: runtimeModules),
+                  let review = reviewedFiles.first(where: { $0.caller == node.id }) else { return false }
+            return review.matches(node)
         }
 
         func receivesCallerFile(_ node: FunctionNode) -> Bool {

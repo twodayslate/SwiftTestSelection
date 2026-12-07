@@ -334,6 +334,54 @@ import Testing
         reviewedBridges: inputs.verifiedFoundationOperands(in: runLoop)))
 }
 
+@Test func dependencyFileReviewsBindAllPathsAndPreserveCallbackGuards() {
+    let read = "$s10Foundation4DataV10contentsOf7optionsAcA3URLVh_So20NSDataReadingOptionsVtKcfC"
+    var node = FunctionNode(id: "read-reference", module: "Pinned", name: "referenceImage()")
+    node.captureModules = ["Pinned"]; node.compilerReferences = [read]; node.dependencies = [read]
+    node.fileOperandCallees = [read]; node.receiverGenericCalls = []
+    let review = HelperOwnershipRuntimeFileReview(caller: node.id, body: HelperBindingContracts.digest(node),
+        guarantees: HelperOwnershipRuntimeFileReview.requiredGuarantees,
+        evidence: "All incoming paths are the pinned PNG reference path; source inputs, aliases and overrides have been independently excluded.")
+    func inputs(_ value: HelperOwnershipRuntimeFileReview = review, reviewed: Bool = true) -> XCTestSourceFileAccess.RunnerInputs {
+        .init(changedPaths: ["UI.swift"], repositoryModules: ["UI"], reviewedWitnessImports: reviewed,
+              runtimeModules: ["UI", "Pinned"], reviewedFiles: [value])
+    }
+    func blocker(_ value: FunctionNode, _ fileInputs: XCTestSourceFileAccess.RunnerInputs) -> String? {
+        XCTestSelectorDispatch.compilerBlocker(for: "UI/Suite/test()",
+            graph: .init(functions: [value.id: value], tests: ["UI/Suite/test()": [value.id]]), fileInputs: fileInputs)
+    }
+    #expect(XCTestSourceFileAccess.isFileInputCandidate(node, in: .init()))
+    #expect(blocker(node, inputs(reviewed: false)) != nil)
+    #expect(blocker(node, inputs()) == nil)
+    for scenario in ["body", "caller", "guarantees", "evidence", "duplicate guarantee"] {
+        var invalid = review
+        switch scenario {
+        case "body": invalid.body = "changed"
+        case "caller": invalid.caller = "other"
+        case "guarantees": invalid.guarantees.removeLast()
+        case "evidence": invalid.evidence = " "
+        default: invalid.guarantees.append(invalid.guarantees[0])
+        }
+        #expect(blocker(node, inputs(invalid)) != nil, "\(scenario)")
+    }
+    for scenario in ["new input", "missing inventory", "missing references", "repository", "source location", "other process"] {
+        var changed = node
+        switch scenario {
+        case "new input": changed.compilerReferences?.insert("another-path-producer")
+        case "missing inventory": changed.fileOperandCallees = nil
+        case "missing references": changed.compilerReferences = nil
+        case "repository": changed.module = "UI"
+        case "source location": changed.regions = [.init(path: "UI.swift", startLine: 1, endLine: 1)]
+        default: changed.captureModules = ["App"]
+        }
+        #expect(!inputs().hasReviewedFileInputs(changed), "\(scenario)")
+    }
+    var callback = node; callback.dynamicDeclarations = ["Timer.invalidate"]
+    var callbackReview = review; callbackReview.body = HelperBindingContracts.digest(callback)
+    #expect(inputs(callbackReview).hasReviewedFileInputs(callback))
+    #expect(blocker(callback, inputs(callbackReview)) != nil)
+}
+
 @Test func aliasedPredicateVarargsRetainSourceReadingEncodingWitnesses() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -759,6 +807,19 @@ import Testing
     #expect(!witnessReview.matches(witnessContext))
     witnessReview.witnesses = [witness]
     witnessReview.context.witnessCandidates = nil
+    #expect(!witnessReview.matches(witnessContext))
+    witnessReview.witnesses = nil; witnessReview.context = witnessContext
+    let fileBody = try #require(witnessContext.fileCandidates?[dependency.id])
+    let fileReview = HelperOwnershipRuntimeFileReview(caller: dependency.id, body: fileBody,
+        guarantees: HelperOwnershipRuntimeFileReview.requiredGuarantees, evidence: "Independently reviewed all paths.")
+    witnessReview.files = [fileReview]
+    #expect(witnessReview.matches(witnessContext))
+    #expect(try JSONDecoder().decode(HelperOwnershipRuntimeReview.self, from: JSONEncoder().encode(witnessReview)) == witnessReview)
+    witnessReview.files?.append(fileReview)
+    #expect(!witnessReview.matches(witnessContext))
+    witnessReview.files = [fileReview]; witnessReview.files?[0].body = "changed"
+    #expect(!witnessReview.matches(witnessContext))
+    witnessReview.files = [fileReview]; witnessReview.context.fileCandidates = nil
     #expect(!witnessReview.matches(witnessContext))
 
     var named = policy

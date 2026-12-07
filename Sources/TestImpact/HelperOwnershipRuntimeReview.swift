@@ -9,6 +9,7 @@ public struct HelperOwnershipRuntimeReview: Codable, Equatable, Sendable {
     public var guarantees: [String]
     public var evidence: String
     public var witnesses: [HelperOwnershipRuntimeWitnessReview]? = nil
+    public var files: [HelperOwnershipRuntimeFileReview]? = nil
 
     public static let requiredGuarantees = [
         "runner-imported-actor-identities-are-authenticated",
@@ -30,7 +31,34 @@ public struct HelperOwnershipRuntimeReview: Codable, Equatable, Sendable {
                 } == true
             } ?? true) &&
             Set(witnesses?.map(\.caller) ?? []).count == (witnesses?.count ?? 0) &&
+            (files?.allSatisfy { $0.isValid && expected.fileCandidates?[$0.caller] == $0.body } ?? true) &&
+            Set(files?.map(\.caller) ?? []).count == (files?.count ?? 0) &&
             !evidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+/// Independent review of every path producer in an exact dependency body.
+/// This closes file-input checks only; callbacks and selector dispatch remain checked.
+public struct HelperOwnershipRuntimeFileReview: Codable, Equatable, Sendable {
+    public var caller: String
+    public var body: String
+    public var guarantees: [String]
+    public var evidence: String
+
+    public static let requiredGuarantees = [
+        "all-file-path-and-request-producers-are-authenticated",
+        "file-operations-cannot-observe-compared-runner-sources"
+    ]
+
+    var isValid: Bool {
+        !caller.isEmpty && !body.isEmpty &&
+            Set(guarantees) == Set(Self.requiredGuarantees) && guarantees.count == Self.requiredGuarantees.count &&
+            !evidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func matches(_ node: FunctionNode) -> Bool {
+        isValid && caller == node.id && body == HelperBindingContracts.digest(node) &&
+            node.compilerReferences != nil && node.fileOperandCallees != nil
     }
 }
 
@@ -88,6 +116,7 @@ public struct HelperOwnershipRuntimeContext: Codable, Equatable, Sendable {
     public var compiledTests: [String: String]
     public var runnerModules: [String]? = nil
     public var witnessCandidates: [String: HelperOwnershipRuntimeWitnessCandidate]? = nil
+    public var fileCandidates: [String: String]? = nil
 
     static func capture(current: XcodeTestGraph, source: XcodeHeadOnlySources,
                         tests: Set<String>, policy: ExpandedOwnership) -> Self? {
@@ -116,6 +145,7 @@ public struct HelperOwnershipRuntimeContext: Codable, Equatable, Sendable {
         guard let base = sources(runner, unowned: source.unownedBaseSources), let head = sources(current.sources) else { return nil }
         var compiled: [String: String] = [:]
         var witnesses: [String: HelperOwnershipRuntimeWitnessCandidate] = [:]
+        var files: [String: String] = [:]
         for test in tests.sorted() {
             guard let roots = graph.tests[test], !roots.isEmpty, roots.allSatisfy({ graph.functions[$0] != nil }),
                   graph.testDiagnostics[test]?.isEmpty ?? true else { return nil }
@@ -129,6 +159,9 @@ public struct HelperOwnershipRuntimeContext: Codable, Equatable, Sendable {
                     continue
                 }
                 nodes[id] = HelperBindingContracts.digest(node)
+                if node.regions.isEmpty, XCTestSourceFileAccess.isFileInputCandidate(node, in: graph) {
+                    files[id] = nodes[id]!
+                }
                 if node.regions.isEmpty, let references = node.compilerReferences {
                     let symbols = references.filter(HelperOwnershipRuntimeWitnessReview.supports).sorted()
                     if !symbols.isEmpty { witnesses[id] = .init(body: nodes[id]!, symbols: symbols) }
@@ -151,6 +184,6 @@ public struct HelperOwnershipRuntimeContext: Codable, Equatable, Sendable {
                      buildContext: HelperFormattingContracts.buildContext(current),
                      compilerInputs: binding.fingerprint, compiledTests: compiled,
                      runnerModules: current.runtimeInventory?.importedModules(from: [module])?.sorted(),
-                     witnessCandidates: witnesses)
+                     witnessCandidates: witnesses, fileCandidates: files)
     }
 }
