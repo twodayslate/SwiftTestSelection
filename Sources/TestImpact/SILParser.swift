@@ -140,7 +140,7 @@ public enum SILParser {
         static let block = try! NSRegularExpression(pattern: #"^(bb[0-9]+)[(:]"#)
         static let nilSwitch = try! NSRegularExpression(pattern: #"^switch_enum_addr (%[\w]+), case #Optional.some!enumelt: (bb[0-9]+), case #Optional.none!enumelt: bb[0-9]+(?:,|$)"#)
         static let receiverCast = try! NSRegularExpression(pattern: #"^(?:%[\w]+ = )?(?:unconditional_checked_cast(?:_addr|_value)?|checked_cast(?:_addr|_value)?_br|unchecked_(?:addr|trivial_bit|bitwise)_cast)\b.*? to (.+)"#)
-        static let genericApply = try! NSRegularExpression(pattern: #"^(?:%[\w]+ = )?(?<opcode>apply|try_apply|begin_apply|partial_apply)(?: \[[^\]]*\])* (?<callee>%[\w]+)<"#)
+        static let genericApply = try! NSRegularExpression(pattern: #"^(?:(?:%[\w]+|\(%[\w]+(?:, %[\w]+)*\)) = )?(?<opcode>apply|try_apply|begin_apply|partial_apply)(?: \[[^\]]*\])* (?<callee>%[\w]+)<"#)
         static let allocatingCall = try! NSRegularExpression(pattern: #"^(%\d+) = apply (%\d+)\((%\d+)\) : \$@convention\(method\) \(@thick ([\w.]+)\.Type\) -> @owned \4(?:,|\s|$)"#)
         static let releasedValue = try! NSRegularExpression(pattern: #"^strong_release (%\d+)(?:,|\s|$)"#)
         static let predicateApply = try! NSRegularExpression(pattern: #"^(?:%[\w]+ = )?apply(?: \[[^\]]*\])* %[\w]+\([^\r\n]*\) : \$@(?:noescape @)?callee_guaranteed \(\) -> (?:@out )?Bool$"#)

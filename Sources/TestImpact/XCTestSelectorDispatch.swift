@@ -378,7 +378,8 @@ enum XCTestSelectorDispatch {
                 return "Application launched through " + node.name + " has unverified runtime file inputs."
             }
             if let fileInputs {
-                if fileInputs.observesSource(node) || XCTestSourceFileAccess.mayReadExternalFile(node, in: graph) {
+                let reviewedFiles = fileInputs.hasReviewedFileInputs(node)
+                if fileInputs.observesSource(node) || (!reviewedFiles && XCTestSourceFileAccess.mayReadExternalFile(node, in: graph)) {
                     return "Compiled exclusion can observe source files through " + node.name
                 }
                 // Imported initializers bridge erased operands in forwarding
@@ -402,16 +403,16 @@ enum XCTestSelectorDispatch {
                 if fileInputs.hasUnverifiedRuntimeWitness(node, in: graph, verifiedBridges: verifiedBridges) {
                     return "Compiled exclusion can invoke an unverified protocol witness through " + node.name
                 }
-                if XCTestSourceFileAccess.hasUnverifiedFileArguments(node, in: graph) {
+                if !reviewedFiles && XCTestSourceFileAccess.hasUnverifiedFileArguments(node, in: graph) {
                     return "The capture cannot verify the file inputs of an external call in " + node.name
                 }
-                if fileInputs.canReadFiles(node) {
+                if !reviewedFiles && fileInputs.canReadFiles(node) {
                     if fileInputs.repositoryModules.contains(node.module) {
                         return "Compiled exclusion can read files through " + node.name
                     }
                     hasFileConsumer = true
                 }
-                if fileInputs.receivesCallerFile(node) { hasFileConsumer = true }
+                if !reviewedFiles && fileInputs.receivesCallerFile(node) { hasFileConsumer = true }
                 if node.regions.contains(where: { fileInputs.changedPaths.contains($0.path) }) { hasChangedCaller = true }
             }
             if !node.dynamicDeclarations.isDisjoint(with: kvcCallbacks) || !node.dynamicDeclarations.isDisjoint(with: compiledKVCProxies) ||
@@ -428,7 +429,7 @@ enum XCTestSelectorDispatch {
                 fileInputs?.verifiesBridgeOrigins(node.captureModules, modules: bridgeFreeModules) == true &&
                 node.receiverGenericCalls == [SDKReceiverContracts.dictionaryFromObjectiveC + "\tString, Any"]
                 ? [SDKReceiverContracts.dictionaryFromObjectiveC] : []
-            reviewedPredicateBridge.formUnion(fileInputs?.verifiedValueBridges(in: node) ?? [])
+            reviewedPredicateBridge.formUnion(fileInputs?.verifiedFoundationOperands(in: node) ?? [])
             if XCTestFoundationCallbacks.mayInvokeCallback(node, verifiedCodingSites: codingSites[node.module] ?? [],
                 noncopyingArrays: bridgeFreeModules.contains(node.module), reviewedBridges: reviewedPredicateBridge) {
                 return "Compiled exclusion can invoke a Foundation callback through " + node.name
@@ -473,7 +474,9 @@ enum XCTestSelectorDispatch {
     static func blocker(module: String, current: XcodeTestGraph, base: [String: SwiftSourceSnapshot],
                         evidence: HeadOnlyRuntimeSourceEvidence, names: Set<String>, excluded: Set<String>,
                         reviewedMember: (file: String, declaration: String)? = nil,
-                        retainedByRuntime: inout [String: String], reviewedRuntimeTests: Set<String> = []) -> String? {
+                        retainedByRuntime: inout [String: String], reviewedRuntimeTests: Set<String> = [],
+                        reviewedWitnesses: [HelperOwnershipRuntimeWitnessReview] = [],
+                        reviewedFiles: [HelperOwnershipRuntimeFileReview] = []) -> String? {
         // UI tests run in their own runner. If the compiler import inventory is
         // unavailable, inspect all captured project modules. A historical import
         // edit invalidates the narrower head closure.
@@ -523,7 +526,8 @@ enum XCTestSelectorDispatch {
             repositoryModules: Set(keys.map(owner)), formattingExtensions: XCTestSourceFileAccess.RunnerInputs.formattingExtensionTypes(
                 in: [base, current.sources], runnerKeys: keys, reviewedWitnessImports: reviewedWitnessImports),
             sourceRevisions: [base.filter { keys.contains($0.key) }, current.sources.filter { keys.contains($0.key) }],
-            reviewedWitnessImports: reviewedWitnessImports, runtimeModules: closure)
+            reviewedWitnessImports: reviewedWitnessImports, runtimeModules: closure,
+            reviewedWitnesses: reviewedWitnesses, reviewedFiles: reviewedFiles)
         // The base has no compiler index. Reuse an overload binding only when
         // the audited member is the sole change to the runner's source declarations.
         lazy var reuseFileBindings: Bool = {

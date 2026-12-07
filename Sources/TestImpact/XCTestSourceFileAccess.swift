@@ -5,6 +5,12 @@ import SwiftSyntax
 
 /// A runner can observe source bytes without a Swift call to the edited declaration.
 enum XCTestSourceFileAccess {
+    static func isFileInputCandidate(_ node: FunctionNode, in graph: DependencyGraph) -> Bool {
+        mayReadExternalFile(node, in: graph) || hasUnverifiedFileArguments(node, in: graph) ||
+            node.fileOperandCallees?.isEmpty == false || node.dynamicDeclarations.contains {
+                $0.hasPrefix("FileManager.") || $0.hasPrefix("FileHandle.") || $0.hasPrefix("InputStream.")
+            }
+    }
     private static let cReaders: Set<String> = [
         "fopen", "freopen", "open", "openat", "opendir", "readlink", "stat", "lstat", "fstatat",
         "getattrlist", "getattrlistat", "access", "mmap"
@@ -352,6 +358,8 @@ enum XCTestSourceFileAccess {
         private let reviewedWitnessImports: Bool
         private let runtimeModules: Set<String>?
         private let closedValueStorage: Bool
+        private let reviewedWitnesses: [HelperOwnershipRuntimeWitnessReview]
+        private let reviewedFiles: [HelperOwnershipRuntimeFileReview]
         private static let formattingProtocols: Set<String> = [
             "TextOutputStreamable", "CustomStringConvertible", "CustomDebugStringConvertible", "CustomReflectable"
         ]
@@ -361,12 +369,15 @@ enum XCTestSourceFileAccess {
 
         init(changedPaths: Set<String>, repositoryModules: Set<String>, formattingExtensions: Set<String>? = nil,
              sourceRevisions: [[String: SwiftSourceSnapshot]] = [], reviewedWitnessImports: Bool = false,
-             runtimeModules: Set<String>? = nil) {
+             runtimeModules: Set<String>? = nil, reviewedWitnesses: [HelperOwnershipRuntimeWitnessReview] = [],
+             reviewedFiles: [HelperOwnershipRuntimeFileReview] = []) {
             self.changedPaths = changedPaths
             self.repositoryModules = repositoryModules
             self.formattingExtensions = formattingExtensions
             self.reviewedWitnessImports = reviewedWitnessImports
             self.runtimeModules = runtimeModules
+            self.reviewedWitnesses = reviewedWitnesses
+            self.reviewedFiles = reviewedFiles
             closedValueStorage = sourceRevisions.count == 2 && sourceRevisions.allSatisfy { !$0.isEmpty } &&
                 XCTestRuntimeEffects.closedValueStorage(sourceRevisions.map { Array($0.values) })
             typeRevisions = sourceRevisions.map { revision in
@@ -393,12 +404,14 @@ enum XCTestSourceFileAccess {
             guard reviewedWitnessImports, let runtimeModules, !runtimeModules.isEmpty,
                   let references = node.compilerReferences else { return node.dependencies }
             let closedComparisons = !hasUnverifiedRuntimeWitness(node, in: graph)
+            let reviewedSymbols = reviewedWitnessSymbols(in: node)
             return node.dependencies.filter { id in
                 // The verified substitutions close these SDK value/collection
                 // witnesses. Walking an uninstantiated serialized body would
                 // expand its generic dispatch to unrelated conformances. Input
                 // producers and callback references remain caller dependencies.
-                if closedComparisons && references.contains(id) && SDKReceiverContracts.consumesComparisonWitness(id) { return false }
+                if closedComparisons && references.contains(id) &&
+                    (SDKReceiverContracts.consumesComparisonWitness(id) || reviewedSymbols.contains(id)) { return false }
                 if references.contains(id) { return true }
                 guard let origins = graph.functions[id]?.captureModules, !origins.isEmpty else { return true }
                 return !origins.isDisjoint(with: runtimeModules)
@@ -419,11 +432,12 @@ enum XCTestSourceFileAccess {
             return true
         }
 
-        func verifiedValueBridges(in node: FunctionNode) -> Set<String> {
+        func verifiedFoundationOperands(in node: FunctionNode) -> Set<String> {
+            let reviewed = reviewedWitnessSymbols(in: node)
             guard reviewedWitnessImports, closedValueStorage, let calls = node.receiverGenericCalls,
                   let shadows = comparisonShadows, !node.regions.isEmpty,
-                  node.regions.allSatisfy({ comparisonSources.contains($0.path) }) else { return [] }
-            return Set((node.compilerReferences ?? []).filter { symbol in
+                  node.regions.allSatisfy({ comparisonSources.contains($0.path) }) else { return reviewed }
+            return reviewed.union((node.compilerReferences ?? []).filter { symbol in
                 // The concrete String bridge has no generic substitutions.
                 // Its NSString operand still needs the complete, two-revision
                 // proof excluding project Foundation storage subclasses.
@@ -613,8 +627,8 @@ enum XCTestSourceFileAccess {
                     let historical = Dictionary(grouping: base.units, by: \.key)
                     for unit in head.units where unit.kind == "function" {
                         guard let peers = historical[unit.key], peers.count == 1, let old = peers.first,
-                              Self.hasOnlyClosedPredicateFormats(unit, in: head),
-                              Self.hasOnlyClosedPredicateFormats(old, in: base) else { continue }
+                              Self.hasOnlyClosedPredicateFormats(unit, in: head, allowStringParameters: reviewedWitnessImports && closedValueStorage),
+                              Self.hasOnlyClosedPredicateFormats(old, in: base, allowStringParameters: reviewedWitnessImports && closedValueStorage) else { continue }
                         emptyPredicateFormats[path, default: []].insert(unit.region)
                     }
                 }
@@ -690,14 +704,27 @@ enum XCTestSourceFileAccess {
         }
 
         func observesSource(_ node: FunctionNode) -> Bool {
-            node.regions.contains { location in
+            // A default argument has the parameter's source location, which
+            // also intersects its entire enclosing declaration. Do not inherit
+            // that declaration's file reads when this separately captured body
+            // only constructs a value. Missing or opaque instruction evidence,
+            // calls, state accesses and cleanup still require the source audit.
+            if node.name.hasPrefix("default argument "),
+               node.hasModeledDiscoveryInstructions == true, node.mayDestroyValue == false,
+               node.compilerReferences == [], node.dependencies.isEmpty,
+               node.dynamicDeclarations.isEmpty, node.uncertainties.isEmpty,
+               node.stateAccesses == [], node.receiverErrorEffects == [],
+               node.receiverIndirectErrorEffects == [] { return false }
+            return node.regions.contains { location in
                 regions[location.path]?.contains(where: location.intersects) == true
             }
         }
 
-        private static func hasOnlyClosedPredicateFormats(_ unit: SourceUnit, in source: SwiftSourceSnapshot) -> Bool {
+        private static func hasOnlyClosedPredicateFormats(_ unit: SourceUnit, in source: SwiftSourceSnapshot, allowStringParameters: Bool = false) -> Bool {
             if source.helperImportsLocal == true,
                source.ownershipPredicateAudit?.literalConstructorRegions?.contains(unit.region) == true { return true }
+            if allowStringParameters, source.helperImportsLocal == true,
+               source.ownershipPredicateAudit?.stringParameterConstructorRegions?.contains(unit.region) == true { return true }
             // Reuse the authenticated call-arity inventory. A bare initializer
             // reference or another format call cannot authenticate an SDK
             // varargs invocation merely because one empty constructor exists.
@@ -716,11 +743,13 @@ enum XCTestSourceFileAccess {
         }
 
         func hasUnverifiedRuntimeWitness(_ node: FunctionNode, in graph: DependencyGraph, verifiedBridges: Set<String> = []) -> Bool {
+            let reviewed = reviewedWitnessSymbols(in: node)
             let consumers = (node.compilerReferences ?? node.dependencies).filter { symbol in
                 guard SDKReceiverContracts.consumesRuntimeWitness(symbol) else { return false }
                 if verifiedBridges.contains(symbol) { return false }
+                if reviewed.contains(symbol) { return false }
                 if symbol.hasPrefix("$sSo11NSPredicateC10FoundationE6format"),
-                   comparisonShadows?.isDisjoint(with: ["NSPredicate", "Foundation", "StringLiteralType", "Swift"]) == true,
+                   comparisonShadows?.isDisjoint(with: ["NSPredicate", "Foundation", "String", "StringLiteralType", "Swift"]) == true,
                    !node.regions.isEmpty,
                    node.regions.allSatisfy({ region in
                        emptyPredicateFormats[region.path]?.contains { owner in
@@ -736,6 +765,18 @@ enum XCTestSourceFileAccess {
                 // A serialized standard-library body such as Collection.map
                 // has no project source. Its ContiguousArray<T> is bound in Swift.
                 shadows = []
+            } else if reviewedWitnessImports, node.regions.isEmpty,
+                      !repositoryModules.contains(node.module),
+                      let origins = node.captureModules, !origins.isEmpty,
+                      let runtimeModules, origins.isSubset(of: runtimeModules),
+                      let comparisonShadows {
+                // Build-time SIL from a pinned package need not have checkout-
+                // relative locations. Version 4 reviews authenticate bindings
+                // in these exact compiled dependency bodies as well as imports.
+                // This supplies identity only; every operand still needs a
+                // closed SDK contract below. Never apply it to an unlocated
+                // repository body or a body captured in another process.
+                shadows = comparisonShadows
             } else {
                 guard let comparisonShadows, let imports = graph.compilerImplicitImports?[node.module],
                       (reviewedWitnessImports || imports.isSubset(of: SDKTestHelperSyntax.trustedCallerModules)), !node.regions.isEmpty,
@@ -753,12 +794,31 @@ enum XCTestSourceFileAccess {
                     return fields.count == 2 && uses.contains(String(fields[0]))
                 }) else { return true }
                 return uses.contains { arguments in
-                    guard let names = SDKReceiverContracts.runtimeWitnessTypeNames(arguments, for: symbol, formattingExtensions: formattingExtensions) else { return true }
+                    guard let names = SDKReceiverContracts.runtimeWitnessTypeNames(arguments, for: symbol,
+                        formattingExtensions: formattingExtensions,
+                        reviewedStorage: reviewedWitnessImports && node.regions.isEmpty && !repositoryModules.contains(node.module)) else { return true }
                     return names.contains { name in
                         name.split(separator: ".").contains { shadows.contains(String($0)) }
                     }
                 }
             }
+        }
+
+        /// These contracts apply only after the enclosing comparison review
+        /// matches. They cannot waive repository source, file, selector, KVC or
+        /// callback checks. Explicit operand producers stay in the call graph.
+        func reviewedWitnessSymbols(in node: FunctionNode) -> Set<String> {
+            guard reviewedWitnessImports, node.regions.isEmpty, !repositoryModules.contains(node.module),
+                  let origins = node.captureModules, let runtimeModules, !origins.isDisjoint(with: runtimeModules),
+                  let review = reviewedWitnesses.first(where: { $0.caller == node.id }), review.matches(node) else { return [] }
+            return Set(review.symbols)
+        }
+
+        func hasReviewedFileInputs(_ node: FunctionNode) -> Bool {
+            guard reviewedWitnessImports, node.regions.isEmpty, !repositoryModules.contains(node.module),
+                  let origins = node.captureModules, let runtimeModules, !origins.isDisjoint(with: runtimeModules),
+                  let review = reviewedFiles.first(where: { $0.caller == node.id }) else { return false }
+            return review.matches(node)
         }
 
         func receivesCallerFile(_ node: FunctionNode) -> Bool {
