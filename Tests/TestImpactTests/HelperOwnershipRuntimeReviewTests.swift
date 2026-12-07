@@ -259,7 +259,7 @@ import Testing
     }
     let graph = DependencyGraph(functions: [node.id: node])
     #expect(!inputs("reviewed").hasUnverifiedRuntimeWitness(node, in: graph))
-    #expect(inputs("reviewed").verifiedValueBridges(in: node) == [bridge])
+    #expect(inputs("reviewed").verifiedFoundationOperands(in: node) == [bridge])
     #expect(inputs("reviewed").runtimeDependencies(of: node, in: graph) == ["producer"])
     #expect(inputs("unreviewed").hasUnverifiedRuntimeWitness(node, in: graph))
     for scenario in ["body", "caller", "guarantees", "evidence", "duplicate", "unknown symbol"] {
@@ -291,6 +291,33 @@ import Testing
     fileProducer.dynamicDeclarations = ["FileManager.contents"]
     let callerGraph = DependencyGraph(functions: [node.id: node, fileProducer.id: fileProducer], tests: ["UI/Suite/test()": [node.id]])
     #expect(XCTestSelectorDispatch.compilerBlocker(for: "UI/Suite/test()", graph: callerGraph, fileInputs: inputs("reviewed")) != nil)
+}
+
+@Test func graphicsOperandReviewsKeepSchedulingAndExplicitCallbackGuards() {
+    let data = "$sSo12CGContextRefa4dataSvSgvgTo"
+    var node = FunctionNode(id: "image-context", module: "Pinned", name: "pixels()")
+    node.captureModules = ["Pinned"]; node.compilerReferences = [data, "producer"]
+    node.receiverGenericCalls = []; node.dependencies = node.compilerReferences!
+    let review = HelperOwnershipRuntimeWitnessReview(caller: node.id, body: HelperBindingContracts.digest(node),
+        symbols: [data], guarantees: HelperOwnershipRuntimeWitnessReview.requiredGuarantees,
+        evidence: "The captured caller uses a fresh bitmap context with SDK color space and plain numeric pixel storage; no patterns or project callbacks.")
+    let inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [], repositoryModules: ["UI"],
+        reviewedWitnessImports: true, runtimeModules: ["UI", "Pinned"], reviewedWitnesses: [review])
+    #expect(review.isValid)
+    #expect(XCTestFoundationCallbacks.mayInvokeCallback(node, verifiedCodingSites: []))
+    #expect(!XCTestFoundationCallbacks.mayInvokeCallback(node, verifiedCodingSites: [],
+        reviewedBridges: inputs.verifiedFoundationOperands(in: node)))
+    #expect(inputs.runtimeDependencies(of: node, in: .init()) == ["producer"])
+    for scheduling in ["CFRunLoopRun", "CFNotificationCenterPostNotification", "unreviewedCFunction"] {
+        var invalid = review; invalid.symbols = [scheduling]
+        #expect(!invalid.isValid)
+    }
+    var callback = node; callback.dynamicDeclarations = ["Timer.invalidate"]
+    #expect(XCTestFoundationCallbacks.mayInvokeCallback(callback, verifiedCodingSites: [],
+        reviewedBridges: inputs.verifiedFoundationOperands(in: callback)))
+    var runLoop = node; runLoop.compilerReferences?.insert("CFRunLoopRun")
+    #expect(XCTestFoundationCallbacks.mayInvokeCallback(runLoop, verifiedCodingSites: [],
+        reviewedBridges: inputs.verifiedFoundationOperands(in: runLoop)))
 }
 
 @Test func aliasedPredicateVarargsRetainSourceReadingEncodingWitnesses() throws {
@@ -403,7 +430,7 @@ import Testing
         try #require(inputs.record(base: before, head: after, path: "UI.swift", module: "UI") == nil)
         var node = FunctionNode(id: "root", module: "UI", name: "run()", regions: [.init(path: "UI.swift", startLine: 2, endLine: 2)])
         node.compilerReferences = [bridge]; node.receiverGenericCalls = [bridge + "\t" + arguments]
-        return inputs.verifiedValueBridges(in: node)
+        return inputs.verifiedFoundationOperands(in: node)
     }
     #expect(try verified() == [bridge])
     #expect(try verified(reviewed: false).isEmpty)
@@ -432,7 +459,7 @@ import Testing
         try #require(inputs.record(base: before, head: after, path: "UI.swift", module: "UI") == nil)
         var node = FunctionNode(id: "root", module: "UI", name: "run()", regions: [.init(path: "UI.swift", startLine: 2, endLine: 2)])
         node.compilerReferences = [bridge]; node.receiverGenericCalls = []
-        return inputs.verifiedValueBridges(in: node)
+        return inputs.verifiedFoundationOperands(in: node)
     }
     #expect(try verified() == [bridge])
     #expect(try verified(reviewed: false).isEmpty)

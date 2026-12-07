@@ -423,10 +423,8 @@ enum XCTestSourceFileAccess {
             return true
         }
 
-        func verifiedValueBridges(in node: FunctionNode) -> Set<String> {
-            let reviewed = reviewedWitnessSymbols(in: node).filter {
-                $0.contains("bridgeToObjectiveC") || $0.contains("BridgeFromObjectiveC")
-            }
+        func verifiedFoundationOperands(in node: FunctionNode) -> Set<String> {
+            let reviewed = reviewedWitnessSymbols(in: node)
             guard reviewedWitnessImports, closedValueStorage, let calls = node.receiverGenericCalls,
                   let shadows = comparisonShadows, !node.regions.isEmpty,
                   node.regions.allSatisfy({ comparisonSources.contains($0.path) }) else { return reviewed }

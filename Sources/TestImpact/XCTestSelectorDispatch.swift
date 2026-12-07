@@ -428,7 +428,7 @@ enum XCTestSelectorDispatch {
                 fileInputs?.verifiesBridgeOrigins(node.captureModules, modules: bridgeFreeModules) == true &&
                 node.receiverGenericCalls == [SDKReceiverContracts.dictionaryFromObjectiveC + "\tString, Any"]
                 ? [SDKReceiverContracts.dictionaryFromObjectiveC] : []
-            reviewedPredicateBridge.formUnion(fileInputs?.verifiedValueBridges(in: node) ?? [])
+            reviewedPredicateBridge.formUnion(fileInputs?.verifiedFoundationOperands(in: node) ?? [])
             if XCTestFoundationCallbacks.mayInvokeCallback(node, verifiedCodingSites: codingSites[node.module] ?? [],
                 noncopyingArrays: bridgeFreeModules.contains(node.module), reviewedBridges: reviewedPredicateBridge) {
                 return "Compiled exclusion can invoke a Foundation callback through " + node.name

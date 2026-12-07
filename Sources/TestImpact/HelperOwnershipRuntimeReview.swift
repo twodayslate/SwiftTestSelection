@@ -56,9 +56,13 @@ public struct HelperOwnershipRuntimeWitnessReview: Codable, Equatable, Sendable 
 
     var isValid: Bool {
         !caller.isEmpty && !body.isEmpty && !symbols.isEmpty && Set(symbols).count == symbols.count &&
-            symbols.allSatisfy(SDKReceiverContracts.consumesRuntimeWitness) &&
+            symbols.allSatisfy(Self.supports) &&
             Set(guarantees) == Set(Self.requiredGuarantees) && guarantees.count == Self.requiredGuarantees.count &&
             !evidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    static func supports(_ symbol: String) -> Bool {
+        SDKReceiverContracts.consumesRuntimeWitness(symbol) || XCTestFoundationCallbacks.supportsOperandReview(symbol)
     }
 
     func matches(_ node: FunctionNode) -> Bool {
@@ -126,7 +130,7 @@ public struct HelperOwnershipRuntimeContext: Codable, Equatable, Sendable {
                 }
                 nodes[id] = HelperBindingContracts.digest(node)
                 if node.regions.isEmpty, let references = node.compilerReferences {
-                    let symbols = references.filter(SDKReceiverContracts.consumesRuntimeWitness).sorted()
+                    let symbols = references.filter(HelperOwnershipRuntimeWitnessReview.supports).sorted()
                     if !symbols.isEmpty { witnesses[id] = .init(body: nodes[id]!, symbols: symbols) }
                 }
                 pending.append(contentsOf: node.dependencies)

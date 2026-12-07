@@ -298,14 +298,27 @@ enum XCTestFoundationCallbacks {
     /// Run loops and graphics contexts can enter callbacks registered elsewhere,
     /// including timer/source contexts and patterns installed in a cached context.
     /// Core Graphics consumers also dispatch through CFData and CFString operands.
-    private static func coreFoundationCallback(_ symbol: String) -> Bool {
-        let name: Substring
+    private static func importedCName(_ symbol: String) -> Substring? {
         if symbol.hasPrefix("$sSo") {
             let encoded = symbol.dropFirst(4)
             let digits = encoded.prefix(while: \.isNumber)
-            guard let count = Int(digits), count > 0, encoded.count >= digits.count + count else { return false }
-            name = encoded.dropFirst(digits.count).prefix(count)
-        } else { name = symbol[...] }
+            guard let count = Int(digits), count > 0, encoded.count >= digits.count + count else { return nil }
+            return encoded.dropFirst(digits.count).prefix(count)
+        }
+        return symbol[...]
+    }
+
+    /// Exact producer reviews may close SDK value storage and graphics inputs.
+    /// They do not approve run loops, notifications, timers or other scheduling
+    /// APIs whose callbacks can come from an unrelated root.
+    static func supportsOperandReview(_ symbol: String) -> Bool {
+        if symbol == "$ss5ErrorP10FoundationE20localizedDescriptionSSvg" || errorBridgeSymbols.contains(where: symbol.hasPrefix) { return true }
+        guard let name = importedCName(symbol) else { return false }
+        return ["CFData", "CFString", "CGDataProvider", "CGColorSpace", "CGFont", "CGContext"].contains(where: name.hasPrefix)
+    }
+
+    private static func coreFoundationCallback(_ symbol: String) -> Bool {
+        guard let name = importedCName(symbol) else { return false }
         return ["CFHash", "CFEqual", "CFCopyDescription", "CFCopyFormattingDescription", "CFShow", "CFShowStr"].contains(String(name)) ||
             ["CFArray", "CFBag", "CFBinaryHeap", "CFDictionary", "CFSet", "CFTree",
              "CFString", "CFAttributedString", "CFData", "CFDate", "CFNumber", "CFBoolean",

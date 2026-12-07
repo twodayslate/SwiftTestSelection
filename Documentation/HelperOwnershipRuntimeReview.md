@@ -71,9 +71,16 @@ uninstantiated generic body to every captured conformance. The exact imported
 integer-RawValue contracts; custom witnesses and altered forwarding bodies remain
 conservative.
 
-For a dependency operation with erased operands, a runtime review may contain
+For a dependency operation with erased operands or SDK callback-capable value inputs,
+a runtime review may contain
 `witnesses`. Each entry names one `caller`, its exact candidate `body` digest,
 the SDK `symbols` reviewed in that body, two guarantees, and supporting `evidence`.
+Supported references include the closed witness families, CFData/CFString, Core
+Graphics contexts/providers/color spaces/fonts, NSError conversion and
+Error.localizedDescription.
+A review must close every concrete producer, including bitmap patterns, provider
+callbacks, object subclasses and SDK error producers where applicable. Scheduling
+APIs such as CFRunLoop and CFNotificationCenter are excluded from this mechanism.
 `runtimeReviewContext.witnessCandidates` exposes the captured candidates; it does
 not approve them. The two additional per-entry guarantees are:
 
@@ -89,7 +96,7 @@ These entries require the matching enclosing runtime context and a source-free
 dependency body captured in this runner. Unknown symbols, missing call/reference
 inventories, duplicate entries, stale bodies and out-of-closure callers do not
 qualify. The selector preserves explicit producer and callback references and all
-independent file, selector, KVC and lifecycle checks. A reviewed bridge can close
+independent file, selector, KVC and lifecycle checks. A reviewed SDK reference can close
 its own Foundation callback boundary; it cannot authorize arbitrary bridges in
 the function or give another function a producer proof.
 
