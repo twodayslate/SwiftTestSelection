@@ -531,7 +531,8 @@ enum XCTestSelectorDispatch {
                       let references = snapshot.helperReferences else {
                     return "Missing XCTest selector evidence in " + key
                 }
-                if !excluded.isEmpty, let reason = XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: snapshot, path: key) {
+                if !excluded.isEmpty, let reason = XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: snapshot, path: key,
+                        reviewedActorImports: excluded.isSubset(of: reviewedRuntimeTests)) {
                     return reason
                 }
                 if identifiers.contains("defaultTestSuite") || identifiers.contains("XCTestSuite") ||

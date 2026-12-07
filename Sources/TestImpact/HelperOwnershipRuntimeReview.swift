@@ -10,6 +10,7 @@ public struct HelperOwnershipRuntimeReview: Codable, Equatable, Sendable {
     public var evidence: String
 
     public static let requiredGuarantees = [
+        "runner-imported-actor-identities-are-authenticated",
         "callbacks-complete-before-return",
         "application-and-sdk-effects-have-only-declared-state-observers",
         "application-cannot-observe-compared-runner-source-files",

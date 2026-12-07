@@ -403,7 +403,8 @@ enum XCTestSourceFileAccess {
             return shadows
         }
 
-        static func valueLifetimeBlocker(in source: SwiftSourceSnapshot, path: String) -> String? {
+        static func valueLifetimeBlocker(in source: SwiftSourceSnapshot, path: String,
+                                        reviewedActorImports: Bool = false) -> String? {
             // A release inside an SDK collection, an erased value or a closure
             // can run a deinitializer or an SDK cleanup callback without a
             // captured call edge. The SIL lifetime flag is not a complete typed
@@ -415,7 +416,11 @@ enum XCTestSourceFileAccess {
             let onlyConformanceModifiers = source.helperDeclarationsComplete == false &&
                 source.helperDeclarationIssues?.isEmpty == false &&
                 source.helperDeclarationIssues?.allSatisfy({ $0.kind == "unresolved-attribute" && $0.spelling == "@retroactive" }) == true
-            guard source.helperDeclarationsComplete == true || onlyConformanceModifiers,
+            let onlyReviewedActors = reviewedActorImports && source.helperDeclarationIssues?.isEmpty == false &&
+                source.helperDeclarationIssues?.allSatisfy({
+                    $0.kind == "unresolved-global-actor" && ["@MainActor", "@Swift.MainActor"].contains($0.spelling)
+                }) == true
+            guard source.helperDeclarationsComplete == true || onlyConformanceModifiers || onlyReviewedActors,
                   let members = source.dispatchMembers, let identifiers = source.identifierNames else {
                 return "Missing runner value-lifetime evidence in " + path
             }

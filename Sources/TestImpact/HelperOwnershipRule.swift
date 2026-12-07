@@ -613,7 +613,9 @@ extension HelperOwnershipRule {
         if let reason = XCTestSelectorDispatch.blocker(module: module, current: current, base: sourceEvidence.base,
                 evidence: evidence, names: selectorNames, excluded: candidates, reviewedMember: (sourceKey, declaration),
                 retainedByRuntime: &runtimeReasons, reviewedRuntimeTests: reviewed ? candidates : []) {
-            return reject(reason)
+            var decision = reject(reason)
+            decision.runtimeReviewContext = reviewContext
+            return decision
         }
         if let other = uncoveredCaller(of: callerSymbols) {
             return reject("Compiled caller outside the declared callers: " + other)

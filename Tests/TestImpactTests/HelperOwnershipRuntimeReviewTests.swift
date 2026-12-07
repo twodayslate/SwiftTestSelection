@@ -4,6 +4,20 @@ import Foundation
 import Testing
 @testable import TestImpact
 
+@Test func reviewedActorImportsDoNotWaiveOtherDeclarationOrLifetimeChecks() {
+    func blocker(_ body: String, reviewed: Bool) -> String? {
+        let source = SwiftSourceSnapshot.parse("import UnknownPackage\n@MainActor final class Example {\n" + body + "\n}",
+            path: "UI.swift", module: "UI")
+        return XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: source, path: "UI.swift",
+            reviewedActorImports: reviewed)
+    }
+    #expect(blocker("", reviewed: false) != nil)
+    #expect(blocker("", reviewed: true) == nil)
+    #expect(blocker("deinit {}", reviewed: true)?.contains("deinitializer") == true)
+    #expect(blocker("@UnknownMacro func value() {}", reviewed: true)?.contains("Missing runner") == true)
+    #expect(blocker("let handle: UnsafeRawPointer? = nil", reviewed: true) != nil)
+}
+
 @Test func ownershipRuntimeReviewAuthenticatesSourcesRootsAndScope() throws {
     let snapshot = SwiftSourceSnapshot.parse("func value() {}", path: "UI.swift", module: "UI")
     let node = FunctionNode(id: "root", module: "UI", name: "Suite.test()")

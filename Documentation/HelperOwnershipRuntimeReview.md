@@ -5,8 +5,11 @@ consumer assertion about SDK callbacks and the application, backed by independen
 review. A generated fingerprint or a passing test run does not establish these
 properties. The default selection is unchanged without a matching review.
 
-The review must establish all four guarantees:
+The review must establish all five guarantees:
 
+- `runner-imported-actor-identities-are-authenticated`: imported modules and
+  re-exports at both revisions resolve `@MainActor` and `@Swift.MainActor` to the
+  Swift actor, with no namesake macro or additional declaration effects.
 - `callbacks-complete-before-return`: callbacks used by the reviewed helper and
   the proposed exclusions finish before their operation returns, including
   completion, timeout and interruption.
@@ -29,7 +32,9 @@ historical compiler bindings.
 The selector independently checks historical callers, immediate call sites,
 escaped references, overloads, lifecycle ownership, fixture readers, resource and
 Clang inputs, source-file consumers, and selector dispatch. A runtime review
-cannot waive those checks. It covers unmodeled runtime effects and the app-input
+cannot waive those checks. Only the specific imported-actor ambiguity above can
+use the actor review; other unknown attributes, project destructors and opaque
+value owners remain conservative. It covers unmodeled runtime effects and the app-input
 barrier for `XCUIApplication.launch` and `activate`; subprocesses and other
 application launch APIs remain conservative. Other reasons to select a test
 continue to apply.
@@ -40,7 +45,7 @@ continue to apply.
    independent selection scopes. Retain the products and graph.
 2. Run repository-backed `mapping-review` with the proposed ownership rules.
    Decisions that reach runtime checking expose `runtimeReviewContext`.
-3. Independently review the effects above. Add that exact context, all four
+3. Independently review the effects above. Add that exact context, all five
    guarantee strings, and the supporting evidence to each rule's `runtimeReview`.
 4. Repeat `mapping-review` over the same immutable graph. Inspect the primary
    report, every independent scope, and the consumer's final execution policy.

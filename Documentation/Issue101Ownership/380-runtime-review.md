@@ -6,6 +6,13 @@ CI overlays at `f97f9544d9bc798ac353d17ad204673794135e81` and
 snapshot exclusions in `380-grouped.json`. It does not authorize a broader
 calendar exclusion, a #383 exclusion, or a hostless Core boundary.
 
+Runner files that import SnapshotTesting have an unresolved `@MainActor`
+inventory because that package is outside the built-in import set. The captured
+package's declarations and exports introduce no `MainActor` type, alias, macro or
+re-export that changes this attribute. Its exact resolved dependency is identical
+at both compared revisions. The actor review covers this namespace ambiguity;
+it supplies no evidence for another attribute or a project destructor.
+
 The geometry helper reads `send.exists` and `send.frame`, then compares finite
 rectangle coordinates. Its predicate does not write app or runner state. It
 passes that predicate to the original `TestSupport/ConditionWaiter.swift`.
