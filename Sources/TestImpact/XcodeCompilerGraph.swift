@@ -84,6 +84,9 @@ enum XcodeCompilerGraph {
                             return (try publish(capturedModule), [consumption.report("Captured SIL \(job.module): validated primary coverage; skipped compiler replay")], false)
                         }
                     } catch let error as CapturedSIL.UnsupportedLayout {
+                        guard allowCompilerReplay else {
+                            throw ImpactError("Captured SIL \(job.module): \(error). Compiler replay is forbidden because dependency inputs were not validated before extraction.")
+                        }
                         captureMessages.append("Captured SIL \(job.module): \(error); replaying module")
                     }
                     // Dependency sources can have changed while parsing other

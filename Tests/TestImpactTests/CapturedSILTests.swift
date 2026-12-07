@@ -218,12 +218,12 @@ import Testing
     let captured = CapturedSIL(modules: ["CaptureReplay": [sil]], fingerprints: [sil.path: try ArtifactFiles.digest(sil)], diagnostics: [])
     // Do not block a Swift Testing cooperative executor while waiting for the
     // extractor's bounded worker queue (other compiled suites run concurrently).
-    func extract() async -> (DependencyGraph, [String]) {
+    func extract(allowReplay: Bool = true) async -> (DependencyGraph, [String]) {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 var messages: [String] = []
                 let graph = XcodeCompilerGraph.extract(log: log, sourceRoot: root, directory: root, derived: root,
-                    progress: { messages.append($0) }, ownership: ["CaptureReplay": ["Value.swift"]], captured: captured)
+                    progress: { messages.append($0) }, ownership: ["CaptureReplay": ["Value.swift"]], captured: captured, allowCompilerReplay: allowReplay)
                 continuation.resume(returning: (graph, messages))
             }
         }
@@ -232,6 +232,13 @@ import Testing
     #expect(graph.diagnostics.isEmpty)
     #expect(graph.functions.values.contains { $0.name == "value()" })
     #expect(messages.contains { $0.contains("replaying module") })
+    let (forbidden, forbiddenMessages) = await extract(allowReplay: false)
+    #expect(forbidden.functions.isEmpty)
+    #expect(forbidden.diagnostics.contains {
+        $0.contains("CaptureReplay") && $0.contains(sil.path) &&
+        $0.contains("expected canonical SIL header") && $0.contains("Compiler replay is forbidden")
+    })
+    #expect(!forbiddenMessages.contains { $0.contains("replaying module") || $0.contains("Compiled ") })
     try "tampered".write(to: sil, atomically: true, encoding: .utf8)
     let (invalid, invalidMessages) = await extract()
     #expect(!invalid.diagnostics.isEmpty && invalid.functions.isEmpty)

@@ -204,37 +204,9 @@ struct CapturedSIL: Sendable {
         var description: String
     }
 
-    /// Function-free canonical output has a deliberately small grammar. Require
-    /// the compiler header, imports and complete file mapping footer; an empty or
-    /// truncated file is never accepted just because the parser found no nodes.
+    /// Zero functions is legitimate only in a complete declaration/table envelope.
     static func validateEmptyFragment(_ file: URL) throws {
-        var stage = false, footer = false, mappings = 0, imports = Set<String>(), valid = true
-        try SILLineReader.read(file: file) { raw in
-            let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if line.isEmpty { return }
-            if !stage { stage = line == "sil_stage canonical"; valid = valid && stage; return }
-            if line == "// Mappings from '#fileID' to '#filePath':" { valid = valid && !footer; footer = true; return }
-            if footer {
-                guard line.hasPrefix("//   '"), line.hasSuffix("'"), line.contains("' => '") else { valid = false; return }
-                mappings += 1
-            } else if line.hasPrefix("import ") {
-                let name = String(line.dropFirst(7))
-                valid = valid && !name.isEmpty && name.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "." }
-                imports.insert(name)
-            } else if line.hasPrefix("typealias ") {
-                // A platform shim can emit only simple type aliases (for
-                // example SnapshotTesting's UIKit aliases), with no SIL body.
-                let words = line.split(separator: " ")
-                func identifier(_ value: Substring) -> Bool {
-                    guard let first = value.first, first.isLetter || first == "_" else { return false }
-                    return value.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "." }
-                }
-                valid = valid && words.count == 4 && words[2] == "=" && identifier(words[1]) && identifier(words[3])
-            } else { valid = false }
-        }
-        guard valid, stage, footer, mappings > 0, imports.isSuperset(of: ["Builtin", "Swift", "SwiftShims"]) else {
-            throw UnsupportedLayout(description: "Unsupported or malformed function-free captured SIL: \(file.lastPathComponent)")
-        }
+        try FunctionFreeSIL.validate(file)
     }
 
     func parse(module: String, sourceRoot: URL) throws -> SILModule? {
