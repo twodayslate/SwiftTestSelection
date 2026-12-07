@@ -42,6 +42,11 @@ for every type captured in unrelated processes. Application launch arguments,
 environment and accessibility labels also use Foundation collection and String
 bridges. Both complete runner revisions exclude project Foundation storage
 subclasses and shadowed bindings before those bridge inputs qualify.
+The source review also excludes forged Foundation instances: the only
+`unsafeBitCast` calls convert the three literal SDK class objects used by
+`TouchEventSynthesis` to their matching event-synthesis metatypes. They do not
+cast project instances to NSString or collection storage. A class inventory
+alone would not authenticate an arbitrary unsafe cast.
 
 The geometry helper reads `send.exists` and `send.frame`, then compares finite
 rectangle coordinates. Its predicate does not write app or runner state. It

@@ -2,22 +2,62 @@
 
 ## Current replay of the original comparisons
 
-All eight calendar snapshot methods reach `XCUIApplication.launch()` through
-`launchSnapshotApp`. The retained graphs describe the test runner's calls.
-They do not establish which files the app reads after launch. The fixture
-mapping reviews calendar and note state. It provides no evidence about reads
-of the changed Swift source by the separate app process.
-
-The selector therefore keeps those methods in the regression tier.
+The version 3 runtime review authenticates the complete runner import closure,
+closed SDK witness identities and predicate-block binding producers. It adds
+bounded proofs for imported XCTest enum equality, literal predicate arguments
+and Foundation value bridges. Local aliases, incomplete inventories, custom
+operands, project callbacks and unrelated dispatch candidates remain covered.
+It does not yet remove any executions from the original comparisons.
 
 | Comparison | Base UI | Regression UI | Final UI | Final non-UI |
 | --- | ---: | ---: | ---: | ---: |
 | #380 | 47 | 313 | 360 | 1,848 |
 | #383 | 47 | 316 | 363 | 1,853 |
 
-The earlier captures below record
-the eight exclusions made before the app-process check. Issue #101 still needs
-evidence that permits narrowing the original consumer comparisons.
+The #380 review passes the earlier imported-witness and bridge checks. Seven
+calendar exclusions then stop at the unverified witness in SnapshotTesting's
+`compare(_:_:precision:perceptualPrecision:)`. `testPortraitList()` stops at
+source-file observation through default argument 2 of
+`CalendarSnapshotUITests.waitForRestoredListDate(_:in:timeout:)`. These are
+independent compiled checks; the review does not waive them. The raw per-method
+decisions and full consumer Base, Regression and non-UI IDs are archived.
+
+The four #383 conversion declarations reach the same comparison and default
+argument checks. Its editing declaration has no callback-lifetime approval. The private
+event-synthesis API submits asynchronous work and returns an interaction token.
+If the ten-second XCTest wait times out, its completion can still assert and
+fulfill an expectation later. Keeping the edited test and note observers selected
+does not isolate the remaining runner tests from that completion. A verified
+cancellation/drain or equivalent SDK lifetime proof is still required.
+
+Both comparisons preserve the original app, test and resource bytes. The archive
+records the identical CI, mapping, scheme and test-plan normalizations on both
+sides, including their reconstructable patches. #380 reuses the verified #113
+single-head capture. #383 has a fresh single-head capture. Each contains ten
+build-time SIL modules. Saved-graph review uses the frozen implementation at
+`2cbe3b4`; the capture tools and hashes are recorded separately. The consumer
+policy uses only its original regression-support request. All prior positive
+consumers, every Base UI ID and both complete non-UI inventories remain selected.
+Strict mapping coverage and retained-product verification pass; replay performs
+no additional consumer build or compiler extraction.
+
+The five unchanged #380 focused methods reuse their five passing executions on
+those exact retained products. A fresh execution of five unchanged #383 methods
+on its retained products passed two, failed three read-state assertions and
+skipped zero. The failed methods are
+`testConvertedParentNavigationKeepsCommentsUnread()`,
+`testViewingConvertedResultReadsSourceAndConverterWithoutReadingComments()` and
+`testNoteBadgeMatchesActivityAfterPartialReadingMarkAllReadAndRelaunch()`.
+All five remain selected. No full historical suite or CI wall-clock savings are
+claimed. The hostless Core TaskLocal/outbox boundary also remains unproven.
+
+[Download the implementation, replay and execution evidence](ConsumerPrecision101RuntimeContracts.json.gz).
+The [#380 review](Issue101Ownership/380-runtime-review.md) and
+[policy](Issue101Ownership/380-runtime-reviewed.json) cover its proposed calendar
+exclusions. The [#383 investigation](Issue101Ownership/383-runtime-review.md) and
+[partial policy](Issue101Ownership/383-runtime-partial.json) leave the editing
+declaration unapproved. Issue #101 remains open. The earlier captures below
+record exclusions made before these independent runtime checks.
 
 ## Historical reviewed helper ownership on the original #380 and #383 changes
 
@@ -261,19 +301,19 @@ Two additional controls instrumented the named recovery test to construct a `Clo
 
 The compressed evidence includes both result inventories, source hashes, instrumentation patches, trace events and preference seeds under `original383CoreScoping`. [Download the evidence](ConsumerPrecision101Recheck.json.gz).
 
-## #380 authenticated runtime review
+## Historical #113 runtime review
 
-The original #380 comparison still selects **47 Base UI + 313 Regression UI =
+At merged #113, the original #380 comparison selected **47 Base UI + 313 Regression UI =
 360 UI**, plus **1,848 non-UI** methods. Every final execution identifier matches
 the fresh unreviewed capture. This change saves **zero planned executions** on
 the complete consumer policy. It does not close #101.
 
-The new ownership runtime review binds one captured comparison, the expanded
+That ownership runtime review binds one captured comparison, the expanded
 state/owner policy, source bytes, compiler inputs, simulator runtime and compiled
-exclusion closures. The accompanying [source and SDK review](Issue101Ownership/380-runtime-review.md)
+exclusion closures. The accompanying [source and SDK review](https://github.com/twodayslate/SwiftTestSelection/blob/b64321ad3184f329211001cdfb52e6c2c7961e90/Documentation/Issue101Ownership/380-runtime-review.md)
 covers the original waiter, deleted query, SnapshotTesting actor identity,
 application/accessibility effects, SDK cleanup and fixed event-path method
-queries. The [proposed overlay](Issue101Ownership/380-runtime-reviewed.json)
+queries. The [proposed overlay](https://github.com/twodayslate/SwiftTestSelection/blob/b64321ad3184f329211001cdfb52e6c2c7961e90/Documentation/Issue101Ownership/380-runtime-reviewed.json)
 names only eight calendar snapshot exclusions and retains every other UI suite
 as a possible note-state observer. These assertions do not establish an
 exclusion until the selector's remaining checks pass.

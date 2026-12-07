@@ -80,7 +80,7 @@ inventory and unshadowed String/NSString bindings.
    independent selection scopes. Retain the products and graph.
 2. Run repository-backed `mapping-review` with the proposed ownership rules.
    Decisions that reach runtime checking expose `runtimeReviewContext`.
-3. Independently review the effects above. Add that exact context, all six
+3. Independently review the effects above. Add that exact context, all seven
    guarantee strings, and the supporting evidence to each rule's `runtimeReview`.
 4. Repeat `mapping-review` over the same immutable graph. Inspect the primary
    report, every independent scope, and the consumer's final execution policy.
