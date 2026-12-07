@@ -407,15 +407,15 @@ enum XCTestSourceFileAccess {
 
         func hasClosedImportedEnumEquality(_ node: FunctionNode) -> Bool {
             guard reviewedWitnessImports, let runtimeModules, !runtimeModules.isEmpty,
-                  let names = SDKReceiverContracts.importedEnumEqualityWitnesses[node.id],
-                  comparisonShadows?.isDisjoint(with: names) == true,
+                  let operand = SDKReceiverContracts.importedEnumEqualityWitnesses[node.id],
+                  comparisonShadows?.isDisjoint(with: operand.split(separator: ".").map(String.init)) == true,
                   let origins = node.captureModules, !origins.isDisjoint(with: runtimeModules),
                   node.regions.isEmpty, node.dynamicDeclarations.isEmpty, node.uncertainties.isEmpty,
                   node.hasModeledDiscoveryInstructions == true, node.stateAccesses == [],
                   node.receiverIndirectErrorEffects == [],
                   node.compilerReferences == [SDKReceiverContracts.rawRepresentableEquality],
                   node.dependencies == node.compilerReferences,
-                  node.receiverGenericCalls == [SDKReceiverContracts.rawRepresentableEquality + "\tXCUIApplication.State"] else { return false }
+                  node.receiverGenericCalls == [SDKReceiverContracts.rawRepresentableEquality + "\t" + operand] else { return false }
             return true
         }
 
@@ -424,6 +424,12 @@ enum XCTestSourceFileAccess {
                   let shadows = comparisonShadows, !node.regions.isEmpty,
                   node.regions.allSatisfy({ comparisonSources.contains($0.path) }) else { return [] }
             return Set((node.compilerReferences ?? []).filter { symbol in
+                // The concrete String bridge has no generic substitutions.
+                // Its NSString operand still needs the complete, two-revision
+                // proof excluding project Foundation storage subclasses.
+                if symbol == SDKReceiverContracts.stringFromObjectiveC {
+                    return shadows.isDisjoint(with: ["String", "NSString", "Swift", "Foundation"])
+                }
                 guard symbol.contains("BridgeFromObjectiveC"), SDKReceiverContracts.generic.contains(symbol) else { return false }
                 let prefix = symbol + "\t"
                 let arguments = calls.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) }

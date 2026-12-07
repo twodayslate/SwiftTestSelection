@@ -115,6 +115,31 @@ import Testing
     }
 }
 
+@Test func concreteStringBridgeStillRequiresCompleteSubclassAndBindingProofs() throws {
+    let bridge = SDKReceiverContracts.stringFromObjectiveC
+    func verified(_ extra: String = "", old: String? = nil, reviewed: Bool = true, missing: Bool = false) throws -> Set<String> {
+        func file(_ extra: String) -> SwiftSourceSnapshot {
+            var value = SwiftSourceSnapshot.parse("import XCTest\nfunc run() {}\n" + extra, path: "UI.swift", module: "UI")
+            if missing { value.superclasses = nil }
+            return value
+        }
+        let before = file(old ?? extra), after = file(extra)
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [], repositoryModules: ["UI"],
+            sourceRevisions: [["UI:UI.swift": before], ["UI:UI.swift": after]], reviewedWitnessImports: reviewed)
+        try #require(inputs.record(base: before, head: after, path: "UI.swift", module: "UI") == nil)
+        var node = FunctionNode(id: "root", module: "UI", name: "run()", regions: [.init(path: "UI.swift", startLine: 2, endLine: 2)])
+        node.compilerReferences = [bridge]; node.receiverGenericCalls = []
+        return inputs.verifiedValueBridges(in: node)
+    }
+    #expect(try verified() == [bridge])
+    #expect(try verified(reviewed: false).isEmpty)
+    #expect(try verified(missing: true).isEmpty)
+    for declaration in ["class CustomString: NSString {}", "typealias NSString = CustomString", "typealias String = CustomString"] {
+        #expect(try verified(declaration).isEmpty)
+        #expect(try verified(old: declaration).isEmpty)
+    }
+}
+
 @Test func importedEnumEqualityRequiresExactReviewedForwarderAndBindings() throws {
     let symbol = "$sSo20XCUIApplicationStateVSQSCSQ2eeoiySbx_xtFZTW"
     let raw = SDKReceiverContracts.rawRepresentableEquality
@@ -135,6 +160,12 @@ import Testing
     #expect(try !inputs(modules: nil).hasClosedImportedEnumEquality(node))
     #expect(try !inputs("typealias XCUIApplication = CustomApplication").hasClosedImportedEnumEquality(node))
     #expect(try !inputs("extension XCUIApplication { typealias State = CustomState }").hasClosedImportedEnumEquality(node))
+    var waiter = node
+    waiter.id = "$sSo15XCTWaiterResultVSQSCSQ2eeoiySbx_xtFZTW"
+    waiter.receiverGenericCalls = [raw + "\tXCTWaiter.Result"]
+    #expect(try inputs().hasClosedImportedEnumEquality(waiter))
+    #expect(try !inputs("typealias XCTWaiter = CustomWaiter").hasClosedImportedEnumEquality(waiter))
+    #expect(try !inputs("extension XCTWaiter { typealias Result = CustomResult }").hasClosedImportedEnumEquality(waiter))
     for scenario in ["custom witness", "unknown operand", "custom operand", "missing substitutions", "extra operand", "extra callback",
                      "missing references", "unknown instructions", "unknown state", "state write", "indirect call", "dynamic call", "uncertainty",
                      "project source", "other process", "missing origins"] {

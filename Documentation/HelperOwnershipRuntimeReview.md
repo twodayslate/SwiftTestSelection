@@ -61,8 +61,9 @@ dispatch candidates captured only in another process. Direct function and
 callback references remain dependencies. A closed SDK comparison or collection
 witness uses its verified concrete substitutions instead of expanding an
 uninstantiated generic body to every captured conformance. The exact imported
-`XCUIApplication.State` equality forwarder has a separate integer-RawValue
-contract; custom witnesses and altered forwarding bodies remain conservative.
+`XCUIApplication.State` and `XCTWaiter.Result` equality forwarders have separate
+integer-RawValue contracts; custom witnesses and altered forwarding bodies remain
+conservative.
 
 Predicate varargs have a source proof for immediate constructors whose format
 and arguments are all string literals in both revisions. Any unknown operand,
@@ -70,7 +71,8 @@ initializer reference, interpolation, nested unverified use or literal-type
 alias invalidates it. Other CVarArg consumers remain opaque. Foundation
 collection bridges additionally require closed scalar operands and a complete
 class/alias inventory that excludes Foundation storage subclasses in both
-runner revisions.
+runner revisions. The concrete NSString-to-String bridge requires that same
+inventory and unshadowed String/NSString bindings.
 
 ## Capture and review
 

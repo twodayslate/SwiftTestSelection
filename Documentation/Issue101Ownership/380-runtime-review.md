@@ -13,10 +13,35 @@ re-export that changes this attribute. Its exact resolved dependency is identica
 at both compared revisions. The actor review covers this namespace ambiguity;
 it supplies no evidence for another attribute or a project destructor.
 
-The review remains a proposal: the current selector retains all eight methods
-because their shared portrait-restoring lifecycle reaches the unverified
-`XCUIApplication.State` equality witness. No complete-policy execution reduction
-is established by this review.
+The version 3 review also authenticates imported witness bindings. The previous
+diagnostic named the portrait-restoring lifecycle, whose direct SDK enum witness
+is `Equatable."=="@witness:XCUIApplication.State`. Inspecting that complete node
+shows that the guard actually checks its generic `XCTAssertEqual<XCTWaiter.Result>`
+call. The type already has a closed equality contract; the complete runner's
+unsupported imports made the formatting-conformance inventory unknown.
+
+The exact SnapshotTesting sources at `05b6f05b55ff9e2dcdcc21ac78c6ba81ea624791`
+introduce no namesake `XCTWaiter`, `Result`, `XCUIApplication`, or `State`, and no
+replacement of the closed contracts' equality, ordering, iteration or standard
+formatting witnesses. Its `AnySnapshotStringConvertible` conformances for
+Character/String/Substring and its Array `sequence` method are distinct from
+those contracts. The module imports SDK modules, exports no alternate binding
+for these identities, and defines no macro. The other unsupported runner imports
+are the pinned SDK's Network and ObjectiveC modules. Their sealed headers and
+overlays do not introduce replacements for these bindings or standard formatting
+conformances. This is an independent import review of both revisions, not a
+global trust entry for SnapshotTesting. Source aliases and formatting extensions
+in either revision and unknown or missing generic operands retain their guards.
+
+The imported `XCUIApplication.State` and `XCTWaiter.Result` equality witnesses
+each forward only to the SDK's RawRepresentable equality implementation, with
+the exact concrete enum operand. Their pinned SDK headers declare NSUInteger
+and NSInteger raw values respectively. The implementation verifies this exact
+forwarding shape; it does not expand that generic body into equality witnesses
+for every type captured in unrelated processes. Application launch arguments,
+environment and accessibility labels also use Foundation collection and String
+bridges. Both complete runner revisions exclude project Foundation storage
+subclasses and shadowed bindings before those bridge inputs qualify.
 
 The geometry helper reads `send.exists` and `send.frame`, then compares finite
 rectangle coordinates. Its predicate does not write app or runner state. It
@@ -69,6 +94,19 @@ operations must still pass the selector's independent checks.
 The runtime context must bind the actual capture, expanded ownership scope,
 source bytes, compiler inputs, lifecycle roots and compiled closures. Copying this
 prose or a previously generated context into another capture is insufficient.
+
+The predicate block adapter receives its optional bindings from Foundation and
+XCTest. Apple's [block initializer contract](https://developer.apple.com/documentation/foundation/nspredicate/init(block:))
+identifies that argument as the substitution-variable dictionary. The pinned
+XCTestCore predicate evaluator calls `evaluateWithObject:` (arm64 offset
+`0x60734`), rather than the substitution-variable overload. Neither revision's
+runner sources nor the pinned SnapshotTesting sources provide a substitution
+dictionary, subclass Foundation dictionary/string storage, or override the SDK
+predicate's evaluation. The excluded paths therefore provide no project
+accessor or bridge witness through these bindings. This is a producer review
+for the exact compiler predicate-block adapter, not a contract for arbitrary
+`[String: Any]` conversions. The adapter's project predicate callback remains in
+the audited compiled closure.
 
 The runner's static content-size-category raw-value reads and snapshot/image
 cleanup are included in the SDK effect review. `TouchEventSynthesis` queries
