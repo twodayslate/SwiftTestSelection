@@ -62,6 +62,17 @@ with tempfile.TemporaryDirectory(prefix='impact-saved-graph-cli-') as temporary:
     assert result.returncode == 0, result.stderr
     assert binary.read_bytes().startswith(b'STIGRAPH1\n')
     assert json.loads(export(binary).stdout) == json.loads(export(manual).stdout)
+    # Redirect binary stdout as callers do in a shell; any appended text makes
+    # the resulting archive fail its internal checksum when loaded again.
+    redirected = root / 'redirected.bin'
+    for graph_path in [manual, binary]:
+        with redirected.open('wb') as output:
+            result = subprocess.run([str(tool), 'graph', '--head-graph', str(graph_path), '--format', 'binary'],
+                                    cwd=root, env=env, stdout=output, stderr=subprocess.PIPE)
+        assert result.returncode == 0, result.stderr
+        result = export(redirected)
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout) == json.loads(export(manual).stdout)
     assert export(binary, '--format', 'dot').stdout.startswith('digraph')
     alias = root / 'alias'
     alias.symlink_to(binary)

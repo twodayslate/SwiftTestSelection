@@ -107,7 +107,7 @@ import Testing
 @Test func realPackageMacroCapturedInputCorpus() throws {
     guard let directory = ProcessInfo.processInfo.environment["IMPACT_MACRO_INPUT_CAPTURE"] else { return }
     let bundle = URL(fileURLWithPath: directory)
-    let graph = try JSONDecoder().decode(XcodeTestGraph.self, from: Data(contentsOf: bundle.appendingPathComponent("head-graph.json")))
+    let graph = try XcodeAnalysis.executionGraph(at: bundle.appendingPathComponent("head-graph.json"))
     let artifact = try #require(graph.buildArtifact)
     let session = bundle.appendingPathComponent("SILCapture")
     let seal = try JSONDecoder().decode(CapturedSIL.Seal.self, from: Data(contentsOf: session.appendingPathComponent("build.json")))

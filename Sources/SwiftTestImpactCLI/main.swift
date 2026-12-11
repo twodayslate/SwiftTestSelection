@@ -471,7 +471,7 @@ private struct ReviewFileLocation {
     }
 }
 
-private func write(_ data: Data, to path: String?) throws {
+private func write(_ data: Data, to path: String?, appendNewline: Bool = true) throws {
     if let path {
         let url = URL(fileURLWithPath: path)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -479,7 +479,7 @@ private func write(_ data: Data, to path: String?) throws {
         log("Wrote \(url.path)")
     } else {
         FileHandle.standardOutput.write(data)
-        FileHandle.standardOutput.write(Data("\n".utf8))
+        if appendNewline { FileHandle.standardOutput.write(Data("\n".utf8)) }
     }
 }
 
@@ -586,7 +586,7 @@ if arguments.isEmpty || analyzerArguments.contains("--help") || analyzerArgument
             }
             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
             let data = format == "binary" ? try GraphArchive.encode(graph) : format == "dot" ? Data(graph.dot().utf8) : try encoder.encode(graph)
-            try write(data, to: values["--output"])
+            try write(data, to: values["--output"], appendNewline: format != "binary")
             exit(0)
         }
         if arguments.first == "mapping-review" {
@@ -730,7 +730,7 @@ if arguments.isEmpty || analyzerArguments.contains("--help") || analyzerArgument
             } else if options.command == "graph" {
                 let graph = try options.buildInputs.map { try analysis.graph(from: $0) } ?? analysis.graph()
                 let data = options.format == "binary" ? try GraphArchive.encode(graph) : options.format == "dot" ? Data(graph.dot().utf8) : try encoder.encode(graph)
-                try write(data, to: options.output)
+                try write(data, to: options.output, appendNewline: options.format != "binary")
             } else {
                 let graphReadStart = Date()
                 let headGraph = try options.headGraph.map { try XcodeAnalysis.executionGraph(at: URL(fileURLWithPath: $0)) }
