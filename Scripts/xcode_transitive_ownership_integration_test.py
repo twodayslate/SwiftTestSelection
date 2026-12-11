@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Real Xcode coverage for compiler ownership omitted by scheme build settings."""
 import argparse
+from saved_graph import read_graph
 import hashlib
 import importlib.util
 import json
@@ -70,7 +71,7 @@ try:
     base_bundle = folder / 'base'
     run([a.tool, 'select', *common, '--base', base, '--head', base, '--analysis-cache', cache, '--cache-context', 'ownership-fixture-v1',
          '--retain-build', base_bundle, '--format', 'json', '--output', folder / 'base-report.json'])
-    base_graph = json.loads((base_bundle / 'head-graph.json').read_text())
+    base_graph = read_graph(a.tool, base_bundle / 'head-graph.json')
     check_graph(base_graph)
     # The actual build settings must omit these targets (no mocked xcodebuild).
     settings_files = list(base_bundle.rglob('build-settings.json'))
@@ -89,7 +90,7 @@ try:
     run([a.tool, 'select', *common, '--base', base, '--head', isolated, '--analysis-cache', cache, '--cache-context', 'ownership-fixture-v1',
          '--retain-build', head_bundle, '--format', 'json', '--output', report_path])
     cold = json.loads(report_path.read_text())
-    head_graph = json.loads((head_bundle / 'head-graph.json').read_text())
+    head_graph = read_graph(a.tool, head_bundle / 'head-graph.json')
     check_graph(head_graph)
     assert not any(d['code'] == 'unclassified_change' for d in cold['diagnostics']), cold
     assert 'UnitTests/ProductionTests/testPackage()' in cold['selectedTests'], cold
@@ -122,7 +123,7 @@ try:
         parity_bundle = folder / label
         result = json.loads(run([a.tool, 'select', *common, '--base', base, '--head', isolated, *options,
                                  '--retain-build', parity_bundle, '--format', 'json']).stdout)
-        parity_graph = json.loads((parity_bundle / 'head-graph.json').read_text())
+        parity_graph = read_graph(a.tool, parity_bundle / 'head-graph.json')
         check_graph(parity_graph)
         for field in ['targets', 'modules', 'sources', 'unsupportedSourceInputs']:
             assert canonical(parity_graph.get(field)) == canonical(head_graph.get(field)), (label, field)
@@ -150,7 +151,7 @@ try:
     run([a.tool, 'select', *common, '--base', isolated, '--head', mixed, '--analysis-cache', cache, '--cache-context', 'ownership-fixture-v1',
          '--retain-build', mixed_bundle, '--format', 'json', '--output', mixed_path])
     result = json.loads(mixed_path.read_text())
-    check_graph(json.loads((mixed_bundle / 'head-graph.json').read_text()))
+    check_graph(read_graph(a.tool, mixed_bundle / 'head-graph.json'))
     assert not any(d['code'] == 'unclassified_change' for d in result['diagnostics']), result
     for name in ['testExtension', 'testAdded', 'testSharing']:
         assert f'UnitTests/ProductionTests/{name}()' in result['selectedTests'], result

@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Select, exit, and execute exactly one unit and UI method from retained products."""
 import argparse
+from saved_graph import read_graph
 import json
 import hashlib
 import os
@@ -67,7 +68,7 @@ try:
     expected = ['CheckoutUITests/SharingUITests/testShareSheet()', 'UnitTests/ProductionTests/testSharing()']
     assert report['selectedTests'] == expected and not report['diagnostics'], report
     graph_file = bundle/'head-graph.json'
-    graph = json.loads(graph_file.read_text())
+    graph = read_graph(a.tool, graph_file)
     assert pathlib.Path(report['buildArtifactPath']).resolve() == (bundle/'head-graph.json').resolve()
     assert report['headRevision'] == graph['buildArtifact']['revision'] == head
     builds = [c for c in map(json.loads, calls.read_text().splitlines()) if 'build-for-testing' in c and '-showBuildSettings' not in c]

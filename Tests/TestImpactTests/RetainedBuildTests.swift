@@ -5,7 +5,8 @@ import Foundation
 import Testing
 @testable import TestImpact
 
-@Test func retainedBuildOwnershipAndCompletionAreExplicit() throws {
+@Test(arguments: ["compact", "legacyJSON"])
+func retainedBuildOwnershipAndCompletionAreExplicit(format: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("retained-tests-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
     let cache = root.appendingPathComponent("cache")
@@ -21,20 +22,59 @@ import Testing
     try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: products.appendingPathComponent("All.xctestrun"))
     try Data("binary".utf8).write(to: products.appendingPathComponent("Test.xctest"))
     var graph = XcodeTestGraph(targets: [], tests: ["UI/Suite/testOne()"])
-    graph.dependencies = DependencyGraph()
+    let snapshot = SwiftSourceSnapshot.parse("func helper() {}", path: "Helpers.swift", module: "UI")
+    graph.sources = ["UI:Helpers.swift": snapshot]
+    var node = FunctionNode(id: "helper", module: "UI", name: "helper", regions: [snapshot.units[0].region],
+        dependencies: ["callee"], uncertainties: ["uncertain"], dynamicDeclarations: ["query"])
+    node.compilerReferences = ["callee"]; node.dynamicCallSignatures = []
+    node.stateAccesses = ["state"]; node.receiverTypeOrigins = ["type"]
+    node.receiverGenericCalls = ["generic\tString"]; node.dynamicCallSites = ["query\tHelpers.swift\t1\t1"]
+    node.receiverErrorEffects = []; node.receiverIndirectErrorEffects = ["callback"]
+    node.fileOperandCallees = ["file"]; node.mayDestroyValue = false
+    node.captureModules = ["UI"]; node.dynamicDeclarationModules = ["query": ["UI"]]
+    node.nominalTypeContext = "UI.Suite"; node.hasModeledDiscoveryInstructions = true
+    node.assertionFormattingSites = ["assertion"]
+    node.swiftTestingFactoryType = "Suite"; node.swiftTestingDeferredProviderCount = 0
+    node.swiftTestingExistentialTypes = []; node.swiftTestingTraitProducers = []
+    node.swiftTestingFormattingRequirements = []; node.swiftTestingDiscoveryReferences = []
+    graph.dependencies = DependencyGraph(functions: [node.id: node], tests: [graph.tests[0]: [node.id]])
     let settings = Data(#"[{"buildSettings":{"CONFIGURATION":"Debug","SDK_NAME":"sdk","PLATFORM_NAME":"simulator","ARCHS":"arm64"}}]"#.utf8)
     try Data("build".utf8).write(to: bundle.appendingPathComponent("build.log"))
     let graphFile = try RetainedXcodeBuild.publish(graph: &graph, revision: "head", context: ["testPlan": "All"], toolchain: "swift",
         workspace: bundle, settings: settings, inputIdentity: ["revision": "head", "dependencyLock": "pin"])
+    #expect(try Data(contentsOf: graphFile).starts(with: Data("STIGRAPH1\n".utf8)))
+    let completionFile = bundle.appendingPathComponent("complete.json")
+    var completion = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: completionFile)) as? [String: Any])
+    #expect(completion["graphDigest"] as? String == (try ArtifactFiles.digest(graphFile)))
+    if format == "legacyJSON" {
+        // Reproduce the previous publisher, including its exact on-disk digest.
+        try JSONEncoder().encode(graph).write(to: graphFile)
+        completion["graphDigest"] = try ArtifactFiles.digest(graphFile)
+        try JSONSerialization.data(withJSONObject: completion).write(to: completionFile)
+    }
     let loaded = try RetainedXcodeBuild.load(from: graphFile)
     #expect(loaded.buildArtifact?.revision == "head")
     #expect(loaded.buildArtifact?.products["Test.xctest"] != nil)
+    #expect(loaded.dependencies?.functions == graph.dependencies?.functions)
+    #expect(loaded.dependencies?.tests == graph.dependencies?.tests)
+    #expect(loaded.sources["UI:Helpers.swift"]?.units.map(\.key) == snapshot.units.map(\.key))
+    #expect(loaded.sources["UI:Helpers.swift"]?.units.map(\.region) == snapshot.units.map(\.region))
+    #expect(try XcodeAnalysis.executionGraph(at: graphFile).buildArtifact?.id == loaded.buildArtifact?.id)
     #expect(!FileManager.default.fileExists(atPath: bundle.appendingPathComponent("state").path))
     let graphCache = try XcodeGraphCache(.init(directory: cache, context: "x"), progress: { _ in })
     try graphCache.resetWork(); try graphCache.prune()
     #expect(try RetainedXcodeBuild.load(from: graphFile).buildArtifact?.id == loaded.buildArtifact?.id)
-    try Data("{}".utf8).write(to: graphFile)
-    #expect(throws: ImpactError.self) { try RetainedXcodeBuild.load(from: graphFile) }
+    let original = try Data(contentsOf: graphFile)
+    for damaged in [Data("{}".utf8), Data(original.prefix(20)), original + Data([0])] {
+        try damaged.write(to: graphFile)
+        #expect(throws: ImpactError.self) { try XcodeAnalysis.executionGraph(at: graphFile) }
+    }
+    try original.write(to: graphFile)
+    try Data("incomplete".utf8).write(to: bundle.appendingPathComponent("state"))
+    #expect(throws: ImpactError.self) { try XcodeAnalysis.executionGraph(at: graphFile) }
+    try FileManager.default.removeItem(at: bundle.appendingPathComponent("state"))
+    try FileManager.default.removeItem(at: completionFile)
+    #expect(throws: (any Error).self) { try RetainedXcodeBuild.load(from: graphFile) }
 }
 
 @Test(arguments: ["unchanged", "edit", "add", "delete", "log", "settings", "missingSeal"])

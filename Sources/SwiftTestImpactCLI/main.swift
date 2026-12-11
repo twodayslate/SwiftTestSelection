@@ -36,6 +36,7 @@ USAGE
   --payload/--method, producing a class insertion with original coverage provenance.
   Emits a JSON insertion proposal; never overwrites the source or removes mappings.
   swift-test-impact graph [--package-path PATH] [--format json|dot] [--output FILE]
+  swift-test-impact graph --head-graph FILE [--format json|binary|dot] [--output FILE]
   swift-test-impact select --base REVISION [--head REVISION] [--merge-base]
                            [--package-path PATH] [--format text|json]
                            [--output FILE] [--full-suite] [--run]
@@ -552,6 +553,42 @@ if arguments.isEmpty || analyzerArguments.contains("--help") || analyzerArgument
     }
 } else {
     do {
+        // Export saved graphs without invoking Xcode or changing the retained
+        // bundle. Its completion seal is checked before decoding either format.
+        if arguments.first == "graph", arguments.contains("--head-graph") {
+            var values: [String: String] = [:]
+            var cursor = 1
+            while cursor < arguments.count {
+                let key = arguments[cursor]
+                guard ["--head-graph", "--format", "--output"].contains(key),
+                      values[key] == nil, cursor + 1 < arguments.count else { throw ImpactError("Invalid saved graph export option: " + key) }
+                values[key] = arguments[cursor + 1]; cursor += 2
+            }
+            guard let path = values["--head-graph"] else { throw ImpactError("Saved graph export requires --head-graph") }
+            let format = values["--format"] ?? "json"
+            guard ["json", "binary", "dot"].contains(format) else { throw ImpactError("Unsupported saved graph format: " + format) }
+            if let output = values["--output"] {
+                let destination = try ReviewFileLocation(URL(fileURLWithPath: output))
+                let input = URL(fileURLWithPath: path)
+                for protected in [input, input.deletingLastPathComponent().appendingPathComponent("complete.json"),
+                                  input.deletingLastPathComponent().appendingPathComponent("state")] {
+                    guard try !destination.conflicts(with: ReviewFileLocation(protected)) else {
+                        throw ImpactError("Graph export must not overwrite its input or completion markers")
+                    }
+                }
+                values["--output"] = destination.resolvedPath
+            }
+            let graph = try XcodeAnalysis.executionGraph(at: URL(fileURLWithPath: path))
+            if let output = values["--output"], let workspace = graph.buildArtifact?.retainedWorkspace,
+               ["complete.json", "state"].contains(where: { FileManager.default.fileExists(atPath: workspace.appendingPathComponent($0).path) }),
+               try ReviewFileLocation(URL(fileURLWithPath: output)).conflictsWithContents(of: workspace) {
+                throw ImpactError("Graph export must not overwrite retained build inputs")
+            }
+            let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            let data = format == "binary" ? try GraphArchive.encode(graph) : format == "dot" ? Data(graph.dot().utf8) : try encoder.encode(graph)
+            try write(data, to: values["--output"])
+            exit(0)
+        }
         if arguments.first == "mapping-review" {
             var values: [String: String] = [:]
             var cursor = 1

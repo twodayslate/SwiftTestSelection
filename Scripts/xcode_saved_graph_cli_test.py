@@ -53,29 +53,79 @@ with tempfile.TemporaryDirectory(prefix='impact-saved-graph-cli-') as temporary:
     common = [str(tool), 'select', '--project', str(project), '--scheme', 'App', '--destination', 'platform=macOS',
               '--base', revision, '--head', revision, '--format', 'json']
 
-    # Manual captures remain valid; completed bundles need no surviving base products.
-    for graph_path in [manual, retained]:
-        result = subprocess.run([*common, '--base-graph', str(graph_path), '--head-graph', str(graph_path), '--full-suite'],
-                                cwd=root, env=env, text=True, capture_output=True)
-        assert result.returncode == 0, result.stderr
-        assert json.loads(result.stdout)['selectedTests'] == [test]
-    print('PASS manual captures and completed bundles remain selectable')
+    def export(path, *options):
+        return subprocess.run([str(tool), 'graph', '--head-graph', str(path), *map(str, options)],
+                              cwd=root, env=env, text=True, capture_output=True)
 
-    for problem in ['incomplete', 'checksum']:
-        if problem == 'incomplete':
-            (bundle / 'state').write_text('incomplete')
-            expected = 'Retained build is incomplete'
-        else:
-            (bundle / 'state').unlink()
-            retained.write_bytes(data + b'\n')  # Valid JSON, invalid completion checksum.
-            expected = 'Retained head graph is incomplete, corrupt, or incompatible'
-        for side in ['base', 'head']:
-            for run in [False, True]:
-                base_graph, head_graph = (retained, manual) if side == 'base' else (manual, retained)
-                result = subprocess.run([*common, '--base-graph', str(base_graph), '--head-graph', str(head_graph), '--full-suite',
-                                         *(['--run'] if run else [])], cwd=root, env=env, text=True, capture_output=True)
-                assert result.returncode != 0 and expected in result.stderr, (problem, side, run, result.stderr)
-                assert not result.stdout, 'Rejected bundles must not emit a selection report'
-                assert not calls.exists(), 'Rejected bundles must not invoke Xcode'
-                print(f'PASS {problem} {side} rejected; run={run}')
+    binary = root / 'manual.bin'
+    result = export(manual, '--format', 'binary', '--output', binary)
+    assert result.returncode == 0, result.stderr
+    assert binary.read_bytes().startswith(b'STIGRAPH1\n')
+    assert json.loads(export(binary).stdout) == json.loads(export(manual).stdout)
+    assert export(binary, '--format', 'dot').stdout.startswith('digraph')
+    alias = root / 'alias'
+    alias.symlink_to(binary)
+    hardlink = root / 'hardlink'
+    os.link(binary, hardlink)
+    for path in [binary, alias, hardlink]:
+        result = export(binary, '--output', path)
+        assert result.returncode != 0 and 'must not overwrite' in result.stderr
+    for options in [('--format', 'unknown'), ('--base', revision), ('--head-graph', manual)]:
+        assert export(binary, *options).returncode != 0
+    print('PASS saved graph export round-trips JSON/compact without Xcode; invalid options and overwrite rejected')
+
+    # Exercise both representations through exactly the same retained APIs.
+    for representation in [data, binary.read_bytes()]:
+        retained.write_bytes(representation)
+        complete['graphDigest'] = hashlib.sha256(representation).hexdigest()
+        completion.write_text(json.dumps(complete))
+        for graph_path in [manual, retained]:
+            result = subprocess.run([*common, '--base-graph', str(graph_path), '--head-graph', str(graph_path), '--full-suite'],
+                                    cwd=root, env=env, text=True, capture_output=True)
+            assert result.returncode == 0, result.stderr
+            assert json.loads(result.stdout)['selectedTests'] == [test]
+        assert json.loads(export(retained).stdout) == json.loads(export(manual).stdout)
+        for marker in [completion, bundle / 'state']:
+            assert export(retained, '--output', marker).returncode != 0
+        print('PASS completed bundle remains selectable/exportable:', 'compact' if representation != data else 'JSON')
+
+        for problem in ['incomplete', 'checksum', 'truncated', 'missingCompletion', 'schema', 'payload']:
+            retained.write_bytes(representation)
+            completion.write_text(json.dumps(complete))
+            if problem == 'incomplete':
+                (bundle / 'state').write_text('incomplete')
+                expected = 'Retained build is incomplete'
+            else:
+                (bundle / 'state').unlink(missing_ok=True)
+                expected = 'Retained head graph is incomplete, corrupt, or incompatible'
+                if problem == 'checksum':
+                    retained.write_bytes(representation + b'\n')
+                elif problem == 'truncated':
+                    retained.write_bytes(representation[:20])
+                elif problem == 'missingCompletion':
+                    completion.unlink()
+                    # Interrupted publication retains its ownership marker. With
+                    # neither marker, a standalone file is a manual capture.
+                    (bundle / 'state').write_text('incomplete')
+                    expected = 'Retained build is incomplete'
+                elif problem == 'schema':
+                    completion.write_text(json.dumps(dict(complete, schemaVersion=999)))
+                else:
+                    damaged = representation[:-1] + bytes([representation[-1] ^ 1])
+                    retained.write_bytes(damaged)
+                    completion.write_text(json.dumps(dict(complete, graphDigest=hashlib.sha256(damaged).hexdigest())))
+                    expected = 'error:'
+            output = root / 'rejected-export.json'
+            result = export(retained, '--output', output)
+            assert result.returncode != 0 and expected in result.stderr, (problem, result.stderr)
+            assert not output.exists()
+            for side in ['base', 'head']:
+                for run in [False, True]:
+                    base_graph, head_graph = (retained, manual) if side == 'base' else (manual, retained)
+                    result = subprocess.run([*common, '--base-graph', str(base_graph), '--head-graph', str(head_graph), '--full-suite',
+                                             *(['--run'] if run else [])], cwd=root, env=env, text=True, capture_output=True)
+                    assert result.returncode != 0 and expected in result.stderr, (problem, side, run, result.stderr)
+                    assert not result.stdout, 'Rejected bundles must not emit a selection report'
+                    assert not calls.exists(), 'Rejected bundles must not invoke Xcode'
+            print(f'PASS {problem} base/head rejected before export, selection or execution')
     assert not calls.exists()

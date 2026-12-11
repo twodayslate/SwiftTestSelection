@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Fresh Xcode validation for generated boundaries and recovered production roles."""
 import argparse
+from saved_graph import read_graph
 import collections
 import importlib.util
 import json
@@ -56,7 +57,7 @@ def select(label, head, cached=True, base_revision=None, capture=True):
     result, seconds = run(['/usr/bin/time', '-l', a.tool, 'select', *common, '--base', base_revision or base, '--head', head,
                            *(cache if cached else []), *(['--build-time-sil', a.capture_helper] if a.capture_helper and capture else []), '--retain-build', bundle, '--format', 'json', '--output', report_path], label)
     report = json.loads(report_path.read_text())
-    graph = json.loads((bundle / 'head-graph.json').read_text())
+    graph = read_graph(a.tool, bundle / 'head-graph.json')
     if a.capture_helper and capture and label in ['package', 'extension-fresh']:
         assert 'Captured SIL LocalCore: validated primary coverage; skipped compiler replay' in result.stderr, result.stderr[-3000:]
     assert not graph['diagnostics'], graph['diagnostics']
