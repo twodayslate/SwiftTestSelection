@@ -46,12 +46,14 @@ final class HelperBindingDigestCache {
     private var snapshots: [String: [(SnapshotInput, String)]] = [:]
     private var bindings: [String: [String: String]] = [:]
     private var index: DependencyIndex?
+    private var helperSymbolIndex: HelperSymbolIndex?
     private var indexTests: [String: Set<String>] = [:]
     private(set) var indexComputations = 0
     private(set) var snapshotComputations = 0
     private(set) var snapshotHits = 0
     private(set) var nodeComputations = 0
     private(set) var bindingComputations = 0
+    private(set) var helperSymbolIndexComputations = 0
 
     init(current: XcodeTestGraph) {
         functions = current.dependencies?.functions ?? [:]
@@ -71,6 +73,15 @@ final class HelperBindingDigestCache {
         let built = DependencyIndex(graph)
         index = built; indexTests = graph.tests; indexComputations += 1
         return built
+    }
+
+    func helperSymbols(module: String, regions: [SourceRegion]) -> [String] {
+        guard !regions.isEmpty else { return [] }
+        if helperSymbolIndex == nil {
+            helperSymbolIndex = HelperSymbolIndex(functions: functions)
+            helperSymbolIndexComputations += 1
+        }
+        return helperSymbolIndex!.symbols(module: module, regions: regions)
     }
 
     func snapshotDigest(_ snapshot: SwiftSourceSnapshot) -> String {

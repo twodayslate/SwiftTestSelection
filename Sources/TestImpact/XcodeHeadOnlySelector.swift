@@ -846,11 +846,8 @@ enum XcodeHeadOnlySelector {
             var helperSymbols: [String: [String]] = [:]
             for key in Set(boundaries.map(\.helper)).union(newContracts.map(\.helper)) {
                 let units = current.sources.values.flatMap(\.units).filter { $0.key == key }
-                helperSymbols[key] = (current.dependencies?.functions.values.filter { node in
-                    node.module == String(key.prefix { $0 != ":" }) && units.contains { unit in
-                        node.regions.contains { $0.path == unit.region.path && $0.startLine >= unit.region.startLine && $0.endLine <= unit.region.endLine }
-                    }
-                }.map(\.id) ?? []).sorted()
+                helperSymbols[key] = digestCache.helperSymbols(
+                    module: String(key.prefix { $0 != ":" }), regions: units.map(\.region))
             }
             report.helperContractReviewContext = .init(baseRevision: baseRevision,
                 baseSources: HelperFormattingContracts.fingerprint(source.base, unowned: source.unownedBaseSources),

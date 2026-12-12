@@ -82,6 +82,7 @@ private func verifyBindingReview(current: XcodeTestGraph, source: XcodeHeadOnlyS
     let cache = HelperBindingDigestCache(current: current)
     let reviewed = XcodeHeadOnlySelector.select(current: current, source: source, changes: [.init(path: "UI.swift")], baseRevision: "base", digestCache: cache)
     let computations = cache.bindingComputations
+    #expect(cache.helperSymbolIndexComputations == 1)
     let repeated = XcodeHeadOnlySelector.select(current: current, source: source, changes: [.init(path: "UI.swift")], baseRevision: "base", digestCache: cache)
     #expect(cache.bindingComputations == computations)
     #expect(HelperBindingContracts.digest(reviewed) == HelperBindingContracts.digest(repeated))
@@ -90,6 +91,7 @@ private func verifyBindingReview(current: XcodeTestGraph, source: XcodeHeadOnlyS
         let uncached = XcodeHeadOnlySelector.select(current: current, source: source, changes: [.init(path: "UI.swift")], baseRevision: "base", excludedTestEntries: excluded)
         #expect(HelperBindingContracts.digest(cached) == HelperBindingContracts.digest(uncached))
     }
+    #expect(cache.helperSymbolIndexComputations == 1)
     let stale = XcodeHeadOnlySelector.select(current: current, source: source, changes: [.init(path: "UI.swift")], baseRevision: "different-base", digestCache: cache)
     #expect(stale.helperBindingDecisions?.allSatisfy { $0.status == "invalid" } == true)
     #expect(reviewed.selectedTests == [tests[0]], "\(reviewed.diagnostics)")
