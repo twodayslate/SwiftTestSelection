@@ -35,3 +35,7 @@ modified-product rejection, empty selections, and automatic `select --head --run
 cleanup. Its timings describe this fixture only. The committed runtime-compatibility
 regression additionally rejects saved graph pairs from different simulator runtime
 inventories; this is covered by unit tests rather than changing installed runtimes.
+
+[Compact retained graphs](RetainedGraphArchive.md) describes the JSON/compact
+compatibility controls, one-head-build execution fixture, and separate archive
+encoding, decoding, hashing and retained-query measurements for #119.

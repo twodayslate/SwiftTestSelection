@@ -93,8 +93,10 @@ enum RetainedXcodeBuild {
             graph.buildArtifact?.helperBindingBuildFailure = String(describing: error)
         }
         let graphFile = workspace.appendingPathComponent("head-graph.json")
+        // Keep the public bundle path stable; GraphArchive detects compact and
+        // legacy JSON contents. Seal the bytes actually written to disk.
+        try GraphArchive.encode(graph).write(to: graphFile, options: .atomic)
         let encoder = JSONEncoder()
-        try encoder.encode(graph).write(to: graphFile, options: .atomic)
         let completion = Completion(graphDigest: try ArtifactFiles.digest(graphFile), inputIdentity: inputIdentity)
         try encoder.encode(completion).write(to: workspace.appendingPathComponent("complete.json"), options: .atomic)
         try FileManager.default.removeItem(at: workspace.appendingPathComponent("state"))

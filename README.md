@@ -1889,6 +1889,21 @@ later analysis failures, and cancellation. An incomplete bundle remains ineligib
 for execution. Check this with `python3 Scripts/retained_failure_log_test.py --tool .build/release/swift-test-impact`.
 Cache eviction never removes these caller-owned products.
 
+`head-graph.json` keeps its historical filename but now contains the versioned
+compact `GraphArchive` representation. The completion digest hashes those exact
+bytes. Existing JSON bundles remain readable through the same selection,
+verification, execution and mapping-review APIs. To inspect either format as JSON
+without building or modifying the bundle, use:
+
+```sh
+swift-test-impact graph --head-graph /absolute/path/to/new-head-bundle/head-graph.json \
+  --format json --output /absolute/path/outside-the-bundle/graph.json
+```
+
+Saved graph export validates retained completion before decoding and also accepts
+`--format binary` or `--format dot`. An exported file is an inspection copy; keep
+using the original completed bundle for retained execution.
+
 `--retain-build` can accompany the analysis cache options. On a warm head graph,
 analysis is reused and products are built once for this execution. Cold heads
 build once and capture their analysis from that build. Base products remain

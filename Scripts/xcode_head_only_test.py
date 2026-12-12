@@ -8,6 +8,7 @@ Output records phase timings, sampled peak disk use (one-second samples), RSS an
 execution time. Run on an otherwise idle runner for comparable measurements.
 """
 import argparse
+from saved_graph import read_graph
 import hashlib
 import json
 import os
@@ -175,7 +176,7 @@ try:
     # Damage each trust boundary and require failure before any test launch.
     verified=subprocess.run(list(map(str,[tool,'verify-build',*common,'--report',full[2],'--head-graph',full[1]/'head-graph.json'])),cwd=source,env=env,capture_output=True,text=True)
     assert verified.returncode==0,verified.stderr
-    artifact=json.loads((full[1]/'head-graph.json').read_text())['buildArtifact']
+    artifact=read_graph(tool, full[1]/'head-graph.json')['buildArtifact']
     executable,=(key for key in artifact['products'] if key.endswith('/UnitTests.xctest/UnitTests'))
     for label, path in [('graph',full[1]/'head-graph.json'),('products',Path(artifact['productsDirectory'])/executable)]:
         original=path.read_bytes(); calls.write_text('')

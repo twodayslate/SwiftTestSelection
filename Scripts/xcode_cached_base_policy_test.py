@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Real Xcode cache-only baseline checks, exact build counts and retained execution."""
 import argparse
+from saved_graph import read_graph
 import hashlib
 import json
 import os
@@ -85,7 +86,7 @@ try:
             assert proc.returncode == 0, (label, proc.stderr)
             value = json.loads(report_path.read_text())
             assert value['baseRevision'] == expected_base
-            graph = json.loads((bundle/'head-graph.json').read_text())
+            graph = read_graph(tool, bundle/'head-graph.json')
             assert value['headRevision'] == graph['buildArtifact']['revision'] == head_ref
             assert value['buildArtifactID'] == graph['buildArtifact']['id']
             assert (bundle/'complete.json').exists() and (bundle/'SILCapture/build.json').exists()

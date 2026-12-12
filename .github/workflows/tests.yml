@@ -42,6 +42,7 @@ jobs:
           python3 Scripts/capture_build_test.py
           python3 Scripts/Experimental/test_macro_inputs.py
           python3 Scripts/xcode_arguments_cli_test.py --tool .build/debug/swift-test-impact
+          python3 Scripts/xcode_saved_graph_cli_test.py --tool .build/debug/swift-test-impact
           python3 Scripts/release_distribution_test.py
           python3 Scripts/coverage_cli_test.py
           python3 Scripts/inline_mapping_cli_test.py --tool .build/debug/swift-test-impact

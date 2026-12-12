@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Zachary Gorak
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+"""One head capture: compare compact/JSON selection, scopes, review and execution."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def executed_cases(bundle, selected):
+    def result(kind):
+        return json.loads(subprocess.check_output([
+            'xcrun', 'xcresulttool', 'get', 'test-results', kind, '--path', str(bundle),
+        ]))
+    summary = result('summary')
+    assert (summary['passedTests'], summary['failedTests'], summary['skippedTests']) == (len(selected), 0, 0), summary
+    nodes = [(node, None) for node in result('tests')['testNodes']]
+    cases = []
+    while nodes:
+        node, target = nodes.pop()
+        if node['nodeType'].lower().endswith('test bundle'):
+            target = node['name']
+        nodes.extend((child, target) for child in node.get('children', []))
+        if node['nodeType'] == 'Test Case':
+            assert target and node['result'] == 'Passed', node
+            cases.append(target + '/' + node['nodeIdentifier'])
+    assert sorted(cases) == selected, (cases, selected)
+    return sorted(cases)
+
+
+p = argparse.ArgumentParser(description=__doc__)
+p.add_argument('--tool', type=Path, required=True)
+p.add_argument('--destination', required=True)
+p.add_argument('--output', type=Path, required=True)
+p.add_argument('--keep-work', action='store_true')
+a = p.parse_args()
+tool = a.tool.resolve(strict=True)
+directory = Path(tempfile.mkdtemp(prefix='impact-retained-archive-')).resolve()
+source = directory / 'source'
+try:
+    shutil.copytree(ROOT / 'Fixtures/XcodeUITests', source)
+    (source / '.gitignore').write_text('.build/\n')
+    mapping = source / '.swift-test-selection.json'
+    policy = json.loads(mapping.read_text())
+    policy.update(sourceLocationPolicy='diagnosticLineColumn', runtimeDependencyPolicy='declared')
+    mapping.write_text(json.dumps(policy))
+
+    def run(command, *, failure=False):
+        result = subprocess.run(list(map(str, command)), cwd=source, env=env, text=True, capture_output=True)
+        assert (result.returncode != 0) == failure, (command, result.stdout[-2000:], result.stderr[-6000:])
+        return result
+
+    env = dict(os.environ)
+    def git(*args):
+        return run(['git', *args]).stdout.strip()
+
+    def commit():
+        git('add', '.')
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'Fixture')
+        return git('rev-parse', 'HEAD')
+
+    git('init', '-q'); base = commit()
+    unit, ui = 'UnitTests/ProductionTests.swift', 'CheckoutUITests/CheckoutUITests.swift'
+    file = source / unit
+    file.write_text(file.read_text().replace('XCTAssertEqual(sharingTitle(), "Sharing")',
+                                           'XCTAssertEqual(sharingTitle(), "Sharing", "archive")'))
+    file = source / ui
+    file.write_text(file.read_text().replace('assertSharingScreen(timeout: 5)', 'assertSharingScreen(timeout: 6)', 1))
+    head = commit()
+    scopes = directory / 'scopes.json'
+    scopes.write_text(json.dumps(dict(version=1, scopes=[dict(name='unit', paths=[unit], excludedTestEntries=[]),
+                                                       dict(name='ui', paths=[ui], excludedTestEntries=[])])))
+    wrapper = directory / 'bin'; wrapper.mkdir()
+    calls = directory / 'calls.jsonl'; calls.write_text('')
+    real_xcode = subprocess.check_output(['xcrun', '--find', 'xcodebuild'], text=True).strip()
+    executable = wrapper / 'xcodebuild'
+    executable.write_text("#!/usr/bin/env python3\nimport json,os,sys\nwith open(os.environ['IMPACT_CALLS'],'a') as f: f.write(json.dumps(sys.argv[1:])+'\\n')\nos.execv(os.environ['IMPACT_XCODE'],[os.environ['IMPACT_XCODE'],*sys.argv[1:]])\n")
+    executable.chmod(0o755)
+    env.update(PATH=str(wrapper) + os.pathsep + env['PATH'], IMPACT_CALLS=str(calls), IMPACT_XCODE=real_xcode)
+    common = ['--project', source / 'ImpactDemo.xcodeproj', '--scheme', 'ImpactDemo', '--test-plan', 'AllTests',
+              '--configuration', 'Debug', '--destination', a.destination, '--strict-mappings']
+    comparison = ['--base', base, '--head', head, '--head-only', '--selection-scopes', scopes, '--format', 'json']
+    bundle = directory / 'head-build'
+    start = time.monotonic()
+    report = json.loads(run([tool, 'select', *common, *comparison, '--build-time-sil', ROOT / 'Scripts/capture-build.py',
+                             '--retain-build', bundle]).stdout)
+    (directory / 'capture-report.json').write_text(json.dumps(report))
+    capture_seconds = time.monotonic() - start
+    expected = ['CheckoutUITests/SharingUITests/testShareSheet()', 'UnitTests/ProductionTests/testSharing()']
+    assert report['selectedTests'] == expected and not report['diagnostics'], report['diagnostics']
+    assert sum('build-for-testing' in c and '-showBuildSettings' not in c
+               for c in map(json.loads, calls.read_text().splitlines())) == 1
+    original = bundle / 'head-graph.json'
+    assert original.read_bytes().startswith(b'STIGRAPH1\n')
+    exported = directory / 'legacy.json'
+    run([tool, 'graph', '--head-graph', original, '--output', exported])
+    completion = json.loads((bundle / 'complete.json').read_text())
+    results, reviews = {}, []
+    def semantic(value):
+        if isinstance(value, dict):
+            return {k: semantic(v) for k, v in value.items() if k not in ['buildArtifactPath', 'analysisEvents']}
+        if isinstance(value, list):
+            return [semantic(v) for v in value]
+        return value
+    calls.write_text('')
+    for name, data in [('compact', original.read_bytes()), ('json', exported.read_bytes())]:
+        alternate = directory / name; alternate.mkdir()
+        graph = alternate / 'head-graph.json'; graph.write_bytes(data)
+        seal = dict(completion, graphDigest=hashlib.sha256(data).hexdigest())
+        (alternate / 'complete.json').write_text(json.dumps(seal))
+        start = time.monotonic()
+        replay = json.loads(run([tool, 'select', *common, *comparison, '--head-graph', graph]).stdout)
+        selection_seconds = time.monotonic() - start
+        for field in ['selectedTests', 'diagnostics', 'explanations', 'fullRunReasons', 'helperBindingDecisions']:
+            assert replay.get(field) == report.get(field), (name, field)
+        assert [s['report']['selectedTests'] for s in replay['selectionScopes']] == [[expected[1]], [expected[0]]]
+        if results:
+            assert semantic(replay['selectionScopes']) == semantic(results['compact']['scopes']), 'Independent scope evidence differs'
+        reports = [replay, *(s['report'] for s in replay['selectionScopes'])]
+        verification_seconds = 0
+        for i, value in enumerate(reports):
+            path = directory / f'{name}-report-{i}.json'; path.write_text(json.dumps(value))
+            start = time.monotonic()
+            verified = json.loads(run([tool, 'verify-build', *common, '--report', path, '--head-graph', graph]).stdout)
+            verification_seconds += time.monotonic() - start
+            assert verified['selectedTests'] == value['selectedTests']
+        start = time.monotonic()
+        execution = run([tool, 'run', *common, '--report', directory / f'{name}-report-0.json', '--head-graph', graph])
+        assert '** TEST EXECUTE SUCCEEDED **' in execution.stderr
+        execution_seconds = time.monotonic() - start
+        call = next(c for c in reversed(list(map(json.loads, calls.read_text().splitlines()))) if c[0] == 'test-without-building')
+        executed = executed_cases(call[call.index('-resultBundlePath') + 1], expected)
+        review = json.loads(run([tool, 'mapping-review', '--graph', graph, '--repository', source, '--base', base,
+                                 '--mappings', mapping, '--selection-scopes', scopes]).stdout)
+        (directory / f'{name}-review.json').write_text(json.dumps(review))
+        reviews.append(review)
+        results[name] = dict(bytes=len(data), selectionSeconds=selection_seconds, verificationSeconds=verification_seconds,
+                             executionSeconds=execution_seconds, selectedTests=replay['selectedTests'], executedTests=executed,
+                             scopes=replay['selectionScopes'])
+        # Invalid completion rejects execution before invoking the runner.
+        graph.write_bytes(data + b'\0')
+        before = calls.read_text()
+        run([tool, 'run', *common, '--report', directory / f'{name}-report-0.json', '--head-graph', graph], failure=True)
+        assert calls.read_text() == before
+        graph.write_bytes(data)
+        print('PASS', name, 'primary/scopes/review/verification/execution/tamper', flush=True)
+    assert semantic(reviews[0]) == semantic(reviews[1])
+    invocations = list(map(json.loads, calls.read_text().splitlines()))
+    assert not any('build-for-testing' in c for c in invocations)
+    executions = [c for c in invocations if c[0] == 'test-without-building']
+    assert len(executions) == 2
+    assert all(sorted(x.removeprefix('-only-testing:') for x in c if x.startswith('-only-testing:')) == expected for c in executions)
+    a.output.parent.mkdir(parents=True, exist_ok=True)
+    a.output.write_text(json.dumps(dict(workspace=str(directory), captureSeconds=capture_seconds, headBuildCount=1,
+                                       events=report['analysisEvents'], formats=results), indent=2) + '\n')
+finally:
+    if a.keep_work: print('Retained', directory, flush=True)
+    else: shutil.rmtree(directory)

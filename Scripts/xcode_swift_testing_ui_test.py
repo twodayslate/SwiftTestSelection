@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Verify selection, compiler binding and filtered execution of mixed UI tests on Xcode 27.3 or later."""
 import argparse
+from saved_graph import read_graph
 import json
 from pathlib import Path
 import plistlib
@@ -176,7 +177,7 @@ private func sharingTitle() -> String { "Sharing" }
         report = json.loads(report_file.read_bytes())
         graph_file = retained / 'head-graph.json'
         verified = json.loads(run(tool, 'verify-build', *common, '--report', report_file, '--head-graph', graph_file))
-        graph = json.loads(graph_file.read_bytes())
+        graph = read_graph(args.tool, graph_file)
         linked = graph['dependencies'].get('swiftTestingFactoriesByTarget') or {}
         if args.control == 'hostless-swift-testing-unit':
             assert linked.get('UnitTests'), 'Expected linked factory inventory for the hostless unit bundle'

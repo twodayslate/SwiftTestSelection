@@ -8,6 +8,7 @@ or package approvals are changed. --require-untrusted requires the default-polic
 capture to fail with Xcode's package macro approval diagnostic.
 """
 import argparse
+from saved_graph import read_graph
 import hashlib
 import json
 import os
@@ -129,7 +130,7 @@ try:
 
     _, bundle, report_path = select('explicit-policy', additional)
     report = json.loads(report_path.read_text())
-    graph = json.loads((bundle / 'head-graph.json').read_text())
+    graph = read_graph(tool, bundle / 'head-graph.json')
     assert json.loads(graph['buildArtifact']['context']['xcodebuildArguments']) == additional
     seal = json.loads((bundle / 'SILCapture/build.json').read_text())
     assert seal['inputIdentity']['xcodebuildArguments'] == additional
