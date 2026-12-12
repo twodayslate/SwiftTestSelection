@@ -39,3 +39,7 @@ inventories; this is covered by unit tests rather than changing installed runtim
 [Compact retained graphs](RetainedGraphArchive.md) describes the JSON/compact
 compatibility controls, one-head-build execution fixture, and separate archive
 encoding, decoding, hashing and retained-query measurements for #119.
+
+[Helper-symbol membership](HelperSymbolIndex.md) records exact scan/index parity,
+real and generated inventory measurements, independent-scope review evidence and
+retained-product verification for #117.
