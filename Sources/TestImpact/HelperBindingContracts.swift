@@ -344,11 +344,8 @@ extension HelperBindingContracts {
         let helperUnits = current.sources.values.flatMap(\.units).filter { helpers.contains($0.key) }
         var helperSymbols: [String: [String]] = [:]
         for helper in helperUnits {
-            helperSymbols[helper.key] = current.dependencies?.functions.values.filter { node in
-                node.module == String(helper.key.prefix { $0 != ":" }) && node.regions.contains {
-                    $0.path == helper.region.path && $0.startLine >= helper.region.startLine && $0.endLine <= helper.region.endLine
-                }
-            }.map(\.id).sorted() ?? []
+            helperSymbols[helper.key] = digestCache.helperSymbols(
+                module: String(helper.key.prefix { $0 != ":" }), regions: [helper.region])
         }
         return .init(baseRevision: baseRevision, headRevision: current.buildArtifact?.revision ?? "",
             baseSources: HelperFormattingContracts.fingerprint(source.base, unowned: source.unownedBaseSources),
