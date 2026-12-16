@@ -12,18 +12,33 @@ struct CompilerMacroDeclarations: Codable, Sendable {
     var version = 2
     var buildInputs: String
     var namesByModule: [String: Set<String>]
+    // Keep the origin separate. A source declaration or another imported
+    // module can expose the same spelling as a Testing macro.
+    private var testingOnly: [String: Set<String>]?
     private var declarationsDigest: String
 
-    init(buildInputs: String, namesByModule: [String: Set<String>]) {
+    init(buildInputs: String, namesByModule: [String: Set<String>], testingOnly: [String: Set<String>]? = nil) {
         self.buildInputs = buildInputs
         self.namesByModule = namesByModule
-        declarationsDigest = HelperBindingContracts.digest(namesByModule)
+        self.testingOnly = testingOnly
+        declarationsDigest = Self.digest(namesByModule, testingOnly)
+    }
+
+    private static func digest(_ names: [String: Set<String>], _ testing: [String: Set<String>]?) -> String {
+        guard let testing else { return HelperBindingContracts.digest(names) }
+        return HelperBindingContracts.digest(["all": names, "testingOnly": testing])
+    }
+
+    func unmodeledNames(module: String, source: SwiftSourceSnapshot) -> Set<String>? {
+        guard let names = namesByModule[module] else { return nil }
+        guard source.usesUnmodeledMacroPlugin == false else { return names }
+        return names.subtracting(testingOnly?[module] ?? [])
     }
 
     func matches(_ artifact: XcodeBuildArtifact) -> Bool {
         guard version == 2, let build = artifact.helperBindingBuild, build.matches(artifact),
               buildInputs == artifact.helperBindingInputs, build.fingerprint == buildInputs else { return false }
-        return declarationsDigest == HelperBindingContracts.digest(namesByModule)
+        return declarationsDigest == Self.digest(namesByModule, testingOnly)
     }
 
     private struct ImportedModule: Decodable {
@@ -36,7 +51,7 @@ struct CompilerMacroDeclarations: Codable, Sendable {
     /// Decode the token following each possible declaration keyword in isolation.
     /// Newer interface syntax elsewhere in the file cannot hide a declaration
     /// from the pinned Swift parser. Matches inside comments only widen lookup.
-    static func names(in text: String) -> Set<String> {
+    static func names(in text: String, excludingTestingPlugin: Bool = false) -> Set<String> {
         guard text.contains("macro") else { return [] }
         let bytes = Data(text.utf8), keyword = Data("macro".utf8)
         var names = Set<String>()
@@ -54,7 +69,17 @@ struct CompilerMacroDeclarations: Codable, Sendable {
                     guard tokens.next()?.tokenText.elementsEqual(keyword) == true,
                           let name = tokens.next(), name.rawTokenKind == .identifier || name.rawTokenKind == .keyword else { return }
                     let spelling = String(decoding: name.tokenText, as: UTF8.self)
-                    names.insert(spelling.trimmingCharacters(in: CharacterSet(charactersIn: "`")))
+                    let identifier = spelling.trimmingCharacters(in: CharacterSet(charactersIn: "`"))
+                    if excludingTestingPlugin, ["Test", "Suite", "expect", "require"].contains(identifier) {
+                        // Check each overload in the compiler-printed interface.
+                        // A different implementation or unfamiliar formatting
+                        // retains the name even if another overload is modeled.
+                        let line = String(decoding: bytes[match.lowerBound...].prefix { $0 != 10 }, as: UTF8.self)
+                        if line.hasPrefix("macro " + identifier),
+                           line.components(separatedBy: "#externalMacro").count == 2,
+                           line.contains(#" = #externalMacro(module: "TestingMacros", type: ""#) { return }
+                    }
+                    names.insert(identifier)
                 }
             }
         }
@@ -90,6 +115,7 @@ struct CompilerMacroDeclarations: Codable, Sendable {
         }
 
         var results: [String: Set<String>] = [:]
+        var testingOnly: [String: Set<String>] = [:]
         for module in modules.sorted() {
             guard let command = sil.moduleInterfaceCommands[module], let frontend = command.first,
                   let expected = build.importedModules[module] else { continue }
@@ -113,7 +139,10 @@ struct CompilerMacroDeclarations: Codable, Sendable {
                 }
             }
             guard try sealedInputsMatch() else { continue }
+            let plugin = URL(fileURLWithPath: frontend).deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("lib/swift/host/plugins/testing/libTestingMacros.dylib").resolvingSymlinksInPath()
             var names = sourceNames
+            var testing = Set<String>()
             var complete = true
             for imported in imports {
                 guard let path = imported.modulePath else { continue } // A Clang PCM cannot declare a Swift macro.
@@ -129,12 +158,26 @@ struct CompilerMacroDeclarations: Codable, Sendable {
                     complete = false
                     break
                 }
-                names.formUnion(Self.names(in: text))
+                let importedNames = Self.names(in: text)
+                if imported.moduleName == "Testing", let digest = build.inputFiles[plugin.path],
+                   try ArtifactFiles.digest(plugin) == digest {
+                    // CompilerMacroInputs recognizes this toolchain plugin.
+                    // Registration, traits and assertion bodies are compared
+                    // separately by SwiftTestingRegistrationComparison.
+                    let remaining = Self.names(in: text, excludingTestingPlugin: true)
+                    testing.formUnion(importedNames.subtracting(remaining))
+                    names.formUnion(remaining)
+                } else {
+                    names.formUnion(importedNames)
+                }
                 try FileManager.default.removeItem(at: output)
             }
-            if complete, try sealedInputsMatch() { results[module] = names }
+            if complete, try sealedInputsMatch() {
+                results[module] = names.union(testing)
+                if !testing.isEmpty { testingOnly[module] = testing.subtracting(names) }
+            }
         }
-        return Self(buildInputs: build.fingerprint, namesByModule: results)
+        return Self(buildInputs: build.fingerprint, namesByModule: results, testingOnly: testingOnly.isEmpty ? nil : testingOnly)
     }
 }
 

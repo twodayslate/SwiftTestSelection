@@ -134,3 +134,21 @@ import Testing
             before: .parse(movedMacro, path: "Feature.swift", module: "Feature"), after: after) == nil)
     }
 }
+
+@Test func testingMacroLookupPreservesOtherOverloadsAndUnknownPlugins() {
+    let sdk = #"@attached(peer) public macro Test() = #externalMacro(module: "TestingMacros", type: "TestDeclarationMacro")"#
+    let custom = sdk.replacingOccurrences(of: "TestingMacros", with: "OtherMacros")
+    #expect(CompilerMacroDeclarations.names(in: sdk) == ["Test"])
+    #expect(CompilerMacroDeclarations.names(in: sdk, excludingTestingPlugin: true).isEmpty)
+    #expect(CompilerMacroDeclarations.names(in: sdk + "\n" + custom, excludingTestingPlugin: true) == ["Test"])
+    let all: [String: Set<String>] = ["UI": ["Test", "Suite"]]
+    let inventory = CompilerMacroDeclarations(buildInputs: "build", namesByModule: all, testingOnly: ["UI": ["Test"]])
+    var source = SwiftSourceSnapshot.parse("import Testing", path: "UI.swift", module: "UI")
+    for unknown in [nil, true, false] as [Bool?] {
+        source.usesUnmodeledMacroPlugin = unknown
+        let names = inventory.unmodeledNames(module: "UI", source: source)
+        #expect(names == (unknown == false ? ["Suite"] : ["Test", "Suite"]))
+    }
+    let legacy = CompilerMacroDeclarations(buildInputs: "build", namesByModule: all)
+    #expect(legacy.unmodeledNames(module: "UI", source: source) == all["UI"])
+}
