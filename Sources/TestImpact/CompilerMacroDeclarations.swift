@@ -9,7 +9,7 @@ import Foundation
 /// Private/SPI interfaces include declarations from serialized Swift modules.
 /// Source inputs separately cover internal macros in the module being built.
 struct CompilerMacroDeclarations: Codable, Sendable {
-    var version = 2
+    var version = 3
     var buildInputs: String
     var namesByModule: [String: Set<String>]
     // Keep the origin separate. A source declaration or another imported
@@ -31,12 +31,12 @@ struct CompilerMacroDeclarations: Codable, Sendable {
 
     func unmodeledNames(module: String, source: SwiftSourceSnapshot) -> Set<String>? {
         guard let names = namesByModule[module] else { return nil }
-        guard source.usesUnmodeledMacroPlugin == false else { return names }
+        guard version == 3, source.usesUnmodeledMacroPlugin == false else { return names }
         return names.subtracting(testingOnly?[module] ?? [])
     }
 
     func matches(_ artifact: XcodeBuildArtifact) -> Bool {
-        guard version == 2, let build = artifact.helperBindingBuild, build.matches(artifact),
+        guard (2...3).contains(version), let build = artifact.helperBindingBuild, build.matches(artifact),
               buildInputs == artifact.helperBindingInputs, build.fingerprint == buildInputs else { return false }
         return declarationsDigest == Self.digest(namesByModule, testingOnly)
     }
@@ -47,6 +47,16 @@ struct CompilerMacroDeclarations: Codable, Sendable {
         var clangModulePath: String?
         var clangModuleMapPath: String?
     }
+
+    // A plugin can implement several unrelated macros. Only recognize the
+    // compiler-printed name/implementation pairs reviewed for Swift Testing.
+    private static let testingImplementations: [String: Set<String>] = [
+        "Test": ["TestDeclarationMacro"],
+        "Suite": ["SuiteDeclarationMacro"],
+        "expect": ["ExpectMacro", "ExpectThrowsMacro", "ExitTestExpectMacro"],
+        "require": ["RequireMacro", "RequireThrowsMacro", "RequireThrowsNeverMacro",
+                    "AmbiguousRequireMacro", "NonOptionalRequireMacro", "ExitTestRequireMacro"]
+    ]
 
     /// Decode the token following each possible declaration keyword in isolation.
     /// Newer interface syntax elsewhere in the file cannot hide a declaration
@@ -70,14 +80,17 @@ struct CompilerMacroDeclarations: Codable, Sendable {
                           let name = tokens.next(), name.rawTokenKind == .identifier || name.rawTokenKind == .keyword else { return }
                     let spelling = String(decoding: name.tokenText, as: UTF8.self)
                     let identifier = spelling.trimmingCharacters(in: CharacterSet(charactersIn: "`"))
-                    if excludingTestingPlugin, ["Test", "Suite", "expect", "require"].contains(identifier) {
+                    if excludingTestingPlugin, let implementations = testingImplementations[identifier] {
                         // Check each overload in the compiler-printed interface.
                         // A different implementation or unfamiliar formatting
                         // retains the name even if another overload is modeled.
                         let line = String(decoding: bytes[match.lowerBound...].prefix { $0 != 10 }, as: UTF8.self)
-                        if line.hasPrefix("macro " + identifier),
-                           line.components(separatedBy: "#externalMacro").count == 2,
-                           line.contains(#" = #externalMacro(module: "TestingMacros", type: ""#) { return }
+                        let parts = line.components(separatedBy: "#externalMacro")
+                        if parts.count == 2, parts[0].hasPrefix("macro " + identifier), parts[0].hasSuffix(" = "),
+                           implementations.contains(where: { type in
+                               let binding = #"(module: "TestingMacros", type: "\#(type)")"#
+                               return parts[1] == binding || parts[1].hasPrefix(binding + " where ")
+                           }) { return }
                     }
                     names.insert(identifier)
                 }

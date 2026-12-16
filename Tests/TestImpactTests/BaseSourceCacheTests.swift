@@ -2321,3 +2321,29 @@ func macroExclusionsRequireBothRevisionInputs(scenario: String) throws {
         uncertainImports: source.uncertainMacroImports, verifiedImports: source.verifiedMacroImports, touching: [path])
     #expect(changed.contains(path) != verified)
 }
+
+@Test(arguments: ["import Testing", "import Testing\nimport class Foundation.NSObject"])
+func retainedUITestingEditsRequireMacroInventory(imports: String) throws {
+    let repo = try SourceRepository()
+    defer { try? FileManager.default.removeItem(at: repo.root) }
+    let path = "Tests.swift", key = "UI:" + path
+    let old = imports + "\n@Test func welcome() { #expect(1 == 1) }"
+    let new = old.replacingOccurrences(of: "1 == 1", with: "1 == 2")
+    try repo.write(path, old)
+    let base = try repo.commit()
+    try repo.write(path, new)
+    let head = try repo.commit()
+    var graph = XcodeTestGraph(targets: [.init(name: "UITests", productType: "com.apple.product-type.bundle.ui-testing",
+                                             sourceFiles: [path])], tests: ["UITests/welcome()"])
+    graph.modules = ["UITests": "UI"]
+    var file = SwiftSourceSnapshot.parse(new, path: path, module: "UI")
+    file.usesUnmodeledMacroPlugin = false
+    graph.sources = [key: file]
+    graph.buildArtifact = XcodeBuildArtifact(revision: head, context: [:], toolchain: "compiler", buildLogDigest: "log",
+        buildSettingsDigest: "settings", productsDirectory: "/products", xctestrun: "UI.xctestrun", products: [:])
+    let source = try XcodeHeadOnlySources.read(current: graph, changes: [.init(path: path)], base: base,
+                                              root: repo.root, mappingPath: "mapping.json")
+    #expect(source.uncertainMacroImports.contains(path))
+    #expect(AttachedMacroInputs.changedPaths(base: source.base, head: graph.sources,
+        uncertainImports: source.uncertainMacroImports, verifiedImports: source.verifiedMacroImports, touching: [path]) == [path])
+}

@@ -128,6 +128,18 @@ The UI target contains a main-actor class with inherited support code,
 methods may appear in the UI inventory. A third, deliberately failing method
 is outside the plan. Use a separate output file for each control.
 
+The mixed and migrated controls check that the UI module's version 3 macro
+inventory identifies `Test`, `Suite`, `expect` and `require` as supplied only
+by recognized Testing implementations. Each overload must match the expected
+implementation type for its name. A version 2 inventory still supplies
+declaration names but cannot authorize this exclusion.
+
+Use `--control missing-macro-inventory` for the same migrated tests with a
+scoped import. The retained UI build cannot verify macro lookup in this case.
+The control requires an `attached_macro_inputs` diagnostic and all four enabled
+tests for both single edits and the combined edit. It executes the single-edit
+selections and checks the result bundles.
+
 The JSON records wall time for each retained-graph selection and each
 `test-without-building` invocation. Selection excludes the initial build and
 subsequent verification. Execution includes runner startup. These single

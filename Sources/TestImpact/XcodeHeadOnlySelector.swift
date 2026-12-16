@@ -151,6 +151,7 @@ struct XcodeHeadOnlySources {
             basePaths = try cache.paths()
             if basePaths == nil { result.diagnostics.append("Cannot enumerate base sources at \(base)") }
         }
+        let uiModules = Set(current.targets.filter(\.isUITest).compactMap { current.modules[$0.name] })
         var stableMacroInputs: Bool?
         for key in current.sources.keys.sorted() {
             guard let colon = key.firstIndex(of: ":"), current.sources[key]?.units.first?.region.path != key else {
@@ -210,7 +211,13 @@ struct XcodeHeadOnlySources {
                     let oldImports = snapshot.units.filter { $0.kind == "import" }
                     let newImports = head.units.filter { $0.kind == "import" }
                     let oldBindings = oldImports.map { $0.comparisonFingerprint(.diagnostic) }
-                    if result.verifiedMacroImports[key] == nil, oldBindings != newImports.map({ $0.comparisonFingerprint(.diagnostic) }) {
+                    // A retained UI build must prove the Testing macro origins.
+                    // A missing inventory (including scoped imports) is not proof
+                    // that the SDK plugin was the only possible implementation.
+                    let needsInventory = current.buildArtifact != nil && uiModules.contains(module) &&
+                        (snapshot.hasTestingMacroSites || head.hasTestingMacroSites)
+                    if result.verifiedMacroImports[key] == nil,
+                       needsInventory || oldBindings != newImports.map({ $0.comparisonFingerprint(.diagnostic) }) {
                         result.uncertainMacroImports.insert(path)
                     }
                 }

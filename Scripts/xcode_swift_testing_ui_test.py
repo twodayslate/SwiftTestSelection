@@ -129,9 +129,12 @@ def main():
     parser.add_argument('--destination', required=True)
     parser.add_argument('--tool', type=Path, default=ROOT / '.build/release/swift-test-impact')
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--control', choices=['swift-testing-unit', 'hostless-swift-testing-unit', 'xctest-ui', 'swift-testing-ui'],
+    parser.add_argument('--control', choices=['swift-testing-unit', 'hostless-swift-testing-unit', 'xctest-ui',
+                                             'swift-testing-ui', 'missing-macro-inventory'],
                         help='Compare unit hosts or run two UI methods using the same framework.')
     args = parser.parse_args()
+    missing_inventory = args.control == 'missing-macro-inventory'
+    migrated = args.control == 'swift-testing-ui' or missing_inventory
     tool = args.tool.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix='swift-testing-ui-') as scratch:
         work = Path(scratch).resolve()
@@ -181,10 +184,14 @@ final class ProductionTests: XCTestCase {
 }
 private func sharingTitle() -> String { "Sharing" }
 ''')
-        elif args.control in ('xctest-ui', 'swift-testing-ui'):
+        elif args.control == 'xctest-ui' or migrated:
             other = 'CheckoutUITests/SharingUITests/testShareLink()'
-            if args.control == 'swift-testing-ui':
+            if migrated:
                 configure_migrated_ui(source, [FIRST_UI, other])
+                if missing_inventory:
+                    # A scoped import prevents ordinary module lookup in both revisions.
+                    path = source / TEST_FILE
+                    path.write_text('import class Foundation.NSObject\n' + path.read_text())
             suite = ''
             old = 'func testShareLink() {\n        assertSharingScreen(timeout: 5)'
             new = old.replace('5)', '6)')
@@ -243,14 +250,26 @@ private func sharingTitle() -> String { "Sharing" }
             assert linked.get('UnitTests'), 'Expected linked factory inventory for the hostless unit bundle'
         elif args.control == 'swift-testing-unit':
             assert 'UnitTests' not in linked, 'Unexpected closed discovery inventory for the application host'
-        if args.control == 'swift-testing-ui':
+        if migrated:
             assert sorted(test for test in graph['tests'] if test.startswith('CheckoutUITests/')) == sorted(edits)
+        if migrated or args.control is None:
+            module = graph['modules']['CheckoutUITests']
+            inventory = graph['buildArtifact'].get('macroDeclarations') or {}
+            if missing_inventory:
+                assert module not in inventory.get('namesByModule', {})
+                assert any(d['code'] == 'attached_macro_inputs' for d in report['diagnostics'])
+            else:
+                assert inventory.get('version') == 3, 'Expected implementation-checked macro inventory'
+                for field in ('namesByModule', 'testingOnly'):
+                    assert {'Test', 'Suite', 'expect', 'require'} <= set(inventory[field][module]), (field, module)
+                assert not any(d['code'] == 'attached_macro_inputs' for d in report['diagnostics'])
         phases = [event['phase'] for event in report['analysisEvents']]
         assert phases.count('build') == 1 and 'compilerReplay' not in phases
         assert report['baseRevision'] == base and report['headRevision'] == graph['buildArtifact']['revision'] == head
         assert report['buildArtifactID'] == verified['buildArtifactID']
         assert report['selectedTests'] == verified['selectedTests']
-        assert report['totalTests'] > 2 and report['selectedTests'] == sorted(edits), (
+        combined = sorted(graph['tests']) if missing_inventory else sorted(edits)
+        assert report['totalTests'] > 2 and report['selectedTests'] == combined, (
             report['selectedTests'], [(d['code'], d.get('message')) for d in report['diagnostics']])
         coverage = report['uiMappingCoverage']
         assert not any(coverage[key] for key in ['unmappedTests', 'unmatchedSelectors', 'unresolvedBoundaries']), coverage
@@ -271,8 +290,9 @@ private func sharingTitle() -> String { "Sharing" }
             assert positives == {identifier}, (identifier, single['explanations'])
             expected = [identifier]
             swift_target = other.split('/', 1)[0]
-            if args.control == 'swift-testing-ui':
-                expected = sorted(edits)
+            if migrated:
+                expected = combined
+                assert any(d['code'] == 'attached_macro_inputs' for d in single['diagnostics']) == missing_inventory
                 discovery, = [d['fallback'] for d in single['diagnostics'] if d['code'] == 'swift_testing_discovery_effects']
                 assert discovery['uncertaintyOnlyTests'] == sorted(set(edits) - positives)
                 assert discovery['overlappingPositiveTests'] == [identifier]
@@ -290,7 +310,7 @@ private func sharingTitle() -> String { "Sharing" }
             individual[identifier] = dict(base=single_base, selected=expected, positives=sorted(positives),
                                           phases=phases, selectionSeconds=selection_seconds,
                                           fallbackCodes=sorted({d['code'] for d in single['diagnostics'] if d.get('fallback')}))
-            swift_testing = args.control == 'swift-testing-ui' or (identifier == other and args.control != 'xctest-ui')
+            swift_testing = migrated or (identifier == other and args.control != 'xctest-ui')
             verify_binding(graph, identifier, edits[identifier][0], swift_testing)
             print('Executing ' + ', '.join(expected), flush=True)
             bundle = single_file.with_suffix('.xcresult')
