@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Zachary Gorak
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-"""Verify selection, compiler binding and filtered execution of mixed UI tests on Xcode 27.3 or later."""
+"""Verify selection, compiler binding and filtered execution of UI tests on Xcode 27.3 or later."""
 import argparse
 from saved_graph import read_graph
 import json
@@ -11,11 +11,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 TEST_FILE = 'CheckoutUITests/CheckoutUITests.swift'
 SWIFT_TEST = 'CheckoutUITests/SwiftTestingUIRunner/showsWelcome()'
-XCTEST = 'CheckoutUITests/SharingUITests/testShareSheet()'
+FIRST_UI = 'CheckoutUITests/SharingUITests/testShareSheet()'
 UI_SUITE = '''
 import Testing
 import XCUIAutomation
@@ -30,6 +31,62 @@ struct SwiftTestingUIRunner {
 '''
 
 
+# Model a migrated UI target with a shared support class and per-case cleanup.
+MIGRATED_SUITE = '''
+import Testing
+import XCUIAutomation
+
+struct Session: SuiteTrait, TestTrait, TestScoping {
+    var isRecursive: Bool { true }
+
+    func provideScope(for test: Test, testCase: Test.Case?,
+                      performing body: @Sendable () async throws -> Void) async throws {
+        guard testCase != nil else { return try await body() }
+        try await runCase(body)
+    }
+
+    @MainActor private func runCase(_ body: @Sendable () async throws -> Void) async throws {
+        defer { XCUIApplication().terminate() }
+        try await body()
+    }
+}
+
+@MainActor class UISupport {
+    func assertSharingScreen(timeout: Double) {
+        let app = XCUIApplication()
+        app.launch()
+        #expect(app.staticTexts["welcome"].waitForExistence(timeout: timeout))
+    }
+}
+
+@MainActor @Suite(.serialized, Session())
+final class SharingUITests: UISupport {
+    @Test func testShareSheet() {
+        assertSharingScreen(timeout: 5)
+    }
+    @Test func testShareLink() {
+        assertSharingScreen(timeout: 5)
+    }
+    @Test func testOutsidePlan() { Issue.record("Disabled by the test plan") }
+}
+'''
+
+
+def configure_migrated_ui(source, identifiers):
+    plan = source / 'AllTests.xctestplan'
+    settings = json.loads(plan.read_bytes())
+    target, = [t for t in settings['testTargets'] if t['target']['name'] == 'CheckoutUITests']
+    target['selectedTests'] = {'suites': [{'name': 'SharingUITests',
+                                         'testFunctions': [test.split('/')[-1] for test in identifiers]}]}
+    plan.write_text(json.dumps(settings))
+    mapping = source / '.swift-test-selection.json'
+    config = json.loads(mapping.read_bytes())
+    config['fixtures']['sharing'] = identifiers
+    config['features'] = [feature for feature in config['features'] if feature['name'] == 'sharing']
+    mapping.write_text(json.dumps(config))
+    (source / TEST_FILE).write_text(MIGRATED_SUITE)
+
+
 def verify_binding(graph, identifier, source_path, swift_testing):
     target, suite, method = identifier.split('/')
     dependencies = graph['dependencies']
@@ -40,7 +97,8 @@ def verify_binding(graph, identifier, source_path, swift_testing):
     assert len(entries) == 1, (identifier, entries)
     if swift_testing:
         assert entries[0] in dependencies['swiftTestingEntryRoots'][identifier], identifier
-        registered = dependencies['swiftTestingRegisteredFactories'][module]
+        registered = dependencies.get('swiftTestingRegisteredFactories', {}).get(module, [])
+        assert registered, (identifier, 'missing compiler registration inventory')
         factories = [node for node in roots if node['module'] == module and node['id'] in registered
                      and any(symbol.startswith('$s7Testing4TestV10__function') for symbol in node.get('compilerReferences', []))]
         assert len(factories) == 1, (identifier, 'expected one bound Swift Testing factory')
@@ -71,9 +129,12 @@ def main():
     parser.add_argument('--destination', required=True)
     parser.add_argument('--tool', type=Path, default=ROOT / '.build/release/swift-test-impact')
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--control', choices=['swift-testing-unit', 'hostless-swift-testing-unit', 'xctest-ui'],
-                        help='Run an app-hosted, hostless or same-UI-file control on an older Xcode.')
+    parser.add_argument('--control', choices=['swift-testing-unit', 'hostless-swift-testing-unit', 'xctest-ui',
+                                             'swift-testing-ui', 'missing-macro-inventory'],
+                        help='Compare unit hosts or run two UI methods using the same framework.')
     args = parser.parse_args()
+    missing_inventory = args.control == 'missing-macro-inventory'
+    migrated = args.control == 'swift-testing-ui' or missing_inventory
     tool = args.tool.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix='swift-testing-ui-') as scratch:
         work = Path(scratch).resolve()
@@ -123,8 +184,14 @@ final class ProductionTests: XCTestCase {
 }
 private func sharingTitle() -> String { "Sharing" }
 ''')
-        elif args.control == 'xctest-ui':
+        elif args.control == 'xctest-ui' or migrated:
             other = 'CheckoutUITests/SharingUITests/testShareLink()'
+            if migrated:
+                configure_migrated_ui(source, [FIRST_UI, other])
+                if missing_inventory:
+                    # A scoped import prevents ordinary module lookup in both revisions.
+                    path = source / TEST_FILE
+                    path.write_text('import class Foundation.NSObject\n' + path.read_text())
             suite = ''
             old = 'func testShareLink() {\n        assertSharingScreen(timeout: 5)'
             new = old.replace('5)', '6)')
@@ -134,8 +201,8 @@ private func sharingTitle() -> String { "Sharing" }
             config['fixtures']['sharing'].append(other)
             mapping.write_text(json.dumps(config))
 
-        xctest_body = 'func testShareSheet() {\n        assertSharingScreen(timeout: 5)'
-        edits = {XCTEST: (TEST_FILE, xctest_body, xctest_body.replace('5)', '6)')),
+        first_body = 'func testShareSheet() {\n        assertSharingScreen(timeout: 5)'
+        edits = {FIRST_UI: (TEST_FILE, first_body, first_body.replace('5)', '6)')),
                  other: (other_path, old, new)}
         original = {name: (source / name).read_text() for name in {TEST_FILE, other_path}}
         original[other_path] += suite
@@ -154,14 +221,14 @@ private func sharingTitle() -> String { "Sharing" }
         base = revision([], 'Original tests')
         # All three bases are ancestors of the same compiled head. Each single
         # comparison differs from that head in exactly one method body.
-        single_bases = {other: revision([XCTEST], 'Edit only the XCTest method'),
-                        XCTEST: revision([other], 'Edit only the other method')}
+        single_bases = {other: revision([FIRST_UI], 'Edit only the first UI method'),
+                        FIRST_UI: revision([other], 'Edit only the other method')}
         head = revision(edits, 'Edit both methods')
         common = ['--project', 'ImpactDemo.xcodeproj', '--scheme', 'ImpactDemo', '--configuration', 'Debug',
                   '--test-plan', 'AllTests', '--destination', args.destination, '--strict-mappings']
         report_file = work / 'report.json'
         retained = work / 'retained'
-        print('Selecting mixed UI tests and retaining the head build', flush=True)
+        print('Selecting tests and retaining the head build', flush=True)
         try:
             run(tool, 'select', *common, '--base', base, '--head', head, '--head-only', '--merge-base',
                 '--build-time-sil', ROOT / 'Scripts/capture-build.py', '--retain-build', retained,
@@ -177,18 +244,33 @@ private func sharingTitle() -> String { "Sharing" }
         report = json.loads(report_file.read_bytes())
         graph_file = retained / 'head-graph.json'
         verified = json.loads(run(tool, 'verify-build', *common, '--report', report_file, '--head-graph', graph_file))
-        graph = read_graph(args.tool, graph_file)
+        graph = read_graph(tool, graph_file)
         linked = graph['dependencies'].get('swiftTestingFactoriesByTarget') or {}
         if args.control == 'hostless-swift-testing-unit':
             assert linked.get('UnitTests'), 'Expected linked factory inventory for the hostless unit bundle'
         elif args.control == 'swift-testing-unit':
             assert 'UnitTests' not in linked, 'Unexpected closed discovery inventory for the application host'
+        if migrated:
+            assert sorted(test for test in graph['tests'] if test.startswith('CheckoutUITests/')) == sorted(edits)
+        if migrated or args.control is None:
+            module = graph['modules']['CheckoutUITests']
+            inventory = graph['buildArtifact'].get('macroDeclarations') or {}
+            if missing_inventory:
+                assert module not in inventory.get('namesByModule', {})
+                assert any(d['code'] == 'attached_macro_inputs' for d in report['diagnostics'])
+            else:
+                assert inventory.get('version') == 3, 'Expected implementation-checked macro inventory'
+                for field in ('namesByModule', 'testingOnly'):
+                    assert {'Test', 'Suite', 'expect', 'require'} <= set(inventory[field][module]), (field, module)
+                assert not any(d['code'] == 'attached_macro_inputs' for d in report['diagnostics'])
         phases = [event['phase'] for event in report['analysisEvents']]
         assert phases.count('build') == 1 and 'compilerReplay' not in phases
         assert report['baseRevision'] == base and report['headRevision'] == graph['buildArtifact']['revision'] == head
         assert report['buildArtifactID'] == verified['buildArtifactID']
         assert report['selectedTests'] == verified['selectedTests']
-        assert report['totalTests'] > 2 and report['selectedTests'] == sorted(edits), report['selectedTests']
+        combined = sorted(graph['tests']) if missing_inventory else sorted(edits)
+        assert report['totalTests'] > 2 and report['selectedTests'] == combined, (
+            report['selectedTests'], [(d['code'], d.get('message')) for d in report['diagnostics']])
         coverage = report['uiMappingCoverage']
         assert not any(coverage[key] for key in ['unmappedTests', 'unmatchedSelectors', 'unresolvedBoundaries']), coverage
         filters = {flag.removeprefix('-only-testing:'): flag for flag in verified['onlyTestingArguments']}
@@ -196,8 +278,10 @@ private func sharingTitle() -> String { "Sharing" }
         executed, individual = {}, {}
         for identifier, single_base in single_bases.items():
             single_file = work / (identifier.split('/')[1] + '-' + identifier.split('/')[-1] + '.json')
+            start = time.monotonic()
             run(tool, 'select', *common, '--base', single_base, '--head', head, '--head-only', '--merge-base',
                 '--head-graph', graph_file, '--format', 'json', '--output', single_file)
+            selection_seconds = time.monotonic() - start
             single = json.loads(single_file.read_bytes())
             verified_single = json.loads(run(tool, 'verify-build', *common, '--report', single_file, '--head-graph', graph_file))
             assert single['baseRevision'] == single_base and single['headRevision'] == head
@@ -206,7 +290,14 @@ private func sharingTitle() -> String { "Sharing" }
             assert positives == {identifier}, (identifier, single['explanations'])
             expected = [identifier]
             swift_target = other.split('/', 1)[0]
-            if identifier == XCTEST and args.control != 'xctest-ui' and swift_target not in linked:
+            if migrated:
+                expected = combined
+                assert any(d['code'] == 'attached_macro_inputs' for d in single['diagnostics']) == missing_inventory
+                discovery, = [d['fallback'] for d in single['diagnostics'] if d['code'] == 'swift_testing_discovery_effects']
+                assert discovery['uncertaintyOnlyTests'] == sorted(set(edits) - positives)
+                assert discovery['overlappingPositiveTests'] == [identifier]
+                assert any('Runtime trait and scoping callback effects' in d['message'] for d in single['diagnostics'])
+            elif identifier == FIRST_UI and args.control != 'xctest-ui' and swift_target not in linked:
                 # Application and UI runner hosts can load registrations before filtering.
                 discovery, = [d['fallback'] for d in single['diagnostics'] if d['code'] == 'swift_testing_discovery_effects']
                 assert discovery['uncertaintyOnlyTests'] == [other] and not discovery['overlappingPositiveTests']
@@ -216,13 +307,18 @@ private func sharingTitle() -> String { "Sharing" }
             assert 'build' not in phases and 'compilerReplay' not in phases, phases
             assert verified_single['onlyTestingArguments'] == [filters[test] for test in expected]
             assert filters[identifier] == '-only-testing:' + identifier
-            individual[identifier] = dict(base=single_base, selected=expected, positives=sorted(positives), phases=phases)
-            verify_binding(graph, identifier, edits[identifier][0], identifier == other and args.control != 'xctest-ui')
+            individual[identifier] = dict(base=single_base, selected=expected, positives=sorted(positives),
+                                          phases=phases, selectionSeconds=selection_seconds,
+                                          fallbackCodes=sorted({d['code'] for d in single['diagnostics'] if d.get('fallback')}))
+            swift_testing = migrated or (identifier == other and args.control != 'xctest-ui')
+            verify_binding(graph, identifier, edits[identifier][0], swift_testing)
             print('Executing ' + ', '.join(expected), flush=True)
             bundle = single_file.with_suffix('.xcresult')
+            start = time.monotonic()
             subprocess.run(['xcodebuild', 'test-without-building', '-xctestrun', verified_single['xctestrun'],
                             '-destination', args.destination, '-parallel-testing-enabled', 'NO', *verified_single['onlyTestingArguments'],
                             '-resultBundlePath', bundle], cwd=source, check=True)
+            individual[identifier]['executionSeconds'] = time.monotonic() - start
             passed = passed_cases(bundle, verified_single['selectedTests'])
             individual[identifier]['executed'] = passed
             # Keep the per-method result used by existing report readers.

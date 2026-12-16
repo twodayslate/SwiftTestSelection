@@ -1780,3 +1780,28 @@ private func verifyDiscoveryEdit(scenario: String) throws {
     #expect(unresolved(external))
     #expect(unresolved(graph(leafInstruction: "unmodeled_operation $()")))
 }
+
+@Test func mainActorRegistrationRequiresOneFactoryAfterStore() {
+    let getter = "$sScM6sharedScMvgZ"
+    let store = "$s7Testing4TestV7__store_4into8asTypeAtSbACyYaYbc_SvSVtFZ"
+    let tables: [String: Set<String>] = [SILModule.testingRecordPrefix + "UI:record": ["accessor"]]
+    func registered(_ references: Set<String>, beforeStore: Set<String> = []) -> String? {
+        var graph = DependencyGraph(functions: [:])
+        let steps: [String: Set<String>] = [
+            "accessor": Set([store, "hop"]).union(beforeStore),
+            "hop": references,
+            "factory": ["$s7Testing4TestV10__function"]
+        ]
+        for (id, refs) in steps {
+            var node = FunctionNode(id: id, module: "UI", name: id, dependencies: refs)
+            node.compilerReferences = refs
+            graph.functions[id] = node
+        }
+        return SwiftTestingDiscoveryRoots.registrationInventory(tables: tables, graph: graph).byRecord["record"]
+    }
+    #expect(registered([getter, "factory"]) == "factory")
+    #expect(registered([getter]) == nil)
+    #expect(registered([getter + "Extra", "factory"]) == nil)
+    #expect(registered([getter, "factory", "other"]) == nil)
+    #expect(registered(["factory"], beforeStore: [getter]) == nil)
+}

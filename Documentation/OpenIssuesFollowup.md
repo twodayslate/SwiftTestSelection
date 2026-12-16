@@ -108,11 +108,10 @@ The compiled fixture verifies argument and test/suite-trait dependency paths,
 mixed XCTest/Swift Testing entries, and these negative controls.
 
 The compiled fixture imports Testing and XCUIAutomation, checks instance/static,
-nested/top-level and parameterized bindings and exact execution arguments. It
-does not execute UI tests. Installed Xcode 27.2 cannot establish Xcode 27.3 UI
-runner behavior. Swift Testing macros/traits remain outside the head-only helper
-isolation proof, and inline XCTest-specific mapping syntax is not extended here;
-JSON mappings can use enumerated IDs. Full 27.3 runner validation remains open.
+nested/top-level and parameterized bindings and exact execution arguments. The separate
+runner checks below use strict JSON mappings with enumerated IDs. Swift Testing
+macros and traits remain outside the head-only helper isolation proof. Inline
+XCTest-specific mapping syntax is unchanged.
 
 The mixed-runner integration test builds one head containing a Swift Testing UI method and an XCTest UI method in the same file. It compares the head with three Git revisions and verifies the same retained build for each. Editing both methods must select both. A single edit must identify exactly the edited method as a positive dependency. When the UI runner leaves discovery open, the XCTest-only edit must also retain the Swift Testing method with a discovery diagnostic. The test verifies both compiled entries, the Swift Testing factory and strict UI mappings. For each single edit it runs the complete verified filter list together and checks every target-qualified test ID in the result bundle, with zero failures or skips. Run the mixed UI case with Xcode 27.3 or later and a compatible simulator destination.
 
@@ -121,13 +120,75 @@ swift build -c release
 python3 Scripts/xcode_swift_testing_ui_test.py --destination 'platform=iOS Simulator,id=<UDID>' --output /tmp/swift-testing-ui.json
 ```
 
+On Xcode 27.3, add `--control swift-testing-ui` to model the
+[Chain of Custody migration](https://github.com/twodayslate/ChainOfCustody/pull/458).
+The UI target contains a main-actor class with inherited support code,
+`.serialized` and a recursive `TestScoping` cleanup trait. The plan uses
+`selectedTests.suites[].testFunctions` with complete signatures. Only two
+methods may appear in the UI inventory. A third, deliberately failing method
+is outside the plan. Use a separate output file for each control.
+
+The mixed and migrated controls check that the UI module's version 3 macro
+inventory identifies `Test`, `Suite`, `expect` and `require` as supplied only
+by recognized Testing implementations. Each overload must match the expected
+implementation type for its name. A version 2 inventory still supplies
+declaration names but cannot authorize this exclusion.
+
+Use `--control missing-macro-inventory` for the same migrated tests with a
+scoped import. The retained UI build cannot verify macro lookup in this case.
+The control requires an `attached_macro_inputs` diagnostic and all four enabled
+tests for both single edits and the combined edit. It executes the single-edit
+selections and checks the result bundles.
+
+The JSON records wall time for each retained-graph selection and each
+`test-without-building` invocation. Selection excludes the initial build and
+subsequent verification. Execution includes runner startup. These single
+samples help diagnose slow runs and cannot establish a framework speedup.
+
 The same command accepts three controls on Xcode 27.2. Use `--control xctest-ui` for two methods in one XCTest UI suite, or `--control hostless-swift-testing-unit` for a Swift Testing unit in a platform test process alongside an XCTest UI method. Both controls require exact single-method selection. With `--control swift-testing-unit`, the application hosts the unit bundle. In this control the XCTest-only edit must identify only the UI method as a positive dependency and also retain the unit test with a discovery fallback. The JSON records the positive, selected and executed test IDs for each edit.
 
 The hostless control disables code coverage in its test plan. With coverage enabled, LLVM links a startup initializer into the test image and discovery remains open. With coverage disabled, a retained build under `/private/tmp` also exposed a path comparison defect. Foundation reported the executable under `/tmp`, and the selector discarded its factory inventory. The selector now resolves both paths before checking the bundle layout and requires the bundle to be inside the products directory. On iOS Simulator 27.2, Xcode also writes an absolute path for Main Thread Checker in the test environment. The selector checks that this path resolves to the library in an available CoreSimulator runtime and verifies its Apple signature and code identifier. An unrecognized injected library keeps discovery open. Recapture older graphs to use the updated inventory. The selector also inspects loader search directories and bundle run paths. A staged testing framework, a library search directory outside the retained products, or an unsupported loader override keeps discovery open. A fresh hostless simulator build with ordinary Xcode search paths still binds the individual methods.
 
-Switching frameworks does not reveal dependencies across the app/test process
-boundary. There is no measured precision or speed benefit from dropping XCTest;
-keep both frameworks and improve the evidence they share.
+### Xcode 27.3 runner results
+
+On Xcode 27.3 (27C47) with iOS Simulator 26.2 (23C54), each single-method
+edit had one positive dependency. The counts below include conservative
+fallbacks. Each row was checked against the target-qualified case IDs in
+`.xcresult`. These are fixture results. The 295 Chain of Custody UI methods
+were not replayed.
+
+| UI target | Edited method | Selected and passed | Why another test ran |
+| --- | --- | ---: | --- |
+| XCTest | Either sharing method | 1 of 9 | None |
+| Mixed | Swift Testing welcome | 1 of 10 | None |
+| Mixed | XCTest sharing | 2 of 10 | Swift Testing discovery runs before filtering |
+| Swift Testing with session cleanup | Either sharing method | 2 of 4 | Discovery and runtime trait effects remain uncertain |
+
+The totals include two unrelated unit tests. The migrated control also passed
+on iOS Simulator 27.3 (24C64). Before the fix the macro inventory
+caused all 10 mixed or all 4 migrated tests to be selected. A retained build can
+now distinguish the toolchain's Testing macros from other imported macros for
+supported body edits. A same-named declaration from another module, an unknown
+plugin or missing origin evidence keeps the full imported name set. Recapture
+older builds to obtain this evidence. The analyzer also follows the generated
+main-actor hop between the registration store and a unique factory.
+
+The table uses edits that preserve line numbers. In a separate selection
+check on iOS 27.3, introducing a local timeout on a new line in the first
+sharing method and editing the second timeout shifted later declarations.
+With the default source location policy, the selector reported
+`attached_macro_inputs` and `head_only_unsupported_body` and retained all
+four tests, including both unit tests. This check measured selection only.
+
+With a release analyzer on iOS 26.2, the two retained selections took
+1.20 and 1.22 seconds for XCTest and 1.24 and 1.25 seconds for the migrated
+control. The one-case XCTest runs took 5.61 and 5.30 seconds. The two-case
+Swift Testing runs took 9.92 and 9.98 seconds, including app termination.
+
+Keep both frameworks. These runs show no selection advantage from dropping
+XCTest. A UI launch still crosses a process boundary, and neither framework
+provides the app-to-test mapping. The Swift Testing control also adds a cleanup
+trait and a different plan, so execution time cannot isolate framework cost.
 
 ## Work already present on main (#58, #61, #83, #87)
 
@@ -331,9 +392,7 @@ arbitrary macro expansion and historical declaration uncertainty. The new
 compiler-construct handling and actionable diagnostics do not supply those
 missing proofs or establish the conditional 153/46/52-UI targets.
 
-Xcode 27.3 is not installed. The Swift Testing compiler/binding fixtures pass on
-27.2, but the new UI runner behavior in #91 remains unvalidated. Neither its
-framework-only precision nor a speed benefit is established.
+The original 27.2 run covered compiler binding only. See the [27.3 runner results](#xcode-273-runner-results) for #91.
 
 ## Complete consumer workflow measurements (#98)
 
@@ -497,4 +556,4 @@ archived comparisons and updates the conclusions for #58, #61 and #83.
 | #58 | Keep open | Concrete callback/error-formatting blocker is improved; exact historical replay and scoped evidence are still unavailable. No focused 153-UI proof. |
 | #61 | Keep open | Extension/scrolling support is present; historical replay and the remaining Optional formatting/declaration evidence are unavailable. No 46-UI proof. |
 | #83 | Keep open pending historical revalidation | Compiler constructs and actionable inventories are supported; exact fresh #293 replay with its reviewed declarations is unavailable. Arbitrary expansion isolation remains unproven. |
-| #91 | Keep open pending Xcode 27.3 validation | Compiler discovery/ID/argument/trait roots are covered; UI runner execution and runtime trait/iteration completeness are not established. |
+| #91 | Validated on Xcode 27.3 | Mixed and migrated UI runs passed. Runtime trait and iteration uncertainty remains conservative. |

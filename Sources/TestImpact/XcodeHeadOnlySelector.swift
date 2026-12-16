@@ -151,6 +151,7 @@ struct XcodeHeadOnlySources {
             basePaths = try cache.paths()
             if basePaths == nil { result.diagnostics.append("Cannot enumerate base sources at \(base)") }
         }
+        let uiModules = Set(current.targets.filter(\.isUITest).compactMap { current.modules[$0.name] })
         var stableMacroInputs: Bool?
         for key in current.sources.keys.sorted() {
             guard let colon = key.firstIndex(of: ":"), current.sources[key]?.units.first?.region.path != key else {
@@ -210,7 +211,13 @@ struct XcodeHeadOnlySources {
                     let oldImports = snapshot.units.filter { $0.kind == "import" }
                     let newImports = head.units.filter { $0.kind == "import" }
                     let oldBindings = oldImports.map { $0.comparisonFingerprint(.diagnostic) }
-                    if result.verifiedMacroImports[key] == nil, oldBindings != newImports.map({ $0.comparisonFingerprint(.diagnostic) }) {
+                    // A retained UI build must prove the Testing macro origins.
+                    // A missing inventory (including scoped imports) is not proof
+                    // that the SDK plugin was the only possible implementation.
+                    let needsInventory = current.buildArtifact != nil && uiModules.contains(module) &&
+                        (snapshot.hasTestingMacroSites || head.hasTestingMacroSites)
+                    if result.verifiedMacroImports[key] == nil,
+                       needsInventory || oldBindings != newImports.map({ $0.comparisonFingerprint(.diagnostic) }) {
                         result.uncertainMacroImports.insert(path)
                     }
                 }
@@ -423,9 +430,35 @@ enum XcodeHeadOnlySelector {
         var changed: [SourceUnit] = []
         var semanticPaths = policyPaths.union(HelperFormattingContracts.changedPolicyPaths(base: source.base, head: current.sources))
         semanticPaths.formUnion(registrations.semanticPaths)
+        // Only delegate SDK macro inputs to the registration proof for
+        // surviving test bodies. Keep the full inventory for helper edits,
+        // changed imports, other declarations and unverified captures.
+        var macroImports = source.verifiedMacroImports
+        if !registrations.supportedBodies.isEmpty, let inventory = current.buildArtifact?.macroDeclarations {
+            for key in source.verifiedMacroImports.keys {
+                guard let before = source.base[key], let after = current.sources[key],
+                      let id = after.sourceIdentity(storedAs: key),
+                      after.comparisonUnits.contains(where: { registrations.supportedBodies.contains($0.key) }),
+                      let names = inventory.unmodeledNames(module: id.module, source: after) else { continue }
+                // A mixed bundle can edit a plain XCTest entry in the same file.
+                // Its unchanged header and macro-free body are checked separately.
+                func isEntryEdit(_ unit: SourceUnit) -> Bool {
+                    if registrations.supportedBodies.contains(unit.key) { return true }
+                    guard unit.headOnlyBodySupported == true, old[unit.key]?.count == 1,
+                          new[unit.key]?.count == 1, let a = old[unit.key]?.first, let b = new[unit.key]?.first,
+                          a.fingerprint != b.fingerprint, a.region.path == b.region.path,
+                          a.conditionalBranch == b.conditionalBranch else { return false }
+                    return XcodeFineSelector.isTestEntry(b, in: current)
+                }
+                if comparison.equivalent(before.comparisonUnits.filter { !isEntryEdit($0) },
+                                         after.comparisonUnits.filter { !isEntryEdit($0) }) {
+                    macroImports[key] = names
+                }
+            }
+        }
         let macroPaths = AttachedMacroInputs.changedPaths(base: source.base, head: current.sources,
             unowned: source.unownedBaseSources, historicalNames: source.historicalMacroNames,
-            uncertainImports: source.uncertainMacroImports, verifiedImports: source.verifiedMacroImports, touching: paths)
+            uncertainImports: source.uncertainMacroImports, verifiedImports: macroImports, touching: paths)
         if !macroPaths.isEmpty {
             semanticPaths.formUnion(macroPaths)
             fallback("attached_macro_inputs", AttachedMacroInputs.reason(macroPaths))

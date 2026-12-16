@@ -64,7 +64,7 @@ comparisons. Their conditional UI count targets remain unproven.
 
 | Issue | Remaining requirement |
 | --- | --- |
-| #91 | Actual UI-runner validation on Xcode 27.3. This machine has Xcode 27.0–27.2. Existing fixtures cover compiler discovery, mixed frameworks, exact identifiers, argument providers and trait uncertainty, but do not establish 27.3 runtime behavior. |
+| #91 | [Xcode 27.3 runner validation](OpenIssuesFollowup.md#xcode-273-runner-results) now covers mixed and migrated UI targets. Discovery and runtime traits can still broaden selection. |
 | #101 | The independent callback, factory, historical-caller and Swift Testing boundaries above. |
 
 These issues are not closed by substituting conservative fallback for a proven

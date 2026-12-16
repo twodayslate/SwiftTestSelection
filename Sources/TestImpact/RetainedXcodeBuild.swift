@@ -80,9 +80,12 @@ enum RetainedXcodeBuild {
             graph.buildArtifact?.helperBindingBuild = evidence
             graph.buildArtifact?.helperBindingInputs = evidence.fingerprint
             if let capture, capture.diagnostics.isEmpty, let headOnlyEvidence, headOnlyEvidence.uncertainty == nil {
+                let uiModules = Set(graph.targets.filter(\.isUITest).compactMap { graph.modules[$0.name] })
                 let modules = Set(graph.sources.compactMap { key, snapshot -> String? in
-                    guard snapshot.usesUnmodeledMacroPlugin == true || snapshot.indexedActor != nil, snapshot.ordinaryMacroImports != nil,
-                          let id = snapshot.sourceIdentity(storedAs: key), changedMacroPaths.contains(id.path) else { return nil }
+                    guard snapshot.ordinaryMacroImports != nil,
+                          let id = snapshot.sourceIdentity(storedAs: key), changedMacroPaths.contains(id.path),
+                          snapshot.usesUnmodeledMacroPlugin == true || snapshot.indexedActor != nil ||
+                            (uiModules.contains(id.module) && snapshot.hasTestingMacroSites) else { return nil }
                     return id.module
                 })
                 if !modules.isEmpty {

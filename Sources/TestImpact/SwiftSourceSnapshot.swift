@@ -290,6 +290,11 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     var attachedAttributeInputs: [String: [String]]? = nil
     /// Set by the compiler capture. Git-only historical parses have no plugin inventory.
     var usesUnmodeledMacroPlugin: Bool? = nil
+    var hasTestingMacroSites: Bool {
+        guard let sites = attachedAttributeInputs else { return false }
+        return sites["Test"] != nil || sites["Suite"] != nil || sites["#expect"] != nil || sites["#require"] != nil
+    }
+
     /// Version 12 completed the registration inventory. Later inline-helper
     /// metadata does not invalidate those registrations in retained graphs.
     var hasSwiftTestingRegistrationMetadata: Bool {

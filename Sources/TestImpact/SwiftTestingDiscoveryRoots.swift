@@ -32,6 +32,10 @@ enum SwiftTestingDiscoveryRoots {
             while visited.insert(id).inserted, let node = graph.functions[id],
                   node.module == module, node.regions.isEmpty, var references = node.compilerReferences {
                 if reachedStore, references.contains(where: SwiftTestingFactoryProof.isFactory) { return id }
+                // A main-actor suite can insert an executor hop in the
+                // generated closure passed to __store. Only ignore the exact
+                // SDK getter here, retaining its ordinary dependency edges.
+                if reachedStore { references.remove("$sScM6sharedScMvgZ") }
                 if let sdk = references.first(where: { $0.hasPrefix(store) }) {
                     guard !reachedStore else { return nil }
                     reachedStore = true
