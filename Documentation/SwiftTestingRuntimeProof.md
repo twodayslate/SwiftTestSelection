@@ -85,3 +85,44 @@ are not replaced with pure fixtures or weakened to obtain smaller counts.
 Unsupported callbacks retain the existing runtime-trait explanation, and unknown
 discovery code retains the discovery-effects explanation. This bounded support
 does not by itself close the broader consumer request in #116.
+
+## Fresh consumer check, December 17
+
+The [compressed consumer ledger](SwiftTestingRuntimeConsumer.json.gz) records a
+fresh capture of ChainOfCustody `41162e5ac3d75baa58100f096653a24ab2e9639c`,
+compared with actual main `b343421a618390b7d7c974eb7576c9ed15d9f572`.
+Xcode 27.3 / iOS Simulator 26.2 builds the complete plan once with compilation
+caching enabled. All 51 modules consume captured SIL without compiler replay.
+The original source export, CAS, SIL and products remain at the ledger's
+`retainedRoot`. The build takes 313.552 seconds; capture and selection together
+take 856.420 seconds under shared machine load. These are observations, not
+paired performance measurements.
+
+The actual-main comparison retains all 3,142 candidates. A separate saved-graph
+comparison reproduces the issue's isolated change from “in” to “for” in the
+assertion message of
+`ChainOfCustodyUITests/AppLaunchAndRecoveryUITests/testSettingsShowsCloudSyncProgress()`.
+Its counterfactual base changes only that message; the exact patch and tree are
+in the ledger. No base compilation or second head build occurs.
+
+| Same fresh head graph | Before | After |
+| --- | ---: | ---: |
+| Core candidates | 1,823 | 1,823 |
+| Hosted candidates | 748 | 748 |
+| UI candidates | 295 | 295 |
+| Positive dependency | 1 | 1 |
+| Uncertainty-only candidates | 2,865 | 2,865 |
+
+The before binary has the production code shared by `8902222` and parent #127.
+Exact selected IDs are unchanged. Both tools retain 2,525
+`head_only_unresolved_test` diagnostics and one `swift_testing_discovery_effects`
+diagnostic. The explicitly empty regression-support scope selects nothing and
+has no diagnostics. The ledger retains exact IDs, remaining fallback messages,
+commands, tool hashes, source identity and capture timings.
+
+Public `verify-build` passes for both the actual-main report and the isolated
+assertion report, including strict mapping and product checks. No consumer test
+body is executed by these queries; the native execution proof above belongs to
+the fixture. This change demonstrates bounded trait support, while the real
+consumer's stateful runtime boundary remains open. No consumer CI savings or
+closure of #116 is claimed.
