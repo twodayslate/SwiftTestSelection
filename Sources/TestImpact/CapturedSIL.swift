@@ -50,6 +50,7 @@ struct CapturedSIL: Sendable {
         var products: [String: String]
         var manifests: [String: String]
         var inventory: [String: [String]]
+        var responseFiles: [String: String]?
         var sourceExportDigest: String?
         var helperIdentity: String?
         var buildSeconds: Double?
@@ -103,6 +104,7 @@ struct CapturedSIL: Sendable {
         // lists. A self-consistent but partial capture inventory is insufficient.
         var expected: [String: Set<String>] = [:]
         var cachedDrivers = Set<String>()
+        var responses: [String: String] = [:]
         let log = try String(contentsOf: inputs.buildLog, encoding: .utf8)
         var working = root
         for raw in log.components(separatedBy: .newlines) {
@@ -113,13 +115,23 @@ struct CapturedSIL: Sendable {
                 working = URL(fileURLWithPath: paths[0], relativeTo: root).standardizedFileURL
             }
             guard let marker = line.range(of: "builtin-SwiftDriver -- ") else { continue }
-            let arguments = try XcodeSourceFileList.expandedArguments(XcodeSourceFileList.parse(String(line[marker.upperBound...])), at: working)
+            let arguments = try XcodeSourceFileList.expandedArguments(XcodeSourceFileList.parse(String(line[marker.upperBound...])), at: working) { file, data in
+                let path = canonical(file.path)
+                let digest = XcodeGraphCache.digest(data)
+                guard seal.responseFiles?[path] == digest else {
+                    throw ImpactError("Missing or changed sealed compiler response file: " + path + ". Run capture-build.py again.")
+                }
+                responses[path] = digest
+            }
             guard let i = arguments.firstIndex(of: "-module-name"), i + 1 < arguments.count else { throw ImpactError("Capture compiler inventory has no module") }
             let module = arguments[i + 1]
             if arguments.contains("-cache-compile-job") { cachedDrivers.insert(module) }
             expected[module, default: []].formUnion(arguments.filter { $0.hasSuffix(".swift") }.map {
                 canonical(URL(fileURLWithPath: $0, relativeTo: root).path)
             })
+        }
+        guard responses == (seal.responseFiles ?? [:]) else {
+            throw ImpactError("Compiler response inventory differs from the SIL capture seal")
         }
         guard !expected.isEmpty, expected == seal.inventory.mapValues({ Set($0.map(canonical)) }) else {
             throw ImpactError("SIL capture inventory differs from the build's complete compiler source inventory")
@@ -132,6 +144,7 @@ struct CapturedSIL: Sendable {
             }
             fingerprints[path] = digest
         }
+        for (path, digest) in responses { try record(path, digest) }
         var invalid = Set<String>(), diagnostics: [String] = []
         var pluginBinaries: [String: String] = [:]
         var maps: [String: Set<CASImportMap?>] = [:]

@@ -775,6 +775,13 @@ requires Python 3.9+. It is distinct from `--sil-capture`, which imports an
 already sealed session with existing-build `graph` inputs. Capture is opt-in;
 ordinary builds and the default selection mode still use compiler replay.
 
+The capture helper records SHA-256 digests for Swift driver response files,
+including nested files and source lists. Keep them at their original paths
+for `--sil-capture`. If an older session references response files without
+digests, recapture with the matching helper in a new session and fresh
+DerivedData. This check applies when importing raw captures. It does not
+change the saved graph format.
+
 Pass additional Xcode arguments after `--`, with all analyzer options before it.
 For a consumer that explicitly skips package macro validation:
 

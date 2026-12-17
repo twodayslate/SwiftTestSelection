@@ -345,7 +345,7 @@ enum XcodeSourceFileList {
     /// Inventory checks and helper evidence must see the same driver flags,
     /// including those supplied through nested response files.
     static func expandedArguments(_ arguments: [String], at directory: URL, visiting: Set<String> = [],
-                                  record: (URL) throws -> Void = { _ in }) throws -> [String] {
+                                  record: (URL, Data) throws -> Void = { _, _ in }) throws -> [String] {
         let base = URL(fileURLWithPath: directory.path, isDirectory: true)
         var expanded: [String] = []
         for argument in arguments {
@@ -355,8 +355,10 @@ enum XcodeSourceFileList {
             guard visiting.count < 64, !visiting.contains(canonical) else {
                 throw ImpactError("Recursive compiler response file: \(file.path)")
             }
-            try record(file)
-            let contents = try parse(String(contentsOf: file, encoding: .utf8))
+            let data = try Data(contentsOf: file)
+            try record(file, data)
+            guard let text = String(data: data, encoding: .utf8) else { throw ImpactError("Invalid UTF-8 response file: \(file.path)") }
+            let contents = try parse(text)
             expanded += try expandedArguments(contents, at: directory, visiting: visiting.union([canonical]), record: record)
         }
         return expanded

@@ -86,9 +86,20 @@ import Testing
         var cachedSeal = seal
         cachedSeal["buildLogDigest"] = cachedDigest
         cachedSeal["manifests"] = journals
-        try JSONSerialization.data(withJSONObject: cachedSeal).write(to: sealPath)
-        let absent = try CapturedSIL.load(at: root, root: root, inputs: inputs, logDigest: cachedDigest,
-            settingsDigest: settingsDigest, products: productManifest, toolchain: "compiler")
+        func loadCached() throws -> CapturedSIL {
+            try JSONSerialization.data(withJSONObject: cachedSeal).write(to: sealPath)
+            return try CapturedSIL.load(at: root, root: root, inputs: inputs, logDigest: cachedDigest,
+                settingsDigest: settingsDigest, products: productManifest, toolchain: "compiler")
+        }
+        #expect(throws: ImpactError.self) { try loadCached() }
+        let files = journals.isEmpty ? [list] : [list, flags, nested]
+        cachedSeal["responseFiles"] = try Dictionary(uniqueKeysWithValues: files.map { file in
+            // Python's Path.resolve preserves /private on macOS.
+            let path = try #require(realpath(file.path, nil))
+            defer { free(path) }
+            return (String(cString: path), try ArtifactFiles.digest(file))
+        })
+        let absent = try loadCached()
         #expect(absent.modules.isEmpty)
         #expect(absent.missingCASModules == ["M"])
         #expect(absent.diagnostics.contains { $0.contains("replaying module") })
@@ -100,6 +111,15 @@ import Testing
         #expect(artifact.helperBindingBuildFailure?.contains("Incomplete CAS module coverage for M") == true)
         let restored = try JSONDecoder().decode(XcodeBuildArtifact.self, from: JSONEncoder().encode(artifact))
         #expect(throws: ImpactError.self) { try restored.verifyCAS() }
+        for file in files {
+            let original = try Data(contentsOf: file)
+            // The same source inventory cannot authenticate a removed cache flag.
+            try (file == list ? original + Data(" ".utf8) : Data("-g".utf8)).write(to: file)
+            #expect(throws: ImpactError.self) { try absent.validateFiles() }
+            #expect(throws: ImpactError.self) { try loadCached() }
+            try original.write(to: file)
+        }
+        try absent.validateFiles()
     }
     try originalLog.write(to: log)
     try FileManager.default.removeItem(at: stale)

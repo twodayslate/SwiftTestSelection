@@ -164,9 +164,12 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
             }
             guard let marker = line.range(of: "builtin-SwiftDriver -- ") else { continue }
             var responseFiles = Set<URL>()
-            let args = try XcodeSourceFileList.expandedArguments(XcodeSourceFileList.parse(String(line[marker.upperBound...])), at: working) { file in
+            let args = try XcodeSourceFileList.expandedArguments(XcodeSourceFileList.parse(String(line[marker.upperBound...])), at: working) { file, data in
                 responseFiles.insert(file)
-                try record(file)
+                let path = file.resolvingSymlinksInPath().path
+                let digest = XcodeGraphCache.digest(data)
+                if let prior = files[path], prior != digest { throw ImpactError("Compiler response file changed: " + path) }
+                files[path] = digest
             }
             if casOnly, let i = args.firstIndex(of: "-module-name"), i + 1 < args.count,
                captured?.casMaps[args[i + 1]] == nil { continue }

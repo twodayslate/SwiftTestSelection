@@ -358,8 +358,8 @@ enum ArtifactFiles {
                 if paths.count == 1 { commandDirectory = absolute(paths[0], at: directory) }
             }
             guard let marker = line.range(of: "builtin-SwiftDriver -- ") else { continue }
-            let arguments = try XcodeSourceFileList.expandedArguments(XcodeSourceFileList.parse(String(line[marker.upperBound...])), at: commandDirectory) { file in
-                result[file.path] = file.resolvingSymlinksInPath().path + ":" + (try digest(file))
+            let arguments = try XcodeSourceFileList.expandedArguments(XcodeSourceFileList.parse(String(line[marker.upperBound...])), at: commandDirectory) { file, data in
+                result[file.path] = file.resolvingSymlinksInPath().path + ":" + XcodeGraphCache.digest(data)
             }
             var sourceDirectory = commandDirectory
             if let i = arguments.lastIndex(of: "-working-directory"), i + 1 < arguments.count {
