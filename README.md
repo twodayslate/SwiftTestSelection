@@ -737,6 +737,22 @@ An archive checks its own payload and reference bounds. A caller that needs
 authenticity must independently bind the raw file digest to its execution
 request. Re-encoded JSON may differ in order or whitespace.
 
+To measure codec time and peak memory separately, build the benchmark tests and
+run the driver against a saved report:
+
+```sh
+swift test -c release --filter sharedReportEvidence
+python3 Scripts/report_archive_benchmark.py --input /path/to/impact.json \
+  --output /tmp/report-archive-benchmark
+```
+
+The driver also creates three scaling fixtures with independent scopes. It runs
+each codec in its own process, retains raw timing logs, and checks byte equality
+of fully resolved canonical JSON. Its memory figures include input/report storage
+and test-runner overhead; saved-report measurements exclude original selection
+and build work. Archive size reduction alone does not establish a CI speedup.
+
+
 ### Build-time SIL capture (opt-in)
 
 Sealed frontend jobs can reference explicit import maps in Xcode's builtin
