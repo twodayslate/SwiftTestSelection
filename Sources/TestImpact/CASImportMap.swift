@@ -121,6 +121,9 @@ extension HelperBindingBuildEvidence {
 
 extension XcodeBuildArtifact {
     func verifyCAS() throws {
+        if let missingCASModules {
+            throw ImpactError("Missing required CAS import maps for " + missingCASModules.joined(separator: ", "))
+        }
         if let casSeal {
             guard let requiredCASMaps, !requiredCASMaps.isEmpty, helperBindingBuild == nil, helperBindingInputs == nil else {
                 throw ImpactError("Missing or conflicting CAS seal requirements")

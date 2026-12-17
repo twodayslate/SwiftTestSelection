@@ -65,6 +65,45 @@ import Testing
         try HelperBindingBuildEvidence.compilerInputs(log: "", source: root, captured: replay)
     }
 
+    // The cached driver is authoritative even if the frontend journal
+    // disappeared altogether or only supplied a non-CAS job.
+    let originalLog = try Data(contentsOf: log)
+    let list = root.appendingPathComponent("M.SwiftFileList")
+    try Data("\(source.path)\n\(missing.path)".utf8).write(to: list)
+    let flags = root.appendingPathComponent("flags.rsp"), nested = root.appendingPathComponent("nested.rsp")
+    try Data("@\(nested.path)".utf8).write(to: flags)
+    try Data("-cache-compile-job".utf8).write(to: nested)
+    let stale = root.appendingPathComponent("M-dependencies-stale.json")
+    try JSONSerialization.data(withJSONObject: [["moduleName": "Neighbor", "modulePath": sil.path]]).write(to: stale)
+    var diskJob = record
+    diskJob["primaryFiles"] = []
+    try JSONSerialization.data(withJSONObject: diskJob).write(to: manifest)
+    for journals in [[:], ["job/manifest.json": try ArtifactFiles.digest(manifest)]] {
+        let caching = journals.isEmpty ? "-cache-compile-job" : "@\(flags.path)"
+        let cachedLog = "builtin-SwiftDriver -- /usr/bin/swiftc -module-name M -explicit-module-build \(caching) -cas-path \(root.path)/CompilationCache.noindex/builtin @\(list.path)"
+        try Data(cachedLog.utf8).write(to: log)
+        let cachedDigest = try ArtifactFiles.digest(log)
+        var cachedSeal = seal
+        cachedSeal["buildLogDigest"] = cachedDigest
+        cachedSeal["manifests"] = journals
+        try JSONSerialization.data(withJSONObject: cachedSeal).write(to: sealPath)
+        let absent = try CapturedSIL.load(at: root, root: root, inputs: inputs, logDigest: cachedDigest,
+            settingsDigest: settingsDigest, products: productManifest, toolchain: "compiler")
+        #expect(absent.modules.isEmpty)
+        #expect(absent.missingCASModules == ["M"])
+        #expect(absent.diagnostics.contains { $0.contains("replaying module") })
+        var artifact = XcodeBuildArtifact(revision: revision, context: [:], toolchain: "compiler",
+            buildLogDigest: cachedDigest, buildSettingsDigest: settingsDigest, productsDirectory: products.path,
+            xctestrun: "app", products: productManifest)
+        try artifact.captureBindingInputs(log: cachedLog, source: root, captured: absent)
+        #expect(artifact.helperBindingBuild == nil)
+        #expect(artifact.helperBindingBuildFailure?.contains("Incomplete CAS module coverage for M") == true)
+        let restored = try JSONDecoder().decode(XcodeBuildArtifact.self, from: JSONEncoder().encode(artifact))
+        #expect(throws: ImpactError.self) { try restored.verifyCAS() }
+    }
+    try originalLog.write(to: log)
+    try FileManager.default.removeItem(at: stale)
+
     var complete = record
     complete["primaryFiles"] = [] // Whole-module capture covers both inputs.
     try JSONSerialization.data(withJSONObject: complete).write(to: manifest)

@@ -21,6 +21,10 @@ struct CapturedSIL: Sendable {
     // Such maps cannot establish the complete compiler input inventory.
     var casMaps: [String: CASImportMap] = [:]
     var replayCASMaps: [String: CASImportMap] = [:]
+    // A cached driver may have no frontend journal at all. There is then
+    // no map ID to retain, but execution must still require that inventory.
+    var missingCASModules = Set<String>()
+    var incompleteCASModules: Set<String> { missingCASModules.union(replayCASMaps.keys) }
     var requiredCASMaps: [String: CASImportMap]? {
         guard !casMaps.isEmpty || !replayCASMaps.isEmpty else { return nil }
         return casMaps.merging(replayCASMaps) { _, replay in replay }
@@ -98,19 +102,22 @@ struct CapturedSIL: Sendable {
         // Independently reconcile the seal with the compiler's complete source
         // lists. A self-consistent but partial capture inventory is insufficient.
         var expected: [String: Set<String>] = [:]
+        var cachedDrivers = Set<String>()
         let log = try String(contentsOf: inputs.buildLog, encoding: .utf8)
-        for line in log.components(separatedBy: .newlines) {
-            guard let marker = line.range(of: "builtin-SwiftDriver -- ") else { continue }
-            let arguments = try XcodeSourceFileList.parse(String(line[marker.upperBound...]))
-            guard let i = arguments.firstIndex(of: "-module-name"), i + 1 < arguments.count else { throw ImpactError("Capture compiler inventory has no module") }
-            var sources: [String] = []
-            for argument in arguments {
-                if argument.hasPrefix("@") {
-                    let list = URL(fileURLWithPath: String(argument.dropFirst()), relativeTo: root)
-                    sources += try XcodeSourceFileList.parse(String(contentsOf: list, encoding: .utf8))
-                } else if argument.hasSuffix(".swift") { sources.append(argument) }
+        var working = root
+        for raw in log.components(separatedBy: .newlines) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("cd ") {
+                let paths = try XcodeSourceFileList.parse(String(line.dropFirst(3)))
+                guard paths.count == 1 else { throw ImpactError("Ambiguous capture compiler directory") }
+                working = URL(fileURLWithPath: paths[0], relativeTo: root).standardizedFileURL
             }
-            expected[arguments[i + 1], default: []].formUnion(sources.filter { $0.hasSuffix(".swift") }.map {
+            guard let marker = line.range(of: "builtin-SwiftDriver -- ") else { continue }
+            let arguments = try XcodeSourceFileList.expandedArguments(XcodeSourceFileList.parse(String(line[marker.upperBound...])), at: working)
+            guard let i = arguments.firstIndex(of: "-module-name"), i + 1 < arguments.count else { throw ImpactError("Capture compiler inventory has no module") }
+            let module = arguments[i + 1]
+            if arguments.contains("-cache-compile-job") { cachedDrivers.insert(module) }
+            expected[module, default: []].formUnion(arguments.filter { $0.hasSuffix(".swift") }.map {
                 canonical(URL(fileURLWithPath: $0, relativeTo: root).path)
             })
         }
@@ -191,13 +198,20 @@ struct CapturedSIL: Sendable {
                 fingerprints[file.path] = hash; modules[module, default: []].append(file)
             }
         }
+        let missingMaps = cachedDrivers.filter { module in
+            maps[module]?.contains { $0 != nil } != true
+        }
         for (module, inventory) in seal.inventory {
-            if invalid.contains(module) || covered[module] != Set(inventory.map(canonical)) {
+            if missingMaps.contains(module) {
+                modules.removeValue(forKey: module)
+                diagnostics.append("Capture \(module): missing cached frontend import map; replaying module")
+            } else if invalid.contains(module) || covered[module] != Set(inventory.map(canonical)) {
                 modules.removeValue(forKey: module)
                 diagnostics.append("Capture \(module): incomplete or unsupported primary coverage; replaying module")
             }
         }
         var result = Self(modules: modules, fingerprints: fingerprints, diagnostics: diagnostics, frontendPath: directory.appendingPathComponent("wrapper/bin/swift-frontend").path, helperIdentity: seal.helperIdentity)
+        result.missingCASModules = missingMaps
         for (module, candidates) in maps {
             guard candidates.count == 1 else { throw ImpactError("Conflicting explicit map jobs for " + module) }
             if let map = candidates.first ?? nil {

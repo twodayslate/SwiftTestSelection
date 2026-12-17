@@ -342,6 +342,26 @@ struct XcodeBuildSettings: Decodable {
 }
 
 enum XcodeSourceFileList {
+    /// Inventory checks and helper evidence must see the same driver flags,
+    /// including those supplied through nested response files.
+    static func expandedArguments(_ arguments: [String], at directory: URL, visiting: Set<String> = [],
+                                  record: (URL) throws -> Void = { _ in }) throws -> [String] {
+        let base = URL(fileURLWithPath: directory.path, isDirectory: true)
+        var expanded: [String] = []
+        for argument in arguments {
+            guard argument.hasPrefix("@") else { expanded.append(argument); continue }
+            let file = URL(fileURLWithPath: String(argument.dropFirst()), relativeTo: base).standardizedFileURL
+            let canonical = file.resolvingSymlinksInPath().path
+            guard visiting.count < 64, !visiting.contains(canonical) else {
+                throw ImpactError("Recursive compiler response file: \(file.path)")
+            }
+            try record(file)
+            let contents = try parse(String(contentsOf: file, encoding: .utf8))
+            expanded += try expandedArguments(contents, at: directory, visiting: visiting.union([canonical]), record: record)
+        }
+        return expanded
+    }
+
     /// Xcode writes compiler response-file arguments: spaces and backslashes
     /// can be escaped, and paths can be quoted. No shell is involved here.
     static func parse(_ text: String) throws -> [String] {

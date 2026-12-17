@@ -75,9 +75,9 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
 
     private static func readInputs(log: String, source: URL, captured: CapturedSIL?, casOnly: Bool,
                                    inspectClangImports: ((String, [String], [[String: Any]]) -> Void)?) throws -> ([String: String], [String: [String]], CASImportEvidence?) {
-        if let captured, !captured.replayCASMaps.isEmpty {
+        if let captured, !captured.incompleteCASModules.isEmpty {
             // Never substitute a neighboring disk map for a partial CAS job.
-            throw ImpactError("Incomplete CAS module coverage for " + captured.replayCASMaps.keys.sorted().joined(separator: ", "))
+            throw ImpactError("Incomplete CAS module coverage for " + captured.incompleteCASModules.sorted().joined(separator: ", "))
         }
         var cas = CASImportEvidence()
         var reader: CASImportMap.Reader?
@@ -164,20 +164,10 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
             }
             guard let marker = line.range(of: "builtin-SwiftDriver -- ") else { continue }
             var responseFiles = Set<URL>()
-            func expand(_ arguments: [String], visiting: Set<String> = []) throws -> [String] {
-                var expanded: [String] = []
-                for argument in arguments {
-                    guard argument.hasPrefix("@") else { expanded.append(argument); continue }
-                    let file = URL(fileURLWithPath: String(argument.dropFirst()), relativeTo: working).standardizedFileURL
-                    let canonical = file.resolvingSymlinksInPath().path
-                    guard visiting.count < 64, !visiting.contains(canonical) else { throw ImpactError("Recursive binding-review response file") }
-                    responseFiles.insert(file)
-                    try record(file)
-                    expanded += try expand(XcodeSourceFileList.parse(String(contentsOf: file, encoding: .utf8)), visiting: visiting.union([canonical]))
-                }
-                return expanded
+            let args = try XcodeSourceFileList.expandedArguments(XcodeSourceFileList.parse(String(line[marker.upperBound...])), at: working) { file in
+                responseFiles.insert(file)
+                try record(file)
             }
-            let args = try expand(XcodeSourceFileList.parse(String(line[marker.upperBound...])))
             if casOnly, let i = args.firstIndex(of: "-module-name"), i + 1 < args.count,
                captured?.casMaps[args[i + 1]] == nil { continue }
             guard let i = args.firstIndex(of: "-module-name"), i + 1 < args.count,
@@ -207,6 +197,9 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
                 data = try active.blob(casMap.id)
                 cas.maps[module] = casMap
             } else {
+                guard !operands.contains("-cache-compile-job") else {
+                    throw ImpactError("Missing captured CAS import map for " + module)
+                }
                 guard maps.count == 1, let map = maps.first else { throw ImpactError("Missing unique explicit import map for " + module) }
                 try record(map)
                 data = try Data(contentsOf: map)

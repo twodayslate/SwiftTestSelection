@@ -44,7 +44,7 @@ import XCTest
 func evaluate(_ predicate: () -> Bool) -> Bool { predicate() }
 """
 
-@Test(arguments: ["nestedWait", "nestedElementWait", "nestedEvaluation", "nilObject", "usedObject", "formatNil", "plain", "storedMethod", "escapingCall", "storedPredicate", "mutation", "dynamic", "lifecycle", "removedCall", "localFunction", "escapingLocal", "overload", "inherited", "throwing", "mixedQueries", "sameLineQueries", "escapedQueries", "nonthrowingPredicate", "nonthrowingPredicateNestedError"])
+@Test(arguments: ["historicalShadow", "nestedWait", "nestedElementWait", "nestedEvaluation", "nilObject", "usedObject", "formatNil", "plain", "storedMethod", "escapingCall", "storedPredicate", "mutation", "dynamic", "lifecycle", "removedCall", "localFunction", "escapingLocal", "overload", "inherited", "throwing", "mixedQueries", "sameLineQueries", "escapedQueries", "nonthrowingPredicate", "nonthrowingPredicateNestedError"])
 func compiledSDKQueryHelperBoundary(safety: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("sdk-query-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -52,6 +52,22 @@ func compiledSDKQueryHelperBoundary(safety: String) throws {
     var before = oldSDKQuery, after = newSDKQuery, callers = sdkQueryCallers
     let beforeCallers = callers
     switch safety {
+    case "historicalShadow":
+        // In the base revision the calls after the if use the global
+        // predicate. Only the head revision shadows it throughout the body.
+        after = after.replacingOccurrences(of: "import XCTest", with: """
+        import XCTest
+        var flag = false
+        let matches = NSPredicate { _, _ in flag = true; return true }
+        """)
+        before = after.replacingOccurrences(of: "let matches = NSPredicate { _, _ in self.exists && self.value as? String == expected }", with: """
+        if self.exists {
+            let matches = NSPredicate { _, _ in self.exists && self.value as? String == expected }
+            if matches.evaluate(with: nil) { return true }
+        }
+        """).replacingOccurrences(of: "with: self", with: "with: nil")
+            .replacingOccurrences(of: "object: self", with: "object: nil")
+        callers = callers.replacingOccurrences(of: "XCTAssertTrue(evaluate { true })", with: "XCTAssertFalse(flag)")
     case "nestedWait", "nestedElementWait", "nestedEvaluation":
         before = newSDKQuery
         let body = switch safety {

@@ -10,8 +10,8 @@ public struct SDKTestHelperSyntax: Codable, Sendable {
     public var name: String
     public var blocker: String?
     public var queriedMembers: Set<String> = []
-    // Earlier proofs could count waits inside a predicate callback.
-    static let currentVersion = 6
+    // Earlier proofs could resolve a predicate using an out-of-scope binding.
+    static let currentVersion = 7
     static let trustedModules: Set<String> = ["XCTest", "Foundation", "Swift"]
     // UIKit/CoreGraphics are allowed in callers for UI and geometry types,
     // not in the helper query body.
@@ -209,6 +209,8 @@ public struct SDKTestHelperSyntax: Codable, Sendable {
                 return false
             }
             func statements(_ list: CodeBlockItemListSyntax) -> Bool {
+                let outer = locals
+                defer { locals = outer }
                 for statement in list {
                     if let variable = statement.item.as(VariableDeclSyntax.self) {
                         guard variable.bindingSpecifier.text == "let", variable.attributes.isEmpty, variable.modifiers.isEmpty,

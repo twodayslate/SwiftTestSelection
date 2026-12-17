@@ -749,6 +749,8 @@ input prevents narrowing, publication can still succeed after independent
 CAS verification. Partial primary coverage still allows module
 replay for analysis. A replayed module with an incomplete CAS inventory
 cannot supply helper proofs or pass retained execution verification.
+This includes cached drivers with no frontend journal, even when a disk
+import map for the same module exists.
 Custom CAS plugins are unsupported. See [validation and limits](Documentation/DecemberOpenIssues.md).
 
 Cached/retained selection can own capture for both revisions. To limit a PR job
