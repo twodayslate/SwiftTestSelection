@@ -44,7 +44,7 @@ import XCTest
 func evaluate(_ predicate: () -> Bool) -> Bool { predicate() }
 """
 
-@Test(arguments: ["plain", "storedMethod", "escapingCall", "storedPredicate", "mutation", "dynamic", "lifecycle", "removedCall", "localFunction", "escapingLocal", "overload", "inherited", "throwing", "mixedQueries", "sameLineQueries", "escapedQueries", "nonthrowingPredicate", "nonthrowingPredicateNestedError"])
+@Test(arguments: ["quotedShadow", "quotedLocal", "historicalShadow", "nestedWait", "nestedElementWait", "nestedEvaluation", "nilObject", "usedObject", "formatNil", "plain", "storedMethod", "escapingCall", "storedPredicate", "mutation", "dynamic", "lifecycle", "removedCall", "localFunction", "escapingLocal", "overload", "inherited", "throwing", "mixedQueries", "sameLineQueries", "escapedQueries", "nonthrowingPredicate", "nonthrowingPredicateNestedError"])
 func compiledSDKQueryHelperBoundary(safety: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("sdk-query-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -52,6 +52,62 @@ func compiledSDKQueryHelperBoundary(safety: String) throws {
     var before = oldSDKQuery, after = newSDKQuery, callers = sdkQueryCallers
     let beforeCallers = callers
     switch safety {
+    case "quotedShadow":
+        before = newSDKQuery
+        after = after.replacingOccurrences(of: "if matches.evaluate(with: self) { return true }", with: """
+        if self.exists {
+            let `matches` = NSPredicate(format: "value == %@", expected)
+            if matches.evaluate(with: nil) { return true }
+            let ready = XCTNSPredicateExpectation(predicate: matches, object: nil)
+            return XCTWaiter.wait(for: [ready], timeout: timeout) == .completed
+        }
+        """)
+    case "quotedLocal":
+        before = newSDKQuery
+        after = after.replacingOccurrences(of: "let matches =", with: "let `matches` =")
+            .replacingOccurrences(of: "with: self", with: "with: nil")
+            .replacingOccurrences(of: "object: self", with: "object: nil")
+            .replacingOccurrences(of: "[expectation]", with: "[`expectation`]")
+    case "historicalShadow":
+        // In the base revision the calls after the if use the global
+        // predicate. Only the head revision shadows it throughout the body.
+        after = after.replacingOccurrences(of: "import XCTest", with: """
+        import XCTest
+        var flag = false
+        let matches = NSPredicate { _, _ in flag = true; return true }
+        """)
+        before = after.replacingOccurrences(of: "let matches = NSPredicate { _, _ in self.exists && self.value as? String == expected }", with: """
+        if self.exists {
+            let matches = NSPredicate { _, _ in self.exists && self.value as? String == expected }
+            if matches.evaluate(with: nil) { return true }
+        }
+        """).replacingOccurrences(of: "with: self", with: "with: nil")
+            .replacingOccurrences(of: "object: self", with: "object: nil")
+        callers = callers.replacingOccurrences(of: "XCTAssertTrue(evaluate { true })", with: "XCTAssertFalse(flag)")
+    case "nestedWait", "nestedElementWait", "nestedEvaluation":
+        before = newSDKQuery
+        let body = switch safety {
+        case "nestedWait": "XCTWaiter.wait(for: [ready], timeout: timeout) == .completed"
+        case "nestedElementWait": "self.exists && !self.waitForExistence(timeout: timeout)"
+        default: "inner.evaluate(with: nil)"
+        }
+        let setup = safety == "nestedElementWait" ? "" : """
+        let inner = NSPredicate { _, _ in self.exists && self.value as? String == expected }
+        \(safety == "nestedWait" ? "let ready = XCTNSPredicateExpectation(predicate: inner, object: nil)" : "")
+        """
+        after = after.replacingOccurrences(of: "let matches = NSPredicate { _, _ in self.exists && self.value as? String == expected }",
+            with: "\(setup)\nlet matches = NSPredicate { _, _ in \(body) }")
+            .replacingOccurrences(of: "with: self", with: "with: nil")
+            .replacingOccurrences(of: "object: self", with: "object: nil")
+    case "nilObject", "usedObject", "formatNil":
+        before = newSDKQuery
+        after = after.replacingOccurrences(of: "with: self", with: "with: nil")
+            .replacingOccurrences(of: "object: self", with: "object: nil")
+        if safety == "usedObject" {
+            after = after.replacingOccurrences(of: "_, _ in self.exists", with: "object, _ in object != nil && self.exists")
+        } else if safety == "formatNil" {
+            after = oldSDKQuery.replacingOccurrences(of: "object: self", with: "object: nil")
+        }
     case "mixedQueries", "sameLineQueries", "escapedQueries":
         let name = safety == "escapedQueries" ? "`matching`" : "matching"
         let separator = safety == "sameLineQueries" ? "; " : "\n"
@@ -110,7 +166,7 @@ func compiledSDKQueryHelperBoundary(safety: String) throws {
         XcodeHeadOnlySelector.select(current: current, source: .init(base: base, mappings: current.mappings), changes: [.init(path: "Waiting.swift")], baseRevision: "base")
     }
     let report = select(current)
-    if ["plain", "removedCall"].contains(safety) {
+    if ["plain", "nilObject", "removedCall"].contains(safety) {
         // Read both revisions through the public scoped path. A removed caller
         // outside the requested helper-file scope must not be replaced by head.
         try Data(before.utf8).write(to: root.appendingPathComponent("Waiting.swift"))
@@ -125,9 +181,9 @@ func compiledSDKQueryHelperBoundary(safety: String) throws {
             changes: [.init(path: "Waiting.swift"), .init(path: "Tests.swift")], baseRevision: "HEAD", headRevision: "head",
             root: root, mappingPath: ".swift-test-selection.json", documentation: [], buildEvidenceFailure: nil)
         #expect(scopes.first?.report.selectedTests == report.selectedTests)
-        #expect(scopes.first?.report.diagnostics.contains(where: { $0.code == "head_only_sdk_helper_boundary" }) == (safety != "plain"))
+        #expect(scopes.first?.report.diagnostics.contains(where: { $0.code == "head_only_sdk_helper_boundary" }) == (safety == "removedCall"))
     }
-    if !["plain", "localFunction", "overload", "inherited", "throwing", "mixedQueries", "sameLineQueries", "escapedQueries", "nonthrowingPredicate"].contains(safety) {
+    if !["quotedLocal", "nilObject", "plain", "localFunction", "overload", "inherited", "throwing", "mixedQueries", "sameLineQueries", "escapedQueries", "nonthrowingPredicate"].contains(safety) {
         #expect(report.selectedTests == tests.sorted())
         #expect(report.diagnostics.contains { $0.code == "head_only_sdk_helper_boundary" })
         return
@@ -144,7 +200,7 @@ func compiledSDKQueryHelperBoundary(safety: String) throws {
         case "future": for i in broken.sources["UI:Waiting.swift"]!.units.indices { broken.sources["UI:Waiting.swift"]!.units[i].sdkTestHelper?.version = 999 }
         case "oldEffect":
             var dirtyBase = base
-            dirtyBase["UI:Waiting.swift"] = .parse(before.replacingOccurrences(of: "if value as? String", with: "print(expected); if value as? String"), path: "Waiting.swift", module: "UI")
+            dirtyBase["UI:Waiting.swift"] = .parse(before.replacingOccurrences(of: " -> Bool {", with: " -> Bool { print(expected);"), path: "Waiting.swift", module: "UI")
             let rejected = XcodeHeadOnlySelector.select(current: current, source: .init(base: dirtyBase, mappings: current.mappings), changes: [.init(path: "Waiting.swift")], baseRevision: "base")
             #expect(rejected.selectedTests == tests.sorted())
             continue

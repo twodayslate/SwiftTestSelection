@@ -376,7 +376,19 @@ enum SwiftTestingDiscoveryRoots {
             callbacksBySuite[suite.module + "." + type, default: [:]][id, default: []].formUnion(witnesses)
         }
         let callbackFactories = Set(callbacksBySuite.values.flatMap(\.keys))
-        let traitSuites = suites.values.flatMap { $0 }.compactMap { graph.functions[$0] }.filter { $0.swiftTestingEmptyFactory != "suite" }
+        // The SIL proof records suite slots only after checking eager metadata
+        // construction. Documentation comments have no project scoping hook.
+        // Never use a test provider's slot proof to waive argument iteration.
+        func metadataSuite(_ id: String) -> Bool {
+            guard let node = graph.functions[id] else { return false }
+            if node.swiftTestingEmptyFactory == "suite" { return true }
+            guard !callbackFactories.contains(id), node.swiftTestingFactoryType != nil,
+                  node.hasModeledDiscoveryInstructions == true, node.swiftTestingExistentialTypes == ["Comment"],
+                  let slots = node.swiftTestingDeferredConditions, slots.hasOnlyComments,
+                  slots.predicates.isEmpty, slots.serializedSlots == nil else { return false }
+            return true
+        }
+        let traitSuites = suites.values.flatMap { $0 }.filter { !metadataSuite($0) }.compactMap { graph.functions[$0] }
         let suiteTypes = Set(traitSuites.compactMap { suite in
             suite.swiftTestingFactoryType.map { suite.module + "." + $0 }
         })
@@ -493,7 +505,7 @@ enum SwiftTestingDiscoveryRoots {
                 $0 == parameterizedArguments
             }
             let factoryKind = factory?.swiftTestingMetadataFactory
-            let emptySuites = (suites[module] ?? []).allSatisfy { graph.functions[$0]?.swiftTestingEmptyFactory == "suite" }
+            let metadataSuites = (suites[module] ?? []).allSatisfy { metadataSuite($0) }
             let localMember = factoryRoots.allSatisfy { $0.hasPrefix("$s" + String(module.utf8.count) + module) }
             // Excluding suite runtime uncertainty also requires a local, non-inheriting
             // declaration and a matching metatype in a complete suite inventory.
@@ -502,7 +514,7 @@ enum SwiftTestingDiscoveryRoots {
                     owner == module + "." + type && suiteTypes.isDisjoint(with: enclosing)
             } ?? false
             if factoryKind != "top-level" && (hasUnknownCallbacks ||
-                !(factoryKind == "member" && localMember && (emptySuites || unrelatedSuites))) {
+                !(factoryKind == "member" && localMember && (metadataSuites || unrelatedSuites))) {
                 // Older captures can prove the same no-argument overload from
                 // their empty or comment-only member factory.
                 let noArguments = (factory?.swiftTestingDeferredProviderCount).map { $0 == 0 } ?? (factoryKind == "member")

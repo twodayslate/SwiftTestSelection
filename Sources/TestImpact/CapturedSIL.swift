@@ -17,6 +17,18 @@ struct CapturedSIL: Sendable {
     var exportedSources: (root: URL, files: [String: String])? = nil
     var macroInputs: CapturedMacroInputs? = nil
     var pluginBinaries: [String: String] = [:]
+    // Keep the sealed requirement even when partial coverage forces replay.
+    // Such maps cannot establish the complete compiler input inventory.
+    var casMaps: [String: CASImportMap] = [:]
+    var replayCASMaps: [String: CASImportMap] = [:]
+    // A cached driver may have no frontend journal at all. There is then
+    // no map ID to retain, but execution must still require that inventory.
+    var missingCASModules = Set<String>()
+    var incompleteCASModules: Set<String> { missingCASModules.union(replayCASMaps.keys) }
+    var requiredCASMaps: [String: CASImportMap]? {
+        guard !casMaps.isEmpty || !replayCASMaps.isEmpty else { return nil }
+        return casMaps.merging(replayCASMaps) { _, replay in replay }
+    }
     var moduleSources: [String: [String]] = [:]
 
     var buildSeal: (productsDirectory: URL, products: [String: String], logDigest: String, settingsDigest: String)? = nil
@@ -38,6 +50,7 @@ struct CapturedSIL: Sendable {
         var products: [String: String]
         var manifests: [String: String]
         var inventory: [String: [String]]
+        var responseFiles: [String: String]?
         var sourceExportDigest: String?
         var helperIdentity: String?
         var buildSeconds: Double?
@@ -90,21 +103,35 @@ struct CapturedSIL: Sendable {
         // Independently reconcile the seal with the compiler's complete source
         // lists. A self-consistent but partial capture inventory is insufficient.
         var expected: [String: Set<String>] = [:]
+        var cachedDrivers = Set<String>()
+        var responses: [String: String] = [:]
         let log = try String(contentsOf: inputs.buildLog, encoding: .utf8)
-        for line in log.components(separatedBy: .newlines) {
-            guard let marker = line.range(of: "builtin-SwiftDriver -- ") else { continue }
-            let arguments = try XcodeSourceFileList.parse(String(line[marker.upperBound...]))
-            guard let i = arguments.firstIndex(of: "-module-name"), i + 1 < arguments.count else { throw ImpactError("Capture compiler inventory has no module") }
-            var sources: [String] = []
-            for argument in arguments {
-                if argument.hasPrefix("@") {
-                    let list = URL(fileURLWithPath: String(argument.dropFirst()), relativeTo: root)
-                    sources += try XcodeSourceFileList.parse(String(contentsOf: list, encoding: .utf8))
-                } else if argument.hasSuffix(".swift") { sources.append(argument) }
+        var working = root
+        for raw in log.components(separatedBy: .newlines) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("cd ") {
+                let paths = try XcodeSourceFileList.parse(String(line.dropFirst(3)))
+                guard paths.count == 1 else { throw ImpactError("Ambiguous capture compiler directory") }
+                working = URL(fileURLWithPath: paths[0], relativeTo: root).standardizedFileURL
             }
-            expected[arguments[i + 1], default: []].formUnion(sources.filter { $0.hasSuffix(".swift") }.map {
+            guard let marker = line.range(of: "builtin-SwiftDriver -- ") else { continue }
+            let arguments = try XcodeSourceFileList.expandedArguments(XcodeSourceFileList.parse(String(line[marker.upperBound...])), at: working) { file, data in
+                let path = canonical(file.path)
+                let digest = XcodeGraphCache.digest(data)
+                guard seal.responseFiles?[path] == digest else {
+                    throw ImpactError("Missing or changed sealed compiler response file: " + path + ". Run capture-build.py again.")
+                }
+                responses[path] = digest
+            }
+            guard let i = arguments.firstIndex(of: "-module-name"), i + 1 < arguments.count else { throw ImpactError("Capture compiler inventory has no module") }
+            let module = arguments[i + 1]
+            if arguments.contains("-cache-compile-job") { cachedDrivers.insert(module) }
+            expected[module, default: []].formUnion(arguments.filter { $0.hasSuffix(".swift") }.map {
                 canonical(URL(fileURLWithPath: $0, relativeTo: root).path)
             })
+        }
+        guard responses == (seal.responseFiles ?? [:]) else {
+            throw ImpactError("Compiler response inventory differs from the SIL capture seal")
         }
         guard !expected.isEmpty, expected == seal.inventory.mapValues({ Set($0.map(canonical)) }) else {
             throw ImpactError("SIL capture inventory differs from the build's complete compiler source inventory")
@@ -117,8 +144,10 @@ struct CapturedSIL: Sendable {
             }
             fingerprints[path] = digest
         }
+        for (path, digest) in responses { try record(path, digest) }
         var invalid = Set<String>(), diagnostics: [String] = []
         var pluginBinaries: [String: String] = [:]
+        var maps: [String: Set<CASImportMap?>] = [:]
         var printingArguments: [String: [String]] = [:], conflictingArguments = Set<String>()
         for (relative, digest) in seal.manifests.sorted(by: { $0.key < $1.key }) {
             let path = directory.appendingPathComponent(relative).standardizedFileURL.resolvingSymlinksInPath()
@@ -129,6 +158,7 @@ struct CapturedSIL: Sendable {
             let job = try JSONDecoder().decode(Job.self, from: Data(contentsOf: path))
             guard let i = job.arguments.firstIndex(of: "-module-name"), i + 1 < job.arguments.count else { throw ImpactError("Captured job has no module") }
             let module = job.arguments[i + 1]
+            maps[module, default: []].insert(try CASImportMap(arguments: job.arguments, compiler: job.compiler, derived: inputs.derivedData))
             if seal.macroInputs != nil {
                 let arguments = job.arguments.filter { $0 != "-Xfrontend" }
                 var loaded = Set<String>()
@@ -181,13 +211,30 @@ struct CapturedSIL: Sendable {
                 fingerprints[file.path] = hash; modules[module, default: []].append(file)
             }
         }
+        let missingMaps = cachedDrivers.filter { module in
+            maps[module]?.contains { $0 != nil } != true
+        }
         for (module, inventory) in seal.inventory {
-            if invalid.contains(module) || covered[module] != Set(inventory.map(canonical)) {
+            if missingMaps.contains(module) {
+                modules.removeValue(forKey: module)
+                diagnostics.append("Capture \(module): missing cached frontend import map; replaying module")
+            } else if invalid.contains(module) || covered[module] != Set(inventory.map(canonical)) {
                 modules.removeValue(forKey: module)
                 diagnostics.append("Capture \(module): incomplete or unsupported primary coverage; replaying module")
             }
         }
         var result = Self(modules: modules, fingerprints: fingerprints, diagnostics: diagnostics, frontendPath: directory.appendingPathComponent("wrapper/bin/swift-frontend").path, helperIdentity: seal.helperIdentity)
+        result.missingCASModules = missingMaps
+        for (module, candidates) in maps {
+            guard candidates.count == 1 else { throw ImpactError("Conflicting explicit map jobs for " + module) }
+            if let map = candidates.first ?? nil {
+                if modules[module] == nil {
+                    result.replayCASMaps[module] = map
+                } else {
+                    result.casMaps[module] = map
+                }
+            }
+        }
         result.compiledSourcePaths = Set(seal.inventory.values.flatMap { $0.map(canonical) })
         result.moduleSources = seal.inventory.mapValues { $0.map(canonical) }
         result.macroInputs = seal.macroInputs

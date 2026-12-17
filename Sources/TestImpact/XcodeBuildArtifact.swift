@@ -28,11 +28,41 @@ public struct XcodeBuildArtifact: Codable, Sendable {
     }
 
     var macroDeclarations: CompilerMacroDeclarations? = nil
+    // Independent of helper evidence collection. A failed collection must
+    // never make a CAS build indistinguishable from a disk-only build.
+    var casSeal: HelperBindingBuildEvidence.CASSeal? = nil
+    var missingCASModules: [String]? = nil
+    var requiredCASMaps: [String: CASImportMap]? = nil
     public var helperBindingBuildFailure: String? = nil
     public var headOnlyBuildEvidence: HeadOnlyBuildEvidence? = nil
     public var helperBindingBuild: HelperBindingBuildEvidence? = nil
     public var helperBindingInputs: String? = nil
     public var helperFormattingBuild: HelperFormattingBuildEvidence? = nil
+
+    mutating func captureBindingInputs(log: String, source: URL, sourceInputs: [String: String]? = nil,
+                                       captured: CapturedSIL?, inspectClangImports: ((String, [String], [[String: Any]]) -> Void)? = nil) throws {
+        requiredCASMaps = captured?.requiredCASMaps
+        if let captured, !captured.missingCASModules.isEmpty {
+            missingCASModules = captured.missingCASModules.sorted()
+        }
+        var snapshot: [String: String]?
+        do {
+            let inputs = try sourceInputs ?? ArtifactFiles.sourceInputs(log: log, directory: source)
+            snapshot = inputs
+            let evidence = try HelperBindingBuildEvidence.capture(log: log, source: source, sourceInputs: inputs,
+                artifact: self, captured: captured, inspectClangImports: inspectClangImports)
+            helperBindingBuild = evidence
+            helperBindingInputs = evidence.fingerprint
+        } catch {
+            helperBindingBuildFailure = String(describing: error)
+            // Unsupported helper inputs disable narrowing. Complete CAS jobs
+            // still require authentication before publication.
+            if let captured, !captured.casMaps.isEmpty, captured.incompleteCASModules.isEmpty {
+                guard let snapshot else { throw error }
+                casSeal = try .init(log: log, source: source, sourceInputs: snapshot, artifact: self, captured: captured)
+            }
+        }
+    }
 }
 
 /// Inputs from one successful build-for-testing invocation, kept at their original
@@ -141,13 +171,7 @@ extension XcodeAnalysis {
             productsDirectory: products.path, xctestrun: inputs.xctestrun.lastPathComponent, products: fingerprints)
         graph.buildArtifact?.simulatorRuntimes = try ArtifactFiles.runtimeFingerprint(options: options, at: root)
         graph.buildArtifact?.helperFormattingBuild = try? .capture(log: Data(log.utf8), settings: data, source: root, derived: inputs.derivedData, captured: captured)
-        do {
-            let evidence = try HelperBindingBuildEvidence.capture(log: log, source: root, sourceInputs: sourceInputs, artifact: graph.buildArtifact!, captured: captured)
-            graph.buildArtifact?.helperBindingBuild = evidence
-            graph.buildArtifact?.helperBindingInputs = evidence.fingerprint
-        } catch {
-            graph.buildArtifact?.helperBindingBuildFailure = String(describing: error)
-        }
+        try graph.buildArtifact?.captureBindingInputs(log: log, source: root, sourceInputs: sourceInputs, captured: captured)
         return graph
     }
 
@@ -224,6 +248,7 @@ extension XcodeAnalysis {
         guard try artifact.toolchain == ArtifactFiles.toolchain(at: root) else {
             throw ImpactError("Execution toolchain differs from the captured build.")
         }
+        try artifact.verifyCAS()
         if let expected = artifact.simulatorRuntimes,
            try expected != ArtifactFiles.runtimeFingerprint(options: options, at: root) {
             throw ImpactError("Simulator runtimes differ from the captured build; build and select again.")
@@ -326,21 +351,6 @@ enum ArtifactFiles {
         func absolute(_ path: String, at directory: URL) -> URL {
             URL(fileURLWithPath: path, relativeTo: URL(fileURLWithPath: directory.path, isDirectory: true)).standardizedFileURL
         }
-        func expand(_ arguments: [String], at directory: URL, visiting: Set<String> = []) throws -> [String] {
-            var expanded: [String] = []
-            for argument in arguments {
-                guard argument.hasPrefix("@") else { expanded.append(argument); continue }
-                let list = absolute(String(argument.dropFirst()), at: directory)
-                let canonical = list.resolvingSymlinksInPath().path
-                guard !visiting.contains(canonical), visiting.count < 64 else {
-                    throw ImpactError("Recursive compiler response file: \(list.path)")
-                }
-                result[list.path] = canonical + ":" + (try digest(list))
-                let contents = try XcodeSourceFileList.parse(String(contentsOf: list, encoding: .utf8))
-                expanded += try expand(contents, at: directory, visiting: visiting.union([canonical]))
-            }
-            return expanded
-        }
         for raw in log.components(separatedBy: .newlines) {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("cd ") {
@@ -348,7 +358,9 @@ enum ArtifactFiles {
                 if paths.count == 1 { commandDirectory = absolute(paths[0], at: directory) }
             }
             guard let marker = line.range(of: "builtin-SwiftDriver -- ") else { continue }
-            let arguments = try expand(XcodeSourceFileList.parse(String(line[marker.upperBound...])), at: commandDirectory)
+            let arguments = try XcodeSourceFileList.expandedArguments(XcodeSourceFileList.parse(String(line[marker.upperBound...])), at: commandDirectory) { file, data in
+                result[file.path] = file.resolvingSymlinksInPath().path + ":" + XcodeGraphCache.digest(data)
+            }
             var sourceDirectory = commandDirectory
             if let i = arguments.lastIndex(of: "-working-directory"), i + 1 < arguments.count {
                 sourceDirectory = absolute(arguments[i + 1], at: commandDirectory)

@@ -10,9 +10,8 @@ public struct SDKTestHelperSyntax: Codable, Sendable {
     public var name: String
     public var blocker: String?
     public var queriedMembers: Set<String> = []
-    // Version 5 also proves the import boundary of enclosing assertion/operator
-    // calls. Version 4's lexical shadow checks could miss external overloads.
-    static let currentVersion = 5
+    // Earlier proofs could treat quoted and plain spellings as different bindings.
+    static let currentVersion = 8
     static let trustedModules: Set<String> = ["XCTest", "Foundation", "Swift"]
     // UIKit/CoreGraphics are allowed in callers for UI and geometry types,
     // not in the helper query body.
@@ -125,7 +124,7 @@ public struct SDKTestHelperSyntax: Codable, Sendable {
     private struct Body {
         let function: FunctionDeclSyntax
         init(_ function: FunctionDeclSyntax) { self.function = function }
-        enum Value { case string, number, boolean, predicate, expectation }
+        enum Value { case string, number, boolean, predicate, ignoringObject, expectation }
         func proves() -> Bool {
             var locals: [String: Value] = [:]
             for parameter in function.signature.parameterClause.parameters {
@@ -136,13 +135,17 @@ public struct SDKTestHelperSyntax: Codable, Sendable {
                 case "Bool": type = .boolean
                 default: return false
                 }
-                let name = (parameter.secondName ?? parameter.firstName).text
+                let name = canonicalName((parameter.secondName ?? parameter.firstName).text)
                 guard parameter.attributes.isEmpty, parameter.modifiers.isEmpty, parameter.ellipsis == nil,
                       !names.contains(name), !["self", "exists", "value", "isEnabled", "isHittable", "isSelected"].contains(name) else { return false }
                 if let value = parameter.defaultValue?.value {
                     guard value.is(IntegerLiteralExprSyntax.self) || value.is(FloatLiteralExprSyntax.self) else { return false }
                 }
                 locals[name] = type
+            }
+            func local(_ expression: ExprSyntax) -> Value? {
+                guard let reference = expression.as(DeclReferenceExprSyntax.self), reference.argumentNames == nil else { return nil }
+                return locals[canonicalName(reference.baseName.text)]
             }
             var waited = false
             func isSelf(_ expression: ExprSyntax) -> Bool { expression.as(DeclReferenceExprSyntax.self)?.baseName.text == "self" }
@@ -157,16 +160,22 @@ public struct SDKTestHelperSyntax: Codable, Sendable {
                           closure.signature?.parameterClause?.tokens(viewMode: .sourceAccurate).map(\.text) == ["_", ",", "_"],
                           closure.statements.count == 1, let statement = closure.statements.first else { return false }
                     let value = statement.item.as(ExprSyntax.self) ?? statement.item.as(ReturnStmtSyntax.self)?.expression
-                    return value.map(query) ?? false
+                    return value.map { query($0, allowCalls: false) } ?? false
                 }
                 guard arguments(call, ["format", nil]), let format = call.arguments.first?.expression.trimmedDescription,
                       ["\"value == %@\"", "\"value != %@\""].contains(format), let value = call.arguments.last?.expression else { return false }
-                return query(value)
+                return query(value, allowCalls: false)
             }
-            func query(_ expression: ExprSyntax) -> Bool {
+            // Only a named block that passed the two-wildcard query proof
+            // ignores its object. Format predicates inspect the supplied object.
+            func acceptsObject(_ value: Value?, _ object: ExprSyntax) -> Bool {
+                (value == .predicate || value == .ignoringObject) &&
+                    (isSelf(object) || (value == .ignoringObject && object.is(NilLiteralExprSyntax.self)))
+            }
+            func query(_ expression: ExprSyntax, allowCalls: Bool = true) -> Bool {
                 if let name = expression.as(DeclReferenceExprSyntax.self)?.baseName.text {
                     return ["self", "exists", "value", "isEnabled", "isHittable", "isSelected"].contains(name) ||
-                        locals[name].map { [.string, .number, .boolean].contains($0) } == true
+                        local(expression).map { [.string, .number, .boolean].contains($0) } == true
                 }
                 if expression.is(BooleanLiteralExprSyntax.self) || expression.is(IntegerLiteralExprSyntax.self) || expression.is(FloatLiteralExprSyntax.self) { return true }
                 if let text = expression.as(StringLiteralExprSyntax.self) { return text.segments.allSatisfy { $0.is(StringSegmentSyntax.self) } }
@@ -174,47 +183,53 @@ public struct SDKTestHelperSyntax: Codable, Sendable {
                     if member.base == nil { return member.declName.baseName.text == "completed" }
                     return member.base.map(isSelf) == true && ["exists", "value", "isEnabled", "isHittable", "isSelected"].contains(member.declName.baseName.text)
                 }
-                if let prefix = expression.as(PrefixOperatorExprSyntax.self) { return prefix.operator.text == "!" && query(prefix.expression) }
-                if let sequence = expression.as(SequenceExprSyntax.self) { return sequence.elements.allSatisfy(query) }
+                if let prefix = expression.as(PrefixOperatorExprSyntax.self) { return prefix.operator.text == "!" && query(prefix.expression, allowCalls: allowCalls) }
+                if let sequence = expression.as(SequenceExprSyntax.self) { return sequence.elements.allSatisfy { query($0, allowCalls: allowCalls) } }
                 if let op = expression.as(BinaryOperatorExprSyntax.self) { return ["==", "!=", "&&", "||"].contains(op.operator.text) }
                 if let cast = expression.as(UnresolvedAsExprSyntax.self) { return cast.questionOrExclamationMark?.text == "?" }
                 if let type = expression.as(TypeExprSyntax.self) { return type.type.trimmedDescription == "String" }
+                guard allowCalls else { return false }
                 if let call = expression.as(FunctionCallExprSyntax.self) {
                     let bare = call.calledExpression.as(DeclReferenceExprSyntax.self)?.baseName.text
                     let member = call.calledExpression.as(MemberAccessExprSyntax.self)
                     let name = bare ?? (member?.base.map(isSelf) == true ? member?.declName.baseName.text : nil)
                     if let name, ["waitForExistence", "waitForNonExistence"].contains(name), arguments(call, ["timeout"]),
                        let timeout = call.arguments.first?.expression,
-                       locals[timeout.trimmedDescription] == .number || timeout.is(IntegerLiteralExprSyntax.self) || timeout.is(FloatLiteralExprSyntax.self) {
+                       local(timeout) == .number || timeout.is(IntegerLiteralExprSyntax.self) || timeout.is(FloatLiteralExprSyntax.self) {
                         waited = true; return true
                     }
                 }
                 guard let call = expression.as(FunctionCallExprSyntax.self), let member = call.calledExpression.as(MemberAccessExprSyntax.self),
                       let receiver = member.base?.as(DeclReferenceExprSyntax.self)?.baseName.text else { return false }
-                if locals[receiver] == .predicate && member.declName.baseName.text == "evaluate" {
-                    return arguments(call, ["with"]) && call.arguments.first.map { isSelf($0.expression) } == true
+                if member.declName.baseName.text == "evaluate" {
+                    return arguments(call, ["with"]) && call.arguments.first.map { acceptsObject(locals[canonicalName(receiver)], $0.expression) } == true
                 }
                 if receiver == "XCTWaiter", member.declName.baseName.text == "wait", arguments(call, ["for", "timeout"]),
                    let array = call.arguments.first?.expression.as(ArrayExprSyntax.self), !array.elements.isEmpty,
-                   array.elements.allSatisfy({ locals[$0.expression.trimmedDescription] == .expectation }),
+                   array.elements.allSatisfy({ local($0.expression) == .expectation }),
                    let timeout = call.arguments.last?.expression, query(timeout) {
                     waited = true; return true
                 }
                 return false
             }
             func statements(_ list: CodeBlockItemListSyntax) -> Bool {
+                let outer = locals
+                defer { locals = outer }
                 for statement in list {
                     if let variable = statement.item.as(VariableDeclSyntax.self) {
                         guard variable.bindingSpecifier.text == "let", variable.attributes.isEmpty, variable.modifiers.isEmpty,
                               variable.bindings.count == 1, let binding = variable.bindings.first,
-                              let name = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text,
-                              locals[name] == nil, !names.contains(name), binding.typeAnnotation == nil, binding.accessorBlock == nil,
+                              let identifier = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier,
+                              binding.typeAnnotation == nil, binding.accessorBlock == nil,
                               let expression = binding.initializer?.value else { return false }
-                        if predicate(expression) { locals[name] = .predicate }
-                        else if let call = expression.as(FunctionCallExprSyntax.self), call.calledExpression.trimmedDescription == "XCTNSPredicateExpectation",
+                        let name = canonicalName(identifier.text)
+                        guard locals[name] == nil, !names.contains(name) else { return false }
+                        if predicate(expression) {
+                            locals[name] = expression.as(FunctionCallExprSyntax.self)?.trailingClosure == nil ? .predicate : .ignoringObject
+                        } else if let call = expression.as(FunctionCallExprSyntax.self), call.calledExpression.trimmedDescription == "XCTNSPredicateExpectation",
                                 arguments(call, ["predicate", "object"]), let first = call.arguments.first?.expression,
-                                (locals[first.trimmedDescription] == .predicate || predicate(first)),
-                                call.arguments.last.map({ isSelf($0.expression) }) == true { locals[name] = .expectation }
+                                let object = call.arguments.last?.expression,
+                                acceptsObject(local(first), object) || (predicate(first) && isSelf(object)) { locals[name] = .expectation }
                         else { return false }
                     } else if let result = statement.item.as(ReturnStmtSyntax.self), let expression = result.expression {
                         guard query(expression) else { return false }

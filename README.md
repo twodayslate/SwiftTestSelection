@@ -724,7 +724,34 @@ plan, configuration, SDK/architectures, destination, and mapping configuration.
 Retain conservative diagnostics in reports; cache reuse does not improve graph or
 mapping completeness. Validate selected runs against full runs before using a CI gate.
 
+### Compact selection reports
+
+For a large selection, pass `--format archive --output impact.sti` to
+`select`. The versioned archive shares repeated evidence across the primary
+report and its scopes. Both `run` and `verify-build` accept it via `--report`.
+Swift clients can use `try ImpactReportArchive.decode(data)` for either JSON
+or an archive. Keep `--format json` for existing JSON readers.
+
+Store the original report bytes and their digest alongside the retained graph.
+An archive checks its own payload and reference bounds. A caller that needs
+authenticity must independently bind the raw file digest to its execution
+request. Re-encoded JSON may differ in order or whitespace.
+
 ### Build-time SIL capture (opt-in)
+
+Sealed frontend jobs can reference explicit import maps in Xcode's builtin
+LLVM compilation cache under DerivedData. Keep that cache with the retained
+products for verification. Missing objects, conflicting jobs and module bytes
+that disagree with cache results cannot establish a complete import inventory.
+If a complete CAS capture loses required evidence during publication, the
+bundle remains incomplete. If a missing plugin contract or another helper
+input prevents narrowing, publication can still succeed after independent
+CAS verification. Partial primary coverage still allows module
+replay for analysis. A replayed module with an incomplete CAS inventory
+cannot supply helper proofs or pass retained execution verification.
+This includes cached drivers with no frontend journal, even when a disk
+import map for the same module exists.
+Custom CAS plugins are unsupported. See [validation and limits](Documentation/DecemberOpenIssues.md).
 
 Cached/retained selection can own capture for both revisions. To limit a PR job
 to one executable build, use the [cache-only baseline policy](#limit-pr-jobs-to-one-executable-build)
@@ -747,6 +774,13 @@ checkout as the binary**. For a prebuilt installation, use
 requires Python 3.9+. It is distinct from `--sil-capture`, which imports an
 already sealed session with existing-build `graph` inputs. Capture is opt-in;
 ordinary builds and the default selection mode still use compiler replay.
+
+The capture helper records SHA-256 digests for Swift driver response files,
+including nested files and source lists. Keep them at their original paths
+for `--sil-capture`. If an older session references response files without
+digests, recapture with the matching helper in a new session and fresh
+DerivedData. This check applies when importing raw captures. It does not
+change the saved graph format.
 
 Pass additional Xcode arguments after `--`, with all analyzer options before it.
 For a consumer that explicitly skips package macro validation:

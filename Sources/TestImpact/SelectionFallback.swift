@@ -68,13 +68,25 @@ public struct SelectionFallback: Codable, Sendable {
 extension ImpactReport {
     mutating func finishFallbackEvidence() {
         let positive = Set(explanations.filter { $0.kind != "fallback" }.map(\.test))
+        // Repeated inventory fallbacks share both partitions. Limit the cache
+        // to one partition so unique diagnostics do not retain extra sets.
+        var previous: (tests: [String], uncertain: [String], overlapping: [String])?
         for i in diagnostics.indices {
             if diagnostics[i].fallback == nil {
                 diagnostics[i].fallback = .explain(code: diagnostics[i].code, message: diagnostics[i].message)
             }
-            let tests = Set(diagnostics[i].tests)
-            diagnostics[i].fallback?.uncertaintyOnlyTests = tests.subtracting(positive).sorted()
-            diagnostics[i].fallback?.overlappingPositiveTests = tests.intersection(positive).sorted()
+            let ids = diagnostics[i].tests
+            let shared = ids.withUnsafeBufferPointer { current in
+                previous?.tests.withUnsafeBufferPointer { $0.baseAddress == current.baseAddress && $0.count == current.count }
+            }
+            if shared != true {
+                let tests = Set(ids)
+                previous = (ids, tests.subtracting(positive).sorted(), tests.intersection(positive).sorted())
+            }
+            if let previous {
+                diagnostics[i].fallback?.uncertaintyOnlyTests = previous.uncertain
+                diagnostics[i].fallback?.overlappingPositiveTests = previous.overlapping
+            }
         }
     }
 }

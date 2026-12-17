@@ -42,6 +42,30 @@ class CaptureReuseTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.sequence = 0
 
+    def test_response_files_bind_nested_flags_and_file_lists_across_reuse(self):
+        working = self.root / 'Build Files'
+        working.mkdir()
+        drivers, directories = capture['driver_inventory'](
+            'cd "Build Files"\nbuiltin-SwiftDriver -- swiftc -module-name App @outer.rsp', self.root)
+        self.assertEqual(Path(directories['App']), working)
+        outer, flags, sources = [working / name for name in ('outer.rsp', 'flags.rsp', 'App.SwiftFileList')]
+        outer.write_text('@flags.rsp @App.SwiftFileList')
+        flags.write_text('-cache-compile-job -cas-path /cache')
+        sources.write_text('"A File.swift"')
+        def expand(responses, prior=None):
+            return list(capture['expand_arguments'](drivers['App'], working, responses, prior))
+        sealed = {}
+        args = expand(sealed)
+        self.assertEqual(args[-4:], ['-cache-compile-job', '-cas-path', '/cache', 'A File.swift'])
+        self.assertEqual(sealed, {str(p.resolve()): capture['digest'](p) for p in (outer, flags, sources)})
+        self.assertEqual(expand({}, sealed), args)
+        flags.write_text('-g')
+        with self.assertRaisesRegex(ValueError, 'Retained compiler response file changed'):
+            expand({}, sealed)
+        flags.write_text('@outer.rsp')
+        with self.assertRaisesRegex(ValueError, 'Recursive compiler response file'):
+            expand({})
+
     def job(self, primaries, module='App', sources=('A.swift', 'B.swift', 'C.swift'), **overrides):
         self.sequence += 1
         record = dict(status='complete', started=self.sequence, directory=str(self.root),

@@ -255,7 +255,11 @@ public struct PrivateTestHelperSyntax: Codable, Sendable {
             var parent = closure.parent
             while let node = parent, !node.is(CodeBlockSyntax.self) {
                 if let call = node.as(FunctionCallExprSyntax.self) {
-                    return "Callback passed to \(call.calledExpression.trimmedDescription) at line \(locations.location(for: closure.positionAfterSkippingLeadingTrivia).line) requires call-site binding, nonescaping lifetime and transitive callback effect evidence"
+                    let reason = "Callback passed to \(call.calledExpression.trimmedDescription) at line \(locations.location(for: closure.positionAfterSkippingLeadingTrivia).line) requires call-site binding, nonescaping lifetime and transitive callback effect evidence"
+                    if call.calledExpression.trimmedDescription == "NSPredicate" {
+                        return reason + ". Predicate evaluation also requires executor and exclusive ownership evidence for any captured mutable state"
+                    }
+                    return reason
                 }
                 parent = node.parent
             }

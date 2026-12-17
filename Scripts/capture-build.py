@@ -76,15 +76,40 @@ def atomic(path, value):
     temporary.replace(path)
 
 
-def driver_inventory(log):
-    result = {}
+def driver_inventory(log, root):
+    drivers, directories = {}, {}
+    working = root
     for line in log.splitlines():
+        line = line.strip()
+        if line.startswith('cd '):
+            paths = shlex.split(line[3:])
+            if len(paths) != 1: raise ValueError('Ambiguous compiler directory')
+            working = root / paths[0]
         if 'builtin-SwiftDriver -- ' not in line: continue
         args = shlex.split(line.split('builtin-SwiftDriver -- ', 1)[1])
         module = args[args.index('-module-name') + 1]
-        if module in result and result[module] != args: raise ValueError('Multiple architectures/invocations: ' + module)
-        result[module] = args
-    return result
+        if module in drivers and (drivers[module] != args or directories[module] != str(working)):
+            raise ValueError('Multiple architectures/invocations: ' + module)
+        drivers[module] = args
+        directories[module] = str(working)
+    return drivers, directories
+
+
+def expand_arguments(arguments, directory, responses, previous=None, visiting=()):
+    for arg in arguments:
+        if not arg.startswith('@'):
+            yield arg
+            continue
+        path = (directory / arg[1:]).resolve(strict=True)
+        if path in visiting or len(visiting) >= 64:
+            raise ValueError('Recursive compiler response file: ' + str(path))
+        data = path.read_bytes()
+        checksum = hashlib.sha256(data).hexdigest()
+        if previous is not None and previous.get(str(path)) != checksum:
+            raise ValueError('Retained compiler response file changed: ' + str(path))
+        if responses.setdefault(str(path), checksum) != checksum:
+            raise ValueError('Compiler response file changed during capture: ' + str(path))
+        yield from expand_arguments(shlex.split(data.decode('utf-8')), directory, responses, previous, visiting + (path,))
 
 
 def select_manifests(fresh, previous):
@@ -220,21 +245,22 @@ def build(args, session):
     if settings != subprocess.check_output(command + ['-showBuildSettings', '-json'], cwd=root, env=env):
         raise ValueError('Build settings changed during build')
     log = log_path.read_text()
-    drivers = driver_inventory(log)
+    drivers, directories = driver_inventory(log, root)
+    reused = set()
     # Xcode's no-op/partial build omits unchanged SwiftDriver jobs. Carry forward
     # invocations only under the same compiler, settings, root and build command.
     if compatible:
         for module, invocation in previous.get('drivers', {}).items():
             if module not in drivers:
                 drivers[module] = invocation
-                log += '\nbuiltin-SwiftDriver -- ' + shlex.join(invocation) + '\n'
-    inventory = {}
+                directories[module] = previous['driverDirectories'][module]
+                reused.add(module)
+                log += '\ncd ' + shlex.quote(directories[module]) + '\nbuiltin-SwiftDriver -- ' + shlex.join(invocation) + '\n'
+    inventory, responses = {}, {}
     for module, invocation in drivers.items():
-        sources = []
-        for arg in invocation:
-            if arg.startswith('@'): sources += shlex.split((root / arg[1:]).read_text())
-            elif arg.endswith('.swift'): sources.append(arg)
-        inventory[module] = sorted({str((root / p).resolve(strict=True)) for p in sources if p.endswith('.swift')})
+        prior = previous['responseFiles'] if module in reused else None
+        arguments = expand_arguments(invocation, Path(directories[module]), responses, prior)
+        inventory[module] = sorted({str((root / p).resolve(strict=True)) for p in arguments if p.endswith('.swift')})
         if not inventory[module]: raise ValueError('Empty module inventory: ' + module)
     # The first build starts with fresh DerivedData; subsequent builds merge
     # compatible retained invocations with the current log. Unrelated on-disk
@@ -253,7 +279,7 @@ def build(args, session):
                 sourceExportDigest=export_digest, helperIdentity=helper_identity, buildSeconds=build_seconds,
                 buildLogDigest=digest(log_path), buildSettingsDigest=digest(settings_path),
                 products=products, manifests=manifests, inventory=inventory, drivers=drivers, inputIdentity=identity,
-                macroInputs=macro_inputs)
+                driverDirectories=directories, responseFiles=responses, macroInputs=macro_inputs)
     atomic(seal_path, seal)
     print(json.dumps(dict(silCapture=str(session), buildLog=str(log_path), buildSettings=str(settings_path), revision=revision), indent=2))
 
