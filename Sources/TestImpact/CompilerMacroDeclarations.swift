@@ -136,7 +136,7 @@ struct CompilerMacroDeclarations: Codable, Sendable {
                 let name = URL(fileURLWithPath: $0).lastPathComponent
                 return name.hasPrefix(module + "-dependencies-") && name.hasSuffix(".json")
             }
-            let map: String, data: Data
+            let map: String, data: Data, clangCASArguments: [String]
             if let cached = build.casEvidence?.maps[module] {
                 guard maps.isEmpty, sil.casMaps[module] == cached else { continue }
                 // The interface printer runs without compilation caching.
@@ -145,11 +145,15 @@ struct CompilerMacroDeclarations: Codable, Sendable {
                 let file = directory.appendingPathComponent(UUID().uuidString + ".json")
                 try data.write(to: file, options: .atomic)
                 map = file.path
+                // Cached PCMs still load include trees from the authenticated
+                // store even though this invocation does not cache compilation.
+                clangCASArguments = ["-Xcc", "-Xclang", "-Xcc", "-fcas-path", "-Xcc", "-Xclang", "-Xcc", cached.store]
             } else {
                 guard maps.count == 1, let path = maps.first else { continue }
                 map = path
                 data = try Data(contentsOf: URL(fileURLWithPath: map))
                 guard XcodeGraphCache.digest(data) == build.inputFiles[map] else { continue }
+                clangCASArguments = []
             }
             let mapDigest = XcodeGraphCache.digest(data)
             let imports = try JSONDecoder().decode([ImportedModule].self, from: data)
@@ -175,7 +179,7 @@ struct CompilerMacroDeclarations: Codable, Sendable {
                 guard let path = imported.modulePath else { continue } // A Clang PCM cannot declare a Swift macro.
                 let file = URL(fileURLWithPath: path).resolvingSymlinksInPath()
                 let output = directory.appendingPathComponent(UUID().uuidString + ".private.swiftinterface")
-                var args = Array(command.dropFirst()) + ["-module-name", imported.moduleName, "-explicit-swift-module-map-file", map,
+                var args = Array(command.dropFirst()) + clangCASArguments + ["-module-name", imported.moduleName, "-explicit-swift-module-map-file", map,
                     "-disable-implicit-swift-modules", "-Xcc", "-fno-implicit-modules", "-enable-library-evolution",
                     "-emit-private-module-interface-path", output.path, "-merge-modules", "-o", "/dev/null"]
                 if imported.moduleName == "Swift" { args.append("-parse-stdlib") }

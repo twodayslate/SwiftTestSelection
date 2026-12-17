@@ -39,6 +39,16 @@ import Testing
     let products = ["Example.xctestrun": "digest"]
     let binding = HelperBindingBuildEvidence(casEvidence: evidence, sourceInputs: "source", inputFiles: files,
         importedModules: imports, buildLogDigest: "log", buildSettingsDigest: "settings", productsDigest: try XcodeGraphCache.key(products))
+    // Cached PCMs retain CAS include-tree references when the interface
+    // printer reads a disk copy of the explicit import map.
+    let recordedJob = CapturedSIL.Job(status: "complete", compiler: compiler, arguments: args, directory: root.path,
+        sources: [:], sourceFiles: [], primaryFiles: [], silFiles: [], silSHA256: [:])
+    let interfaceCommand = try #require(recordedJob.moduleInterfaceCommand())
+    capture.moduleInterfaceCommands["Example"] = interfaceCommand
+    capture.compiledSourcePaths = [source.path]
+    capture.fingerprints[source.path] = try ArtifactFiles.digest(source)
+    let declarations = try CompilerMacroDeclarations.capture(modules: ["Example"], sil: capture, build: binding)
+    #expect(declarations.namesByModule["Example"]?.contains("fileID") == true)
     var artifact = XcodeBuildArtifact(revision: "head", context: [:], toolchain: "swift",
         buildLogDigest: "log", buildSettingsDigest: "settings", productsDirectory: root.path,
         xctestrun: "Example.xctestrun", products: products)
