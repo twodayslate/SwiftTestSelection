@@ -1,5 +1,8 @@
 # December 2026 selection checks
 
+See [the consumer and archive validation follow-up](DecemberValidationFollowup.md)
+for subsequent #120, #123 and #118 checks.
+
 Tests used Xcode 27.3 and Swift 6.4.4 on arm64. Counts below are selection
 candidates. The comparisons do not measure test execution or CI savings.
 

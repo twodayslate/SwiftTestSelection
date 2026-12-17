@@ -124,6 +124,21 @@ try:
         assert [s['report']['selectedTests'] for s in replay['selectionScopes']] == [[expected[1]], [expected[0]]]
         if results:
             assert semantic(replay['selectionScopes']) == semantic(results['compact']['scopes']), 'Independent scope evidence differs'
+        # Exercise the shared-evidence report through the public saved-selection,
+        # verification and execution APIs, using this same captured graph.
+        archive_report = directory / f'{name}-report.archive'
+        archive_comparison = comparison.copy()
+        archive_comparison[archive_comparison.index('--format') + 1] = 'archive'
+        run([tool, 'select', *common, *archive_comparison, '--head-graph', graph, '--output', archive_report])
+        verified_archive = json.loads(run([tool, 'verify-build', *common, '--report', archive_report,
+                                          '--head-graph', graph]).stdout)
+        assert verified_archive['selectedTests'] == replay['selectedTests']
+        intact = archive_report.read_bytes()
+        archive_report.write_bytes(intact[:-1])
+        before = calls.read_text()
+        run([tool, 'run', *common, '--report', archive_report, '--head-graph', graph], failure=True)
+        assert calls.read_text() == before, 'Corrupt report reached the runner'
+        archive_report.write_bytes(intact)
         reports = [replay, *(s['report'] for s in replay['selectionScopes'])]
         verification_seconds = 0
         for i, value in enumerate(reports):
@@ -133,7 +148,7 @@ try:
             verification_seconds += time.monotonic() - start
             assert verified['selectedTests'] == value['selectedTests']
         start = time.monotonic()
-        execution = run([tool, 'run', *common, '--report', directory / f'{name}-report-0.json', '--head-graph', graph])
+        execution = run([tool, 'run', *common, '--report', archive_report, '--head-graph', graph])
         assert '** TEST EXECUTE SUCCEEDED **' in execution.stderr
         execution_seconds = time.monotonic() - start
         call = next(c for c in reversed(list(map(json.loads, calls.read_text().splitlines()))) if c[0] == 'test-without-building')

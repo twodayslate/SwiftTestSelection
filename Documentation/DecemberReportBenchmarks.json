@@ -1,0 +1,1119 @@
+{
+  "measurements": [
+    {
+      "count": 64,
+      "encodeAndWriteSeconds": 0.004225969314575195,
+      "generationSeconds": 0.00014698505401611328,
+      "mode": "generate",
+      "outputBytes": 1446145,
+      "label": "generated-64-generation",
+      "peakRSSBytes": 133185536,
+      "processSeconds": 151.717999458,
+      "loadAverage": [
+        42.4033203125,
+        80.9599609375,
+        68.27880859375
+      ]
+    },
+    {
+      "count": 256,
+      "encodeAndWriteSeconds": 0.036589980125427246,
+      "generationSeconds": 0.001139998435974121,
+      "mode": "generate",
+      "outputBytes": 22160512,
+      "label": "generated-256-generation",
+      "peakRSSBytes": 133234688,
+      "processSeconds": 2.096477708000009,
+      "loadAverage": [
+        55.4541015625,
+        67.58203125,
+        64.61572265625
+      ]
+    },
+    {
+      "count": 1024,
+      "encodeAndWriteSeconds": 0.7251039743423462,
+      "generationSeconds": 0.0156480073928833,
+      "mode": "generate",
+      "outputBytes": 353252443,
+      "label": "generated-1024-generation",
+      "peakRSSBytes": 434372608,
+      "processSeconds": 2.8158277080000005,
+      "loadAverage": [
+        55.4541015625,
+        67.58203125,
+        64.61572265625
+      ]
+    },
+    {
+      "codecSeconds": 0.020751953125,
+      "decodeSeconds": 0.020746946334838867,
+      "encodeSeconds": 0,
+      "inputBytes": 1446145,
+      "loadSeconds": 0.00030601024627685547,
+      "mode": "json-decode",
+      "outputBytes": 1446145,
+      "scopeCount": 2,
+      "selectedCount": 64,
+      "writeSeconds": 0,
+      "label": "generated-64-0-json-decode",
+      "peakRSSBytes": 133054464,
+      "processSeconds": 2.0850540410000065,
+      "loadAverage": [
+        59.66162109375,
+        68.2529296875,
+        64.86962890625
+      ]
+    },
+    {
+      "codecSeconds": 0.015303969383239746,
+      "decodeSeconds": 0.011475920677185059,
+      "encodeSeconds": 0.0031020641326904297,
+      "inputBytes": 1446145,
+      "loadSeconds": 0.0003980398178100586,
+      "mode": "json-encode",
+      "outputBytes": 1446145,
+      "scopeCount": 2,
+      "selectedCount": 64,
+      "writeSeconds": 0.0007250308990478516,
+      "label": "generated-64-0-json-encode",
+      "peakRSSBytes": 133169152,
+      "processSeconds": 2.0557304170000066,
+      "loadAverage": [
+        59.66162109375,
+        68.2529296875,
+        64.86962890625
+      ]
+    },
+    {
+      "codecSeconds": 0.01526796817779541,
+      "decodeSeconds": 0.009467005729675293,
+      "encodeSeconds": 0.005357980728149414,
+      "inputBytes": 1446145,
+      "loadSeconds": 0.00023496150970458984,
+      "mode": "archive-encode",
+      "outputBytes": 142428,
+      "scopeCount": 2,
+      "selectedCount": 64,
+      "writeSeconds": 0.00044095516204833984,
+      "label": "generated-64-0-archive-encode",
+      "peakRSSBytes": 133120000,
+      "processSeconds": 2.063943041000016,
+      "loadAverage": [
+        58.0869140625,
+        67.78369140625,
+        64.7236328125
+      ]
+    },
+    {
+      "codecSeconds": 0.0020009279251098633,
+      "decodeSeconds": 0.0019960403442382812,
+      "encodeSeconds": 0,
+      "inputBytes": 142428,
+      "loadSeconds": 0.0001310110092163086,
+      "mode": "archive-decode",
+      "outputBytes": 142428,
+      "scopeCount": 2,
+      "selectedCount": 64,
+      "writeSeconds": 0,
+      "label": "generated-64-0-archive-decode",
+      "peakRSSBytes": 132988928,
+      "processSeconds": 2.026884499999994,
+      "loadAverage": [
+        58.0869140625,
+        67.78369140625,
+        64.7236328125
+      ]
+    },
+    {
+      "codecSeconds": 0.009356975555419922,
+      "decodeSeconds": 0.009351968765258789,
+      "encodeSeconds": 0,
+      "inputBytes": 1446145,
+      "loadSeconds": 0.00022208690643310547,
+      "mode": "json-decode",
+      "outputBytes": 1446145,
+      "scopeCount": 2,
+      "selectedCount": 64,
+      "writeSeconds": 0,
+      "label": "generated-64-1-json-decode",
+      "peakRSSBytes": 75710464,
+      "processSeconds": 0.8896391250000022,
+      "loadAverage": [
+        58.0869140625,
+        67.78369140625,
+        64.7236328125
+      ]
+    },
+    {
+      "codecSeconds": 0.013173103332519531,
+      "decodeSeconds": 0.00945901870727539,
+      "encodeSeconds": 0.0029900074005126953,
+      "inputBytes": 1446145,
+      "loadSeconds": 0.0002499818801879883,
+      "mode": "json-encode",
+      "outputBytes": 1446145,
+      "scopeCount": 2,
+      "selectedCount": 64,
+      "writeSeconds": 0.0007230043411254883,
+      "label": "generated-64-1-json-encode",
+      "peakRSSBytes": 76218368,
+      "processSeconds": 0.8615237090000107,
+      "loadAverage": [
+        62.56396484375,
+        68.55078125,
+        65.01220703125
+      ]
+    },
+    {
+      "codecSeconds": 0.01564490795135498,
+      "decodeSeconds": 0.009938955307006836,
+      "encodeSeconds": 0.005378007888793945,
+      "inputBytes": 1446145,
+      "loadSeconds": 0.00021505355834960938,
+      "mode": "archive-encode",
+      "outputBytes": 142428,
+      "scopeCount": 2,
+      "selectedCount": 64,
+      "writeSeconds": 0.0003279447555541992,
+      "label": "generated-64-1-archive-encode",
+      "peakRSSBytes": 75874304,
+      "processSeconds": 0.8786374580000142,
+      "loadAverage": [
+        62.56396484375,
+        68.55078125,
+        65.01220703125
+      ]
+    },
+    {
+      "codecSeconds": 0.0021120309829711914,
+      "decodeSeconds": 0.0021070241928100586,
+      "encodeSeconds": 0,
+      "inputBytes": 142428,
+      "loadSeconds": 0.00013303756713867188,
+      "mode": "archive-decode",
+      "outputBytes": 142428,
+      "scopeCount": 2,
+      "selectedCount": 64,
+      "writeSeconds": 0,
+      "label": "generated-64-1-archive-decode",
+      "peakRSSBytes": 75759616,
+      "processSeconds": 0.8686780000000169,
+      "loadAverage": [
+        62.56396484375,
+        68.55078125,
+        65.01220703125
+      ]
+    },
+    {
+      "codecSeconds": 0.009562969207763672,
+      "decodeSeconds": 0.009552955627441406,
+      "encodeSeconds": 0,
+      "inputBytes": 1446145,
+      "loadSeconds": 0.0003210306167602539,
+      "mode": "json-decode",
+      "outputBytes": 1446145,
+      "scopeCount": 2,
+      "selectedCount": 64,
+      "writeSeconds": 0,
+      "label": "generated-64-2-json-decode",
+      "peakRSSBytes": 76185600,
+      "processSeconds": 0.8704890829999954,
+      "loadAverage": [
+        62.56396484375,
+        68.55078125,
+        65.01220703125
+      ]
+    },
+    {
+      "codecSeconds": 0.012768983840942383,
+      "decodeSeconds": 0.009222984313964844,
+      "encodeSeconds": 0.0028949975967407227,
+      "inputBytes": 1446145,
+      "loadSeconds": 0.00021004676818847656,
+      "mode": "json-encode",
+      "outputBytes": 1446145,
+      "scopeCount": 2,
+      "selectedCount": 64,
+      "writeSeconds": 0.0006499290466308594,
+      "label": "generated-64-2-json-encode",
+      "peakRSSBytes": 76464128,
+      "processSeconds": 0.8476525830000128,
+      "loadAverage": [
+        62.56396484375,
+        68.55078125,
+        65.01220703125
+      ]
+    },
+    {
+      "codecSeconds": 0.014634013175964355,
+      "decodeSeconds": 0.009335041046142578,
+      "encodeSeconds": 0.005121946334838867,
+      "inputBytes": 1446145,
+      "loadSeconds": 0.0002510547637939453,
+      "mode": "archive-encode",
+      "outputBytes": 142428,
+      "scopeCount": 2,
+      "selectedCount": 64,
+      "writeSeconds": 0.00017702579498291016,
+      "label": "generated-64-2-archive-encode",
+      "peakRSSBytes": 75776000,
+      "processSeconds": 0.8550878750000095,
+      "loadAverage": [
+        62.56396484375,
+        68.55078125,
+        65.01220703125
+      ]
+    },
+    {
+      "codecSeconds": 0.00203096866607666,
+      "decodeSeconds": 0.0020269155502319336,
+      "encodeSeconds": 0,
+      "inputBytes": 142428,
+      "loadSeconds": 0.00012004375457763672,
+      "mode": "archive-decode",
+      "outputBytes": 142428,
+      "scopeCount": 2,
+      "selectedCount": 64,
+      "writeSeconds": 0,
+      "label": "generated-64-2-archive-decode",
+      "peakRSSBytes": 75743232,
+      "processSeconds": 0.8783790829999987,
+      "loadAverage": [
+        62.6787109375,
+        68.47509765625,
+        65.005859375
+      ]
+    },
+    {
+      "codecSeconds": 0.005581974983215332,
+      "decodeSeconds": 0.0020788908004760742,
+      "encodeSeconds": 0.0030330419540405273,
+      "inputBytes": 142428,
+      "loadSeconds": 0.00011110305786132812,
+      "mode": "json-encode",
+      "outputBytes": 1446145,
+      "scopeCount": 2,
+      "selectedCount": 64,
+      "writeSeconds": 0.0004680156707763672,
+      "label": "generated-64-resolve",
+      "peakRSSBytes": 133021696,
+      "processSeconds": 2.090170833000002,
+      "loadAverage": [
+        62.6787109375,
+        68.47509765625,
+        65.005859375
+      ]
+    },
+    {
+      "codecSeconds": 0.12747299671173096,
+      "decodeSeconds": 0.12746596336364746,
+      "encodeSeconds": 0,
+      "inputBytes": 22160512,
+      "loadSeconds": 0.003912091255187988,
+      "mode": "json-decode",
+      "outputBytes": 22160512,
+      "scopeCount": 2,
+      "selectedCount": 256,
+      "writeSeconds": 0,
+      "label": "generated-256-0-json-decode",
+      "peakRSSBytes": 163774464,
+      "processSeconds": 2.2440050840000083,
+      "loadAverage": [
+        62.6787109375,
+        68.47509765625,
+        65.005859375
+      ]
+    },
+    {
+      "codecSeconds": 0.1789458990097046,
+      "decodeSeconds": 0.12929391860961914,
+      "encodeSeconds": 0.0304640531539917,
+      "inputBytes": 22160512,
+      "loadSeconds": 0.0022600889205932617,
+      "mode": "json-encode",
+      "outputBytes": 22160512,
+      "scopeCount": 2,
+      "selectedCount": 256,
+      "writeSeconds": 0.01918494701385498,
+      "label": "generated-256-0-json-encode",
+      "peakRSSBytes": 168411136,
+      "processSeconds": 2.250530916999992,
+      "loadAverage": [
+        68.4697265625,
+        69.5791015625,
+        65.41552734375
+      ]
+    },
+    {
+      "codecSeconds": 0.20360791683197021,
+      "decodeSeconds": 0.127532958984375,
+      "encodeSeconds": 0.07539796829223633,
+      "inputBytes": 22160512,
+      "loadSeconds": 0.002261042594909668,
+      "mode": "archive-encode",
+      "outputBytes": 568815,
+      "scopeCount": 2,
+      "selectedCount": 256,
+      "writeSeconds": 0.0006760358810424805,
+      "label": "generated-256-0-archive-encode",
+      "peakRSSBytes": 167493632,
+      "processSeconds": 2.2624717920000137,
+      "loadAverage": [
+        68.4697265625,
+        69.5791015625,
+        65.41552734375
+      ]
+    },
+    {
+      "codecSeconds": 0.0065729618072509766,
+      "decodeSeconds": 0.006569027900695801,
+      "encodeSeconds": 0,
+      "inputBytes": 568815,
+      "loadSeconds": 0.00018894672393798828,
+      "mode": "archive-decode",
+      "outputBytes": 568815,
+      "scopeCount": 2,
+      "selectedCount": 256,
+      "writeSeconds": 0,
+      "label": "generated-256-0-archive-decode",
+      "peakRSSBytes": 133021696,
+      "processSeconds": 2.087904958999985,
+      "loadAverage": [
+        68.4697265625,
+        69.5791015625,
+        65.41552734375
+      ]
+    },
+    {
+      "codecSeconds": 0.12658798694610596,
+      "decodeSeconds": 0.1265789270401001,
+      "encodeSeconds": 0,
+      "inputBytes": 22160512,
+      "loadSeconds": 0.00262606143951416,
+      "mode": "json-decode",
+      "outputBytes": 22160512,
+      "scopeCount": 2,
+      "selectedCount": 256,
+      "writeSeconds": 0,
+      "label": "generated-256-1-json-decode",
+      "peakRSSBytes": 163758080,
+      "processSeconds": 0.9701534590000165,
+      "loadAverage": [
+        73.15625,
+        70.5322265625,
+        65.7763671875
+      ]
+    },
+    {
+      "codecSeconds": 0.17451894283294678,
+      "decodeSeconds": 0.12676596641540527,
+      "encodeSeconds": 0.028712034225463867,
+      "inputBytes": 22160512,
+      "loadSeconds": 0.002424001693725586,
+      "mode": "json-encode",
+      "outputBytes": 22160512,
+      "scopeCount": 2,
+      "selectedCount": 256,
+      "writeSeconds": 0.019038915634155273,
+      "label": "generated-256-1-json-encode",
+      "peakRSSBytes": 168296448,
+      "processSeconds": 1.10696570799999,
+      "loadAverage": [
+        73.15625,
+        70.5322265625,
+        65.7763671875
+      ]
+    },
+    {
+      "codecSeconds": 0.20747005939483643,
+      "decodeSeconds": 0.14122402667999268,
+      "encodeSeconds": 0.06567299365997314,
+      "inputBytes": 22160512,
+      "loadSeconds": 0.003527998924255371,
+      "mode": "archive-encode",
+      "outputBytes": 568815,
+      "scopeCount": 2,
+      "selectedCount": 256,
+      "writeSeconds": 0.0005720853805541992,
+      "label": "generated-256-1-archive-encode",
+      "peakRSSBytes": 167575552,
+      "processSeconds": 1.1279186249999782,
+      "loadAverage": [
+        73.15625,
+        70.5322265625,
+        65.7763671875
+      ]
+    },
+    {
+      "codecSeconds": 0.006403923034667969,
+      "decodeSeconds": 0.006398916244506836,
+      "encodeSeconds": 0,
+      "inputBytes": 568815,
+      "loadSeconds": 0.0001380443572998047,
+      "mode": "archive-decode",
+      "outputBytes": 568815,
+      "scopeCount": 2,
+      "selectedCount": 256,
+      "writeSeconds": 0,
+      "label": "generated-256-1-archive-decode",
+      "peakRSSBytes": 75776000,
+      "processSeconds": 0.9158769999999947,
+      "loadAverage": [
+        74.5849609375,
+        70.87158203125,
+        65.923828125
+      ]
+    },
+    {
+      "codecSeconds": 0.12814903259277344,
+      "decodeSeconds": 0.12813794612884521,
+      "encodeSeconds": 0,
+      "inputBytes": 22160512,
+      "loadSeconds": 0.002526998519897461,
+      "mode": "json-decode",
+      "outputBytes": 22160512,
+      "scopeCount": 2,
+      "selectedCount": 256,
+      "writeSeconds": 0,
+      "label": "generated-256-2-json-decode",
+      "peakRSSBytes": 163758080,
+      "processSeconds": 1.0103616250000016,
+      "loadAverage": [
+        74.5849609375,
+        70.87158203125,
+        65.923828125
+      ]
+    },
+    {
+      "codecSeconds": 0.17772793769836426,
+      "decodeSeconds": 0.13367295265197754,
+      "encodeSeconds": 0.030238986015319824,
+      "inputBytes": 22160512,
+      "loadSeconds": 0.002824068069458008,
+      "mode": "json-encode",
+      "outputBytes": 22160512,
+      "scopeCount": 2,
+      "selectedCount": 256,
+      "writeSeconds": 0.013813972473144531,
+      "label": "generated-256-2-json-encode",
+      "peakRSSBytes": 168296448,
+      "processSeconds": 1.0438914579999903,
+      "loadAverage": [
+        74.5849609375,
+        70.87158203125,
+        65.923828125
+      ]
+    },
+    {
+      "codecSeconds": 0.20164895057678223,
+      "decodeSeconds": 0.13636398315429688,
+      "encodeSeconds": 0.06475496292114258,
+      "inputBytes": 22160512,
+      "loadSeconds": 0.002290964126586914,
+      "mode": "archive-encode",
+      "outputBytes": 568815,
+      "scopeCount": 2,
+      "selectedCount": 256,
+      "writeSeconds": 0.0005290508270263672,
+      "label": "generated-256-2-archive-encode",
+      "peakRSSBytes": 167477248,
+      "processSeconds": 1.0960611670000162,
+      "loadAverage": [
+        74.5849609375,
+        70.87158203125,
+        65.923828125
+      ]
+    },
+    {
+      "codecSeconds": 0.006456971168518066,
+      "decodeSeconds": 0.006450057029724121,
+      "encodeSeconds": 0,
+      "inputBytes": 568815,
+      "loadSeconds": 0.00014901161193847656,
+      "mode": "archive-decode",
+      "outputBytes": 568815,
+      "scopeCount": 2,
+      "selectedCount": 256,
+      "writeSeconds": 0,
+      "label": "generated-256-2-archive-decode",
+      "peakRSSBytes": 75972608,
+      "processSeconds": 0.8782937919999938,
+      "loadAverage": [
+        74.5849609375,
+        70.87158203125,
+        65.923828125
+      ]
+    },
+    {
+      "codecSeconds": 0.05363202095031738,
+      "decodeSeconds": 0.01238095760345459,
+      "encodeSeconds": 0.037289977073669434,
+      "inputBytes": 568815,
+      "loadSeconds": 0.00014901161193847656,
+      "mode": "json-encode",
+      "outputBytes": 22160512,
+      "scopeCount": 2,
+      "selectedCount": 256,
+      "writeSeconds": 0.003957033157348633,
+      "label": "generated-256-resolve",
+      "peakRSSBytes": 133120000,
+      "processSeconds": 2.170172457999996,
+      "loadAverage": [
+        80.7841796875,
+        72.21826171875,
+        66.427734375
+      ]
+    },
+    {
+      "codecSeconds": 2.829694986343384,
+      "decodeSeconds": 2.8296719789505005,
+      "encodeSeconds": 0,
+      "inputBytes": 353252443,
+      "loadSeconds": 0.05826902389526367,
+      "mode": "json-decode",
+      "outputBytes": 353252443,
+      "scopeCount": 2,
+      "selectedCount": 1024,
+      "writeSeconds": 0,
+      "label": "generated-1024-0-json-decode",
+      "peakRSSBytes": 1732870144,
+      "processSeconds": 5.318917083000002,
+      "loadAverage": [
+        80.7841796875,
+        72.21826171875,
+        66.427734375
+      ]
+    },
+    {
+      "codecSeconds": 3.0076239109039307,
+      "decodeSeconds": 2.384474992752075,
+      "encodeSeconds": 0.4589139223098755,
+      "inputBytes": 353252443,
+      "loadSeconds": 0.03681504726409912,
+      "mode": "json-encode",
+      "outputBytes": 353252443,
+      "scopeCount": 2,
+      "selectedCount": 1024,
+      "writeSeconds": 0.1642320156097412,
+      "label": "generated-1024-0-json-encode",
+      "peakRSSBytes": 1913569280,
+      "processSeconds": 5.586253916000004,
+      "loadAverage": [
+        87.20751953125,
+        73.69189453125,
+        66.9814453125
+      ]
+    },
+    {
+      "codecSeconds": 3.70238196849823,
+      "decodeSeconds": 2.7287310361862183,
+      "encodeSeconds": 0.9716529846191406,
+      "inputBytes": 353252443,
+      "loadSeconds": 0.03540194034576416,
+      "mode": "archive-encode",
+      "outputBytes": 2276370,
+      "scopeCount": 2,
+      "selectedCount": 1024,
+      "writeSeconds": 0.0019979476928710938,
+      "label": "generated-1024-0-archive-encode",
+      "peakRSSBytes": 1871151104,
+      "processSeconds": 5.836769959000009,
+      "loadAverage": [
+        84.6279296875,
+        73.38134765625,
+        66.9111328125
+      ]
+    },
+    {
+      "codecSeconds": 0.02359592914581299,
+      "decodeSeconds": 0.02358996868133545,
+      "encodeSeconds": 0,
+      "inputBytes": 2276370,
+      "loadSeconds": 0.00028908252716064453,
+      "mode": "archive-decode",
+      "outputBytes": 2276370,
+      "scopeCount": 2,
+      "selectedCount": 1024,
+      "writeSeconds": 0,
+      "label": "generated-1024-0-archive-decode",
+      "peakRSSBytes": 133267456,
+      "processSeconds": 1.5452492080000013,
+      "loadAverage": [
+        80.01318359375,
+        72.611328125,
+        66.67724609375
+      ]
+    },
+    {
+      "codecSeconds": 2.008544087409973,
+      "decodeSeconds": 2.0085140466690063,
+      "encodeSeconds": 0,
+      "inputBytes": 353252443,
+      "loadSeconds": 0.04041898250579834,
+      "mode": "json-decode",
+      "outputBytes": 353252443,
+      "scopeCount": 2,
+      "selectedCount": 1024,
+      "writeSeconds": 0,
+      "label": "generated-1024-1-json-decode",
+      "peakRSSBytes": 1192558592,
+      "processSeconds": 3.0275871249999966,
+      "loadAverage": [
+        74.806640625,
+        71.65478515625,
+        66.3740234375
+      ]
+    },
+    {
+      "codecSeconds": 2.6374030113220215,
+      "decodeSeconds": 1.921383023262024,
+      "encodeSeconds": 0.5109909772872925,
+      "inputBytes": 353252443,
+      "loadSeconds": 0.03330802917480469,
+      "mode": "json-encode",
+      "outputBytes": 353252443,
+      "scopeCount": 2,
+      "selectedCount": 1024,
+      "writeSeconds": 0.2050260305404663,
+      "label": "generated-1024-1-json-encode",
+      "peakRSSBytes": 1908801536,
+      "processSeconds": 3.5037680420000186,
+      "loadAverage": [
+        74.806640625,
+        71.65478515625,
+        66.3740234375
+      ]
+    },
+    {
+      "codecSeconds": 3.0606189966201782,
+      "decodeSeconds": 2.101688027381897,
+      "encodeSeconds": 0.9553079605102539,
+      "inputBytes": 353252443,
+      "loadSeconds": 0.03351700305938721,
+      "mode": "archive-encode",
+      "outputBytes": 2276370,
+      "scopeCount": 2,
+      "selectedCount": 1024,
+      "writeSeconds": 0.0036220550537109375,
+      "label": "generated-1024-1-archive-encode",
+      "peakRSSBytes": 1871282176,
+      "processSeconds": 3.924619875000019,
+      "loadAverage": [
+        69.21630859375,
+        70.5478515625,
+        66.01416015625
+      ]
+    },
+    {
+      "codecSeconds": 0.023453950881958008,
+      "decodeSeconds": 0.023449063301086426,
+      "encodeSeconds": 0,
+      "inputBytes": 2276370,
+      "loadSeconds": 0.00025093555450439453,
+      "mode": "archive-decode",
+      "outputBytes": 2276370,
+      "scopeCount": 2,
+      "selectedCount": 1024,
+      "writeSeconds": 0,
+      "label": "generated-1024-1-archive-decode",
+      "peakRSSBytes": 76038144,
+      "processSeconds": 0.7339742910000098,
+      "loadAverage": [
+        64.07373046875,
+        69.45947265625,
+        65.65625
+      ]
+    },
+    {
+      "codecSeconds": 1.9463579654693604,
+      "decodeSeconds": 1.9463529586791992,
+      "encodeSeconds": 0,
+      "inputBytes": 353252443,
+      "loadSeconds": 0.03261101245880127,
+      "mode": "json-decode",
+      "outputBytes": 353252443,
+      "scopeCount": 2,
+      "selectedCount": 1024,
+      "writeSeconds": 0,
+      "label": "generated-1024-2-json-decode",
+      "peakRSSBytes": 1858502656,
+      "processSeconds": 2.751027167000018,
+      "loadAverage": [
+        64.07373046875,
+        69.45947265625,
+        65.65625
+      ]
+    },
+    {
+      "codecSeconds": 2.4700220823287964,
+      "decodeSeconds": 1.8908230066299438,
+      "encodeSeconds": 0.361098051071167,
+      "inputBytes": 353252443,
+      "loadSeconds": 0.03280496597290039,
+      "mode": "json-encode",
+      "outputBytes": 353252443,
+      "scopeCount": 2,
+      "selectedCount": 1024,
+      "writeSeconds": 0.2180999517440796,
+      "label": "generated-1024-2-json-encode",
+      "peakRSSBytes": 1910833152,
+      "processSeconds": 3.320996667000003,
+      "loadAverage": [
+        64.07373046875,
+        69.45947265625,
+        65.65625
+      ]
+    },
+    {
+      "codecSeconds": 2.8015109300613403,
+      "decodeSeconds": 1.8046590089797974,
+      "encodeSeconds": 0.9963690042495728,
+      "inputBytes": 353252443,
+      "loadSeconds": 0.0461430549621582,
+      "mode": "archive-encode",
+      "outputBytes": 2276370,
+      "scopeCount": 2,
+      "selectedCount": 1024,
+      "writeSeconds": 0.0004819631576538086,
+      "label": "generated-1024-2-archive-encode",
+      "peakRSSBytes": 1870086144,
+      "processSeconds": 3.6817554159999872,
+      "loadAverage": [
+        59.5830078125,
+        68.43896484375,
+        65.318359375
+      ]
+    },
+    {
+      "codecSeconds": 0.024860024452209473,
+      "decodeSeconds": 0.024854063987731934,
+      "encodeSeconds": 0,
+      "inputBytes": 2276370,
+      "loadSeconds": 0.00026404857635498047,
+      "mode": "archive-decode",
+      "outputBytes": 2276370,
+      "scopeCount": 2,
+      "selectedCount": 1024,
+      "writeSeconds": 0,
+      "label": "generated-1024-2-archive-decode",
+      "peakRSSBytes": 75907072,
+      "processSeconds": 0.6264436660000001,
+      "loadAverage": [
+        55.2119140625,
+        67.3857421875,
+        64.96484375
+      ]
+    },
+    {
+      "codecSeconds": 0.5186669826507568,
+      "decodeSeconds": 0.02710103988647461,
+      "encodeSeconds": 0.3654289245605469,
+      "inputBytes": 2276370,
+      "loadSeconds": 0.0002570152282714844,
+      "mode": "json-encode",
+      "outputBytes": 353252443,
+      "scopeCount": 2,
+      "selectedCount": 1024,
+      "writeSeconds": 0.126134991645813,
+      "label": "generated-1024-resolve",
+      "peakRSSBytes": 422690816,
+      "processSeconds": 2.0988378330000046,
+      "loadAverage": [
+        55.2119140625,
+        67.3857421875,
+        64.96484375
+      ]
+    },
+    {
+      "codecSeconds": 3.2648720741271973,
+      "decodeSeconds": 3.264862060546875,
+      "encodeSeconds": 0,
+      "inputBytes": 1166321718,
+      "loadSeconds": 0.17961692810058594,
+      "mode": "json-decode",
+      "outputBytes": 1166321718,
+      "scopeCount": 0,
+      "selectedCount": 3142,
+      "writeSeconds": 0,
+      "label": "consumer-0-json-decode",
+      "peakRSSBytes": 4109320192,
+      "processSeconds": 5.1551655829999845,
+      "loadAverage": [
+        55.2119140625,
+        67.3857421875,
+        64.96484375
+      ]
+    },
+    {
+      "codecSeconds": 6.301362991333008,
+      "decodeSeconds": 3.07872998714447,
+      "encodeSeconds": 2.6367329359054565,
+      "inputBytes": 1166321718,
+      "loadSeconds": 0.10750401020050049,
+      "mode": "json-encode",
+      "outputBytes": 1015015284,
+      "scopeCount": 0,
+      "selectedCount": 3142,
+      "writeSeconds": 0.5858980417251587,
+      "label": "consumer-0-json-encode",
+      "peakRSSBytes": 6135906304,
+      "processSeconds": 8.140854167000015,
+      "loadAverage": [
+        47.337890625,
+        65.2978515625,
+        64.251953125
+      ]
+    },
+    {
+      "codecSeconds": 7.135354042053223,
+      "decodeSeconds": 3.1165900230407715,
+      "encodeSeconds": 3.8742220401763916,
+      "inputBytes": 1166321718,
+      "loadSeconds": 0.10490703582763672,
+      "mode": "archive-encode",
+      "outputBytes": 252077388,
+      "scopeCount": 0,
+      "selectedCount": 3142,
+      "writeSeconds": 0.1445399522781372,
+      "label": "consumer-0-archive-encode",
+      "peakRSSBytes": 4993187840,
+      "processSeconds": 9.067353708000013,
+      "loadAverage": [
+        43.8671875,
+        64.27978515625,
+        63.8984375
+      ]
+    },
+    {
+      "codecSeconds": 2.283066987991333,
+      "decodeSeconds": 2.2830599546432495,
+      "encodeSeconds": 0,
+      "inputBytes": 252077388,
+      "loadSeconds": 0.020161986351013184,
+      "mode": "archive-decode",
+      "outputBytes": 252077388,
+      "scopeCount": 0,
+      "selectedCount": 3142,
+      "writeSeconds": 0,
+      "label": "consumer-0-archive-decode",
+      "peakRSSBytes": 1853669376,
+      "processSeconds": 3.8657385000000204,
+      "loadAverage": [
+        38.05126953125,
+        62.3603515625,
+        63.2216796875
+      ]
+    },
+    {
+      "codecSeconds": 3.073232054710388,
+      "decodeSeconds": 3.073227047920227,
+      "encodeSeconds": 0,
+      "inputBytes": 1166321718,
+      "loadSeconds": 0.10223090648651123,
+      "mode": "json-decode",
+      "outputBytes": 1166321718,
+      "scopeCount": 0,
+      "selectedCount": 3142,
+      "writeSeconds": 0,
+      "label": "consumer-1-json-decode",
+      "peakRSSBytes": 4164829184,
+      "processSeconds": 4.02346725000001,
+      "loadAverage": [
+        35.32421875,
+        61.39111328125,
+        62.87451171875
+      ]
+    },
+    {
+      "codecSeconds": 6.6712950468063354,
+      "decodeSeconds": 3.1718920469284058,
+      "encodeSeconds": 2.9102569818496704,
+      "inputBytes": 1166321718,
+      "loadSeconds": 0.10432600975036621,
+      "mode": "json-encode",
+      "outputBytes": 1015015284,
+      "scopeCount": 0,
+      "selectedCount": 3142,
+      "writeSeconds": 0.5891439914703369,
+      "label": "consumer-1-json-encode",
+      "peakRSSBytes": 4999348224,
+      "processSeconds": 7.609469041000011,
+      "loadAverage": [
+        32.7353515625,
+        60.42138671875,
+        62.5234375
+      ]
+    },
+    {
+      "codecSeconds": 6.822795987129211,
+      "decodeSeconds": 3.0785449743270874,
+      "encodeSeconds": 3.6075479984283447,
+      "inputBytes": 1166321718,
+      "loadSeconds": 0.10464608669281006,
+      "mode": "archive-encode",
+      "outputBytes": 252077388,
+      "scopeCount": 0,
+      "selectedCount": 3142,
+      "writeSeconds": 0.13670194149017334,
+      "label": "consumer-1-archive-encode",
+      "peakRSSBytes": 5063704576,
+      "processSeconds": 7.723663291999969,
+      "loadAverage": [
+        30.59423828125,
+        59.517578125,
+        62.19189453125
+      ]
+    },
+    {
+      "codecSeconds": 2.19499409198761,
+      "decodeSeconds": 2.1949880123138428,
+      "encodeSeconds": 0,
+      "inputBytes": 252077388,
+      "loadSeconds": 0.019903898239135742,
+      "mode": "archive-decode",
+      "outputBytes": 252077388,
+      "scopeCount": 0,
+      "selectedCount": 3142,
+      "writeSeconds": 0,
+      "label": "consumer-1-archive-decode",
+      "peakRSSBytes": 1416626176,
+      "processSeconds": 2.819472915999995,
+      "loadAverage": [
+        26.80615234375,
+        57.7548828125,
+        61.53466796875
+      ]
+    },
+    {
+      "codecSeconds": 2.975661039352417,
+      "decodeSeconds": 2.975657105445862,
+      "encodeSeconds": 0,
+      "inputBytes": 1166321718,
+      "loadSeconds": 0.0997689962387085,
+      "mode": "json-decode",
+      "outputBytes": 1166321718,
+      "scopeCount": 0,
+      "selectedCount": 3142,
+      "writeSeconds": 0,
+      "label": "consumer-2-json-decode",
+      "peakRSSBytes": 4164796416,
+      "processSeconds": 3.840633500000024,
+      "loadAverage": [
+        26.80615234375,
+        57.7548828125,
+        61.53466796875
+      ]
+    },
+    {
+      "codecSeconds": 6.583395004272461,
+      "decodeSeconds": 3.016759991645813,
+      "encodeSeconds": 3.212878108024597,
+      "inputBytes": 1166321718,
+      "loadSeconds": 0.09831690788269043,
+      "mode": "json-encode",
+      "outputBytes": 1015015284,
+      "scopeCount": 0,
+      "selectedCount": 3142,
+      "writeSeconds": 0.35375499725341797,
+      "label": "consumer-2-json-encode",
+      "peakRSSBytes": 6137298944,
+      "processSeconds": 7.610221791000015,
+      "loadAverage": [
+        24.8994140625,
+        56.845703125,
+        61.19140625
+      ]
+    },
+    {
+      "codecSeconds": 13.744421005249023,
+      "decodeSeconds": 5.220662951469421,
+      "encodeSeconds": 8.393067955970764,
+      "inputBytes": 1166321718,
+      "loadSeconds": 0.10582208633422852,
+      "mode": "archive-encode",
+      "outputBytes": 252077388,
+      "scopeCount": 0,
+      "selectedCount": 3142,
+      "writeSeconds": 0.13068604469299316,
+      "label": "consumer-2-archive-encode",
+      "peakRSSBytes": 3734716416,
+      "processSeconds": 15.654377334000003,
+      "loadAverage": [
+        23.1455078125,
+        55.95166015625,
+        60.85009765625
+      ]
+    },
+    {
+      "codecSeconds": 2.2038259506225586,
+      "decodeSeconds": 2.203819990158081,
+      "encodeSeconds": 0,
+      "inputBytes": 252077388,
+      "loadSeconds": 0.03745901584625244,
+      "mode": "archive-decode",
+      "outputBytes": 252077388,
+      "scopeCount": 0,
+      "selectedCount": 3142,
+      "writeSeconds": 0,
+      "label": "consumer-2-archive-decode",
+      "peakRSSBytes": 1723072512,
+      "processSeconds": 50.22964020899997,
+      "loadAverage": [
+        52.228515625,
+        60.2353515625,
+        62.25927734375
+      ]
+    },
+    {
+      "codecSeconds": 4.7915040254592896,
+      "decodeSeconds": 2.1773890256881714,
+      "encodeSeconds": 2.417279005050659,
+      "inputBytes": 252077388,
+      "loadSeconds": 0.021605968475341797,
+      "mode": "json-encode",
+      "outputBytes": 1015015284,
+      "scopeCount": 0,
+      "selectedCount": 3142,
+      "writeSeconds": 0.19683408737182617,
+      "label": "consumer-resolve",
+      "peakRSSBytes": 3693248512,
+      "processSeconds": 6.42573225000001,
+      "loadAverage": [
+        25.78857421875,
+        51.8212890625,
+        59.02783203125
+      ]
+    }
+  ],
+  "parity": {
+    "generated-1024-parity": {
+      "input": "/private/tmp/sti-finish-validation/report-benchmark/generated-1024.json",
+      "inputSHA256": "bac5c29bae52f133c2a14f333c295f42637514e2859530347e526b994c8249c9",
+      "archiveSHA256": "38bd3663548db7277831f4c2b5da58587404fb581dd664c64410662148ac9ea2",
+      "canonicalSHA256": "bac5c29bae52f133c2a14f333c295f42637514e2859530347e526b994c8249c9",
+      "restoredSHA256": "bac5c29bae52f133c2a14f333c295f42637514e2859530347e526b994c8249c9"
+    },
+    "generated-256-parity": {
+      "input": "/private/tmp/sti-finish-validation/report-benchmark/generated-256.json",
+      "inputSHA256": "1602038eaf5689b54a4523ea87a74b5ff7cc9874e9bcb2af0e2a9f57440ef4c0",
+      "archiveSHA256": "b7e1746ce20fefea25f414bf5ecf11d8f189fd58d02a844d59218d6a3bca10d5",
+      "canonicalSHA256": "1602038eaf5689b54a4523ea87a74b5ff7cc9874e9bcb2af0e2a9f57440ef4c0",
+      "restoredSHA256": "1602038eaf5689b54a4523ea87a74b5ff7cc9874e9bcb2af0e2a9f57440ef4c0"
+    },
+    "consumer-parity": {
+      "input": "/private/tmp/coc-selection-dec16-125/impact.json",
+      "inputSHA256": "d2eda9504befd56ffe3d95baa1d1fa53d944324de24d878a24e99e90002a4775",
+      "archiveSHA256": "7bc38ae2b096560f752121a7e6ad127c8b5ce69bb8412890a9c6ad16e6c5ecf9",
+      "canonicalSHA256": "688031fd16ef2ae6db4c8621352b5d41dd5b78cfd6b4a2259dbc89bbf7ad3a43",
+      "restoredSHA256": "688031fd16ef2ae6db4c8621352b5d41dd5b78cfd6b4a2259dbc89bbf7ad3a43"
+    },
+    "generated-64-parity": {
+      "input": "/private/tmp/sti-finish-validation/report-benchmark/generated-64.json",
+      "inputSHA256": "7aa13824ef2b459a09522167d5dc50ce89d90a7026e612597544485f9fb6ef5b",
+      "archiveSHA256": "03bed2a32e28a3ed091a755cdf98ec6e44a552a3e23241f1fe1286580a48641d",
+      "canonicalSHA256": "7aa13824ef2b459a09522167d5dc50ce89d90a7026e612597544485f9fb6ef5b",
+      "restoredSHA256": "7aa13824ef2b459a09522167d5dc50ce89d90a7026e612597544485f9fb6ef5b"
+    }
+  }
+}
