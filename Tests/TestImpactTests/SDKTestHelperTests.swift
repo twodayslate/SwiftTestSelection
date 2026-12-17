@@ -44,7 +44,7 @@ import XCTest
 func evaluate(_ predicate: () -> Bool) -> Bool { predicate() }
 """
 
-@Test(arguments: ["nilObject", "usedObject", "formatNil", "plain", "storedMethod", "escapingCall", "storedPredicate", "mutation", "dynamic", "lifecycle", "removedCall", "localFunction", "escapingLocal", "overload", "inherited", "throwing", "mixedQueries", "sameLineQueries", "escapedQueries", "nonthrowingPredicate", "nonthrowingPredicateNestedError"])
+@Test(arguments: ["nestedWait", "nestedElementWait", "nestedEvaluation", "nilObject", "usedObject", "formatNil", "plain", "storedMethod", "escapingCall", "storedPredicate", "mutation", "dynamic", "lifecycle", "removedCall", "localFunction", "escapingLocal", "overload", "inherited", "throwing", "mixedQueries", "sameLineQueries", "escapedQueries", "nonthrowingPredicate", "nonthrowingPredicateNestedError"])
 func compiledSDKQueryHelperBoundary(safety: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("sdk-query-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -52,6 +52,21 @@ func compiledSDKQueryHelperBoundary(safety: String) throws {
     var before = oldSDKQuery, after = newSDKQuery, callers = sdkQueryCallers
     let beforeCallers = callers
     switch safety {
+    case "nestedWait", "nestedElementWait", "nestedEvaluation":
+        before = newSDKQuery
+        let body = switch safety {
+        case "nestedWait": "XCTWaiter.wait(for: [ready], timeout: timeout) == .completed"
+        case "nestedElementWait": "self.exists && !self.waitForExistence(timeout: timeout)"
+        default: "inner.evaluate(with: nil)"
+        }
+        let setup = safety == "nestedElementWait" ? "" : """
+        let inner = NSPredicate { _, _ in self.exists && self.value as? String == expected }
+        \(safety == "nestedWait" ? "let ready = XCTNSPredicateExpectation(predicate: inner, object: nil)" : "")
+        """
+        after = after.replacingOccurrences(of: "let matches = NSPredicate { _, _ in self.exists && self.value as? String == expected }",
+            with: "\(setup)\nlet matches = NSPredicate { _, _ in \(body) }")
+            .replacingOccurrences(of: "with: self", with: "with: nil")
+            .replacingOccurrences(of: "object: self", with: "object: nil")
     case "nilObject", "usedObject", "formatNil":
         before = newSDKQuery
         after = after.replacingOccurrences(of: "with: self", with: "with: nil")

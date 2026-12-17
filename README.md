@@ -744,7 +744,9 @@ LLVM compilation cache under DerivedData. Keep that cache with the retained
 products for verification. Missing objects, conflicting jobs and module bytes
 that disagree with cache results cannot establish a complete import inventory.
 If a complete CAS capture loses required evidence during publication, the
-bundle remains incomplete. Partial primary coverage still allows module
+bundle remains incomplete. If a missing plugin contract or another helper
+input prevents narrowing, publication can still succeed after independent
+CAS verification. Partial primary coverage still allows module
 replay for analysis. A replayed module with an incomplete CAS inventory
 cannot supply helper proofs or pass retained execution verification.
 Custom CAS plugins are unsupported. See [validation and limits](Documentation/DecemberOpenIssues.md).

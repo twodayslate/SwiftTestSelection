@@ -8,7 +8,9 @@ import Testing
 #if os(macOS)
 @Test func capturedCASImportMap() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
-    let store = root.appendingPathComponent("CompilationCache.noindex/builtin")
+    let bundle = try RetainedXcodeBuild.create(at: root.appendingPathComponent("bundle"), cache: root.appendingPathComponent("cache"))
+    let derived = bundle.appendingPathComponent("DerivedData")
+    let store = derived.appendingPathComponent("CompilationCache.noindex/builtin")
     try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let compiler = try CommandRunner.run("xcrun", ["--find", "swiftc"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -20,9 +22,9 @@ import Testing
         $0.contains("-primary-file") && $0.contains("-explicit-swift-module-map-file")
     })
     let args = try XcodeSourceFileList.parse(line)
-    let map = try #require(try CASImportMap(arguments: args, compiler: compiler, derived: root))
-    #expect(throws: ImpactError.self) { try CASImportMap(arguments: args + ["-cas-path", "/other"], compiler: compiler, derived: root) }
-    #expect(throws: ImpactError.self) { try CASImportMap(arguments: args + ["-explicit-swift-module-map-file", map.id], compiler: compiler, derived: root) }
+    let map = try #require(try CASImportMap(arguments: args, compiler: compiler, derived: derived))
+    #expect(throws: ImpactError.self) { try CASImportMap(arguments: args + ["-cas-path", "/other"], compiler: compiler, derived: derived) }
+    #expect(throws: ImpactError.self) { try CASImportMap(arguments: args + ["-explicit-swift-module-map-file", map.id], compiler: compiler, derived: derived) }
     let reader = try CASImportMap.Reader(map)
     let entries = try #require(JSONSerialization.jsonObject(with: reader.blob(map.id)) as? [[String: Any]])
     let list = root.appendingPathComponent("Example.SwiftFileList")
@@ -54,11 +56,43 @@ import Testing
     #expect(throws: ImpactError.self) { try altered.verifyCAS() }
     #expect(throws: ImpactError.self) { try reader.blob("llvmcas://" + String(repeating: "0", count: 64)) }
     #expect(throws: ImpactError.self) { try reader.blob("llvmcas://invalid") }
+    // A plugin without a contract disables helper proofs. The retained
+    // build still requires authentic maps and module outputs.
+    let directory = derived.appendingPathComponent("Build/Products")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let plist: [String: Any] = ["__xctestrun_metadata__": ["FormatVersion": 2], "TestPlan": ["Name": "All"],
+        "TestConfigurations": [["TestTargets": [["TestBundlePath": "__TESTROOT__/Test.xctest"]]]]]
+    try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: directory.appendingPathComponent("All.xctestrun"))
+    try Data("binary".utf8).write(to: directory.appendingPathComponent("Test.xctest"))
+    let logFile = bundle.appendingPathComponent("build.log"), settings = Data("[]".utf8)
+    try Data((cachedLog + " -load-plugin-executable /tmp/Macros#Macros").utf8).write(to: logFile)
+    capture.buildSeal = (directory, try ArtifactFiles.manifest(at: directory), try ArtifactFiles.digest(logFile), XcodeGraphCache.digest(settings))
+    var graph = XcodeTestGraph(targets: [], tests: [])
+    func publish() throws -> URL {
+        try RetainedXcodeBuild.publish(graph: &graph, revision: "head", context: ["testPlan": "All"], toolchain: "swift",
+            workspace: bundle, settings: settings, inputIdentity: [:], capture: capture)
+    }
     let disk = root.appendingPathComponent("Example-dependencies-1.json")
     try JSONSerialization.data(withJSONObject: entries.map { $0.filter { !$0.key.hasSuffix("CacheKey") } }).write(to: disk)
     #expect(try HelperBindingBuildEvidence.compilerInputs(log: log, source: root).1 == imports)
     #expect(throws: ImpactError.self) { try HelperBindingBuildEvidence.compilerInputs(log: cachedLog, source: root, captured: capture) }
+    #expect(throws: ImpactError.self) { try publish() }
+    #expect(FileManager.default.fileExists(atPath: bundle.appendingPathComponent("state").path))
+    try FileManager.default.removeItem(at: disk)
+    let file = try publish()
+    let retained = try #require(try RetainedXcodeBuild.load(from: file).buildArtifact)
+    #expect(retained.helperBindingBuildFailure?.contains("macro plugin boundary") == true)
+    #expect(retained.helperBindingBuild == nil)
+    #expect(retained.helperBindingInputs == nil)
+    try retained.verifyCAS()
+    var mismatched = retained
+    mismatched.buildLogDigest = "changed"
+    #expect(throws: ImpactError.self) { try mismatched.verifyCAS() }
+    mismatched = retained
+    mismatched.requiredCASMaps = nil
+    #expect(throws: ImpactError.self) { try mismatched.verifyCAS() }
     try FileManager.default.removeItem(at: store)
     #expect(throws: ImpactError.self) { try restored.verifyCAS() }
+    #expect(throws: ImpactError.self) { try retained.verifyCAS() }
 }
 #endif

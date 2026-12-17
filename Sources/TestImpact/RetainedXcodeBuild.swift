@@ -61,7 +61,6 @@ enum RetainedXcodeBuild {
         graph.buildArtifact = XcodeBuildArtifact(revision: revision, context: context, toolchain: toolchain,
             buildLogDigest: logDigest, buildSettingsDigest: settingsDigest,
             productsDirectory: products.path, xctestrun: runs[0].lastPathComponent, products: productManifest)
-        graph.buildArtifact?.requiredCASMaps = capture?.requiredCASMaps
         graph.buildArtifact?.simulatorRuntimes = inputIdentity["simulatorRuntimes"]
         if let headOnlyEvidence {
             guard headOnlyEvidence.matches(graph.buildArtifact!) else { throw ImpactError("Head-only audit does not match retained build inputs") }
@@ -69,17 +68,11 @@ enum RetainedXcodeBuild {
         }
         graph.buildArtifact?.helperFormattingBuild = try? .capture(log: Data(contentsOf: logFile), settings: settings,
             source: workspace.appendingPathComponent("source"), derived: workspace.appendingPathComponent("DerivedData"), captured: capture)
-        do {
-            let log = try String(contentsOf: logFile, encoding: .utf8)
-            let source = workspace.appendingPathComponent("source")
-            let clang = XcodeResourceInputs.ClangImporter(derived: workspace.appendingPathComponent("DerivedData"))
-            let evidence = try HelperBindingBuildEvidence.capture(log: log, source: source,
-                sourceInputs: ArtifactFiles.sourceInputs(log: log, directory: source), artifact: graph.buildArtifact!,
-                captured: capture,
-                inspectClangImports: clang.record)
+        let clang = XcodeResourceInputs.ClangImporter(derived: workspace.appendingPathComponent("DerivedData"))
+        try graph.buildArtifact?.captureBindingInputs(log: String(decoding: Data(contentsOf: logFile), as: UTF8.self),
+            source: workspace.appendingPathComponent("source"), captured: capture, inspectClangImports: clang.record)
+        if let evidence = graph.buildArtifact?.helperBindingBuild {
             graph.buildArtifact?.headOnlyBuildEvidence?.hasOnlySystemClangInputs = clang.onlySystemInputs
-            graph.buildArtifact?.helperBindingBuild = evidence
-            graph.buildArtifact?.helperBindingInputs = evidence.fingerprint
             if let capture, capture.diagnostics.isEmpty, let headOnlyEvidence, headOnlyEvidence.uncertainty == nil {
                 let uiModules = Set(graph.targets.filter(\.isUITest).compactMap { graph.modules[$0.name] })
                 let modules = Set(graph.sources.compactMap { key, snapshot -> String? in
@@ -93,14 +86,6 @@ enum RetainedXcodeBuild {
                     graph.buildArtifact?.macroDeclarations = try? CompilerMacroDeclarations.capture(modules: modules, sil: capture, build: evidence)
                 }
             }
-        } catch {
-            // A complete capture losing its CAS objects during publication
-            // must leave the bundle incomplete. Partial captures still yield
-            // a diagnostic graph after replay, with execution gated separately.
-            if let capture, !capture.casMaps.isEmpty, capture.replayCASMaps.isEmpty {
-                throw ImpactError("Cannot seal required CAS inputs: \(error)")
-            }
-            graph.buildArtifact?.helperBindingBuildFailure = String(describing: error)
         }
         let graphFile = workspace.appendingPathComponent("head-graph.json")
         // Keep the public bundle path stable; GraphArchive detects compact and

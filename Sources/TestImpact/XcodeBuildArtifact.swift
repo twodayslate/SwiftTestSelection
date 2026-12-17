@@ -30,12 +30,35 @@ public struct XcodeBuildArtifact: Codable, Sendable {
     var macroDeclarations: CompilerMacroDeclarations? = nil
     // Independent of helper evidence collection. A failed collection must
     // never make a CAS build indistinguishable from a disk-only build.
+    var casSeal: HelperBindingBuildEvidence.CASSeal? = nil
     var requiredCASMaps: [String: CASImportMap]? = nil
     public var helperBindingBuildFailure: String? = nil
     public var headOnlyBuildEvidence: HeadOnlyBuildEvidence? = nil
     public var helperBindingBuild: HelperBindingBuildEvidence? = nil
     public var helperBindingInputs: String? = nil
     public var helperFormattingBuild: HelperFormattingBuildEvidence? = nil
+
+    mutating func captureBindingInputs(log: String, source: URL, sourceInputs: [String: String]? = nil,
+                                       captured: CapturedSIL?, inspectClangImports: ((String, [String], [[String: Any]]) -> Void)? = nil) throws {
+        requiredCASMaps = captured?.requiredCASMaps
+        var snapshot: [String: String]?
+        do {
+            let inputs = try sourceInputs ?? ArtifactFiles.sourceInputs(log: log, directory: source)
+            snapshot = inputs
+            let evidence = try HelperBindingBuildEvidence.capture(log: log, source: source, sourceInputs: inputs,
+                artifact: self, captured: captured, inspectClangImports: inspectClangImports)
+            helperBindingBuild = evidence
+            helperBindingInputs = evidence.fingerprint
+        } catch {
+            helperBindingBuildFailure = String(describing: error)
+            // Unsupported helper inputs disable narrowing. Complete CAS jobs
+            // still require authentication before publication.
+            if let captured, !captured.casMaps.isEmpty, captured.replayCASMaps.isEmpty {
+                guard let snapshot else { throw error }
+                casSeal = try .init(log: log, source: source, sourceInputs: snapshot, artifact: self, captured: captured)
+            }
+        }
+    }
 }
 
 /// Inputs from one successful build-for-testing invocation, kept at their original
@@ -142,16 +165,9 @@ extension XcodeAnalysis {
         graph.buildArtifact = XcodeBuildArtifact(revision: revision, context: context, toolchain: toolchain,
             buildLogDigest: logDigest, buildSettingsDigest: settingsDigest,
             productsDirectory: products.path, xctestrun: inputs.xctestrun.lastPathComponent, products: fingerprints)
-        graph.buildArtifact?.requiredCASMaps = captured?.requiredCASMaps
         graph.buildArtifact?.simulatorRuntimes = try ArtifactFiles.runtimeFingerprint(options: options, at: root)
         graph.buildArtifact?.helperFormattingBuild = try? .capture(log: Data(log.utf8), settings: data, source: root, derived: inputs.derivedData, captured: captured)
-        do {
-            let evidence = try HelperBindingBuildEvidence.capture(log: log, source: root, sourceInputs: sourceInputs, artifact: graph.buildArtifact!, captured: captured)
-            graph.buildArtifact?.helperBindingBuild = evidence
-            graph.buildArtifact?.helperBindingInputs = evidence.fingerprint
-        } catch {
-            graph.buildArtifact?.helperBindingBuildFailure = String(describing: error)
-        }
+        try graph.buildArtifact?.captureBindingInputs(log: log, source: root, sourceInputs: sourceInputs, captured: captured)
         return graph
     }
 

@@ -10,9 +10,8 @@ public struct SDKTestHelperSyntax: Codable, Sendable {
     public var name: String
     public var blocker: String?
     public var queriedMembers: Set<String> = []
-    // Version 5 also proves the import boundary of enclosing assertion/operator
-    // calls. Version 4's lexical shadow checks could miss external overloads.
-    static let currentVersion = 5
+    // Earlier proofs could count waits inside a predicate callback.
+    static let currentVersion = 6
     static let trustedModules: Set<String> = ["XCTest", "Foundation", "Swift"]
     // UIKit/CoreGraphics are allowed in callers for UI and geometry types,
     // not in the helper query body.
@@ -157,11 +156,11 @@ public struct SDKTestHelperSyntax: Codable, Sendable {
                           closure.signature?.parameterClause?.tokens(viewMode: .sourceAccurate).map(\.text) == ["_", ",", "_"],
                           closure.statements.count == 1, let statement = closure.statements.first else { return false }
                     let value = statement.item.as(ExprSyntax.self) ?? statement.item.as(ReturnStmtSyntax.self)?.expression
-                    return value.map(query) ?? false
+                    return value.map { query($0, allowCalls: false) } ?? false
                 }
                 guard arguments(call, ["format", nil]), let format = call.arguments.first?.expression.trimmedDescription,
                       ["\"value == %@\"", "\"value != %@\""].contains(format), let value = call.arguments.last?.expression else { return false }
-                return query(value)
+                return query(value, allowCalls: false)
             }
             // Only a named block that passed the two-wildcard query proof
             // ignores its object. Format predicates inspect the supplied object.
@@ -169,7 +168,7 @@ public struct SDKTestHelperSyntax: Codable, Sendable {
                 (value == .predicate || value == .ignoringObject) &&
                     (isSelf(object) || (value == .ignoringObject && object.is(NilLiteralExprSyntax.self)))
             }
-            func query(_ expression: ExprSyntax) -> Bool {
+            func query(_ expression: ExprSyntax, allowCalls: Bool = true) -> Bool {
                 if let name = expression.as(DeclReferenceExprSyntax.self)?.baseName.text {
                     return ["self", "exists", "value", "isEnabled", "isHittable", "isSelected"].contains(name) ||
                         locals[name].map { [.string, .number, .boolean].contains($0) } == true
@@ -180,11 +179,12 @@ public struct SDKTestHelperSyntax: Codable, Sendable {
                     if member.base == nil { return member.declName.baseName.text == "completed" }
                     return member.base.map(isSelf) == true && ["exists", "value", "isEnabled", "isHittable", "isSelected"].contains(member.declName.baseName.text)
                 }
-                if let prefix = expression.as(PrefixOperatorExprSyntax.self) { return prefix.operator.text == "!" && query(prefix.expression) }
-                if let sequence = expression.as(SequenceExprSyntax.self) { return sequence.elements.allSatisfy(query) }
+                if let prefix = expression.as(PrefixOperatorExprSyntax.self) { return prefix.operator.text == "!" && query(prefix.expression, allowCalls: allowCalls) }
+                if let sequence = expression.as(SequenceExprSyntax.self) { return sequence.elements.allSatisfy { query($0, allowCalls: allowCalls) } }
                 if let op = expression.as(BinaryOperatorExprSyntax.self) { return ["==", "!=", "&&", "||"].contains(op.operator.text) }
                 if let cast = expression.as(UnresolvedAsExprSyntax.self) { return cast.questionOrExclamationMark?.text == "?" }
                 if let type = expression.as(TypeExprSyntax.self) { return type.type.trimmedDescription == "String" }
+                guard allowCalls else { return false }
                 if let call = expression.as(FunctionCallExprSyntax.self) {
                     let bare = call.calledExpression.as(DeclReferenceExprSyntax.self)?.baseName.text
                     let member = call.calledExpression.as(MemberAccessExprSyntax.self)
