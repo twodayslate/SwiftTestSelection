@@ -20,7 +20,7 @@ struct CommandOutput {
 enum CommandRunner {
     static func run(
         _ executable: String, _ arguments: [String], at directory: URL,
-        input: Data? = nil, allowFailure: Bool = false, combinedLog: URL? = nil
+        input: Data? = nil, allowFailure: Bool = false, combinedLog: URL? = nil, waitForTerminationSignal: Bool = false
     ) throws -> CommandOutput {
         let fm = FileManager.default
         let temporary = fm.temporaryDirectory.appendingPathComponent("swift-test-impact-process-\(UUID().uuidString)")
@@ -47,8 +47,17 @@ enum CommandRunner {
         process.standardOutput = out
         process.standardError = err
         process.standardInput = stdin
-        try process.run()
-        process.waitUntilExit()
+        // Hundreds of short-lived CAS reads otherwise each pay the main
+        // run loop polling interval. Both outputs are file backed.
+        if waitForTerminationSignal {
+            let completed = DispatchSemaphore(value: 0)
+            process.terminationHandler = { _ in completed.signal() }
+            try process.run()
+            completed.wait()
+        } else {
+            try process.run()
+            process.waitUntilExit()
+        }
         let result = CommandOutput(
             status: process.terminationStatus, stdout: try Data(contentsOf: outURL), stderr: combinedLog == nil ? try Data(contentsOf: errURL) : Data()
         )

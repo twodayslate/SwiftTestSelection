@@ -1805,3 +1805,29 @@ private func verifyDiscoveryEdit(scenario: String) throws {
     #expect(registered([getter, "factory", "other"]) == nil)
     #expect(registered(["factory"], beforeStore: [getter]) == nil)
 }
+
+@Test func documentedSuiteRetainsCustomScopeUncertainty() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let compiler = try CommandRunner.run("xcrun", ["--find", "swiftc"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let plugins = URL(fileURLWithPath: compiler).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib/swift/host/plugins/testing")
+    let tests = ["Core/Plain/read()", "Core/Scoped/read()", "Core/Plain/values(_:)"]
+    let graph = try boundaryGraph(["Tests.swift": """
+        import Testing
+        struct Marker: SuiteTrait { var isRecursive: Bool { true } }
+        /// Documentation only.
+        @Suite struct Plain {
+            @Test func read() {}
+            @Test(arguments: [1, 2]) func values(_ number: Int) {}
+        }
+        /// Documentation plus a custom trait.
+        @Suite(Marker()) struct Scoped { @Test func read() {} }
+        """], tests: tests, root: root, compilerArguments: ["-plugin-path", plugins.path], module: "Core", target: "Core", allowTestDiagnostics: true, compiler: compiler)
+    let diagnostics = try #require(graph.dependencies?.testDiagnostics)
+    // Discovery of the other suite is still process-wide. Only the
+    // documented member's trait callback uncertainty can be discharged.
+    #expect(diagnostics[tests[0]] == [SwiftTestingDiscoveryRoots.unresolvedEffects])
+    #expect(diagnostics[tests[1]]?.contains(SwiftTestingDiscoveryRoots.traitRuntimeEvidence) == true)
+    #expect(diagnostics[tests[2]]?.contains(SwiftTestingDiscoveryRoots.runtimeEvidence) == true)
+}

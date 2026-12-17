@@ -224,6 +224,12 @@ extension XcodeAnalysis {
         guard try artifact.toolchain == ArtifactFiles.toolchain(at: root) else {
             throw ImpactError("Execution toolchain differs from the captured build.")
         }
+        if let binding = artifact.helperBindingBuild, binding.casEvidence != nil {
+            guard binding.matches(artifact), binding.fingerprint == artifact.helperBindingInputs else {
+                throw ImpactError("CAS evidence does not match the captured build")
+            }
+            try binding.verifyCAS()
+        }
         if let expected = artifact.simulatorRuntimes,
            try expected != ArtifactFiles.runtimeFingerprint(options: options, at: root) {
             throw ImpactError("Simulator runtimes differ from the captured build; build and select again.")

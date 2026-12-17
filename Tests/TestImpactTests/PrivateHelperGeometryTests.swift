@@ -49,3 +49,70 @@ func compiledGeometryHelperRetainsValueAndMemberBindingChecks(type: String) thro
     #expect(unsupported?.privateTestHelper == nil)
     #expect(unsupported?.privateTestHelperBlocker?.contains("Callback passed to waitForAllConditions at line 6") == true)
 }
+
+@Test(arguments: ["previous = frame", "self.shared = frame", "global = frame", "escape { previous = frame }", "Task { previous = frame }"])
+func boundedWaitDoesNotProvePredicateOwnership(effect: String) {
+    let source = """
+    import XCTest
+    @MainActor final class Suite: XCTestCase {
+        private func open(in app: XCUIApplication) {
+            let title = app.buttons["row"]
+            var previous: CGRect?
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard title.exists, title.isHittable else { return false }
+                let frame = title.frame
+                defer { \(effect) }
+                return !frame.isEmpty && frame == previous
+            }, object: nil)
+            guard XCTWaiter.wait(for: [ready], timeout: 10) == .completed else { return XCTFail() }
+            title.tap()
+        }
+    }
+    """
+    let helper = SwiftSourceSnapshot.parse(source, path: "UI.swift", module: "UI").units.first { $0.helperCallableName == "open" }
+    #expect(helper?.privateTestHelper == nil)
+    #expect(helper?.privateTestHelperBlocker?.contains("executor and exclusive ownership") == true)
+}
+
+@Test func compiledPredicateScratchRetainsAllCallers() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let text = """
+    import XCTest
+    @MainActor final class Suite: XCTestCase {
+        func testDirect() { open(in: XCUIApplication()) }
+        func testWrapper() { wrapper() }
+        func testUnrelated() { XCTAssertTrue(true) }
+        private func wrapper() { open(in: XCUIApplication()) }
+        private func open(in app: XCUIApplication) {
+            let title = app.buttons["row"]
+            var previousFrame: CGRect?
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard title.exists, title.isHittable else { return false }
+                let frame = title.frame
+                defer { previousFrame = frame }
+                return !frame.isEmpty && frame == previousFrame
+            }, object: nil)
+            guard XCTWaiter.wait(for: [ready], timeout: 10) == .completed else { return XCTFail() }
+            title.tap()
+        }
+    }
+    """
+    let tests = ["UI/Suite/testDirect()", "UI/Suite/testWrapper()", "UI/Suite/testUnrelated()"]
+    let head = try boundaryGraph(["UI.swift": text], tests: tests, root: root)
+    func select(_ before: String) -> ImpactReport {
+        let base = SwiftSourceSnapshot.parse(before, path: "UI.swift", module: "UI")
+        return XcodeHeadOnlySelector.select(current: head, source: .init(base: ["UI:UI.swift": base]),
+            changes: [.init(path: "UI.swift")], baseRevision: "base")
+    }
+    // The issue concerns a newly introduced helper. A surviving helper
+    // with a timeout edit independently retains ordinary compiler callers.
+    let old = text.components(separatedBy: "    private func open(")[0]
+        .replacingOccurrences(of: "open(in: XCUIApplication())", with: "XCTAssertTrue(true)") + "}"
+    let added = select(old)
+    #expect(added.selectedTests == tests.sorted())
+    #expect(added.diagnostics.contains { $0.message.contains("executor and exclusive ownership") })
+    let edited = select(text.replacingOccurrences(of: "timeout: 10", with: "timeout: 5"))
+    #expect(edited.selectedTests == tests.prefix(2).sorted())
+}

@@ -6,6 +6,7 @@ import Foundation
 /// dependency scan, compiler replay, base build, or inferred import ownership.
 public struct HelperBindingBuildEvidence: Codable, Sendable {
     public var version = 2
+    var casEvidence: CASImportEvidence? = nil
     public var sourceInputs: String
     public var inputFiles: [String: String]
     public var importedModules: [String: [String]]
@@ -28,11 +29,11 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
             throw ImpactError("Binding-review compiler log does not match the captured artifact")
         }
         try captured?.validateFiles()
-        let (files, imported) = try compilerInputs(log: log, source: source, captured: captured, inspectClangImports: inspectClangImports)
+        let (files, imported, cas) = try compilerInputs(log: log, source: source, captured: captured, inspectClangImports: inspectClangImports)
         guard try sourceInputs == ArtifactFiles.sourceInputs(log: log, directory: source) else {
             throw ImpactError("Compiler source input bytes changed during binding evidence capture")
         }
-        return .init(sourceInputs: try XcodeGraphCache.key(sourceInputs), inputFiles: files, importedModules: imported,
+        return .init(casEvidence: cas, sourceInputs: try XcodeGraphCache.key(sourceInputs), inputFiles: files, importedModules: imported,
             buildLogDigest: artifact.buildLogDigest, buildSettingsDigest: artifact.buildSettingsDigest,
             productsDigest: try XcodeGraphCache.key(artifact.products))
     }
@@ -41,7 +42,9 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
     /// dependency scan. Fresh extraction validates these independently of reuse.
     static func compilerInputs(log: String, source: URL,
                                captured: CapturedSIL? = nil,
-                               inspectClangImports: ((String, [String], [[String: Any]]) -> Void)? = nil) throws -> ([String: String], [String: [String]]) {
+                               inspectClangImports: ((String, [String], [[String: Any]]) -> Void)? = nil) throws -> ([String: String], [String: [String]], CASImportEvidence?) {
+        var cas = CASImportEvidence()
+        var reader: CASImportMap.Reader?
         var files: [String: String] = [:], imported: [String: [String]] = [:], invocations: [String: [String]] = [:]
         func record(_ file: URL) throws {
             let path = file.standardizedFileURL.resolvingSymlinksInPath().path
@@ -152,19 +155,48 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
             let list = lists.first!
             let maps = try FileManager.default.contentsOfDirectory(at: list.deletingLastPathComponent(), includingPropertiesForKeys: nil)
                 .filter { $0.lastPathComponent.hasPrefix(module + "-dependencies-") && $0.pathExtension == "json" }
-            guard maps.count == 1, let map = maps.first,
-                  let entries = try JSONSerialization.jsonObject(with: Data(contentsOf: map)) as? [[String: Any]], !entries.isEmpty else {
-                throw ImpactError("Missing unique explicit import map for " + module)
+            let data: Data
+            let casMap = captured?.casMaps[module]
+            if let casMap {
+                guard maps.isEmpty, casMap.matchesDriver(operands) else { throw ImpactError("Conflicting compiler or explicit maps for " + module) }
+                if reader == nil { reader = try CASImportMap.Reader(casMap) }
+                guard let active = reader, active.store.path == casMap.store else { throw ImpactError("Conflicting CAS stores") }
+                try record(URL(fileURLWithPath: active.tool))
+                data = try active.blob(casMap.id)
+                cas.maps[module] = casMap
+            } else {
+                guard maps.count == 1, let map = maps.first else { throw ImpactError("Missing unique explicit import map for " + module) }
+                try record(map)
+                data = try Data(contentsOf: map)
             }
-            try record(map)
+            guard let entries = try JSONSerialization.jsonObject(with: data) as? [[String: Any]], !entries.isEmpty else {
+                throw ImpactError("Invalid explicit import map for " + module)
+            }
+            var fields: Set<String> = ["moduleName", "modulePath", "isFramework", "clangModulePath", "clangModuleMapPath", "isBridgingHeaderDependency"]
+            if casMap != nil { fields.formUnion(["moduleCacheKey", "clangModuleCacheKey"]) }
             var names = Set<String>()
             for entry in entries {
-                guard Set(entry.keys).isSubset(of: ["moduleName", "modulePath", "isFramework", "clangModulePath", "clangModuleMapPath", "isBridgingHeaderDependency"]),
+                guard Set(entry.keys).isSubset(of: fields),
                       let name = entry["moduleName"] as? String, !name.isEmpty,
                       entry["modulePath"] is String || entry["clangModulePath"] is String else {
                     throw ImpactError("Incomplete or unsupported import record for " + module)
                 }
                 names.insert(name)
+                if casMap != nil {
+                    let swift = entry["modulePath"] != nil
+                    guard swift != (entry["clangModulePath"] != nil),
+                          entry[swift ? "clangModuleCacheKey" : "moduleCacheKey"] == nil,
+                          let key = entry[swift ? "moduleCacheKey" : "clangModuleCacheKey"] as? String,
+                          let path = entry[swift ? "modulePath" : "clangModulePath"] as? String, path.hasPrefix("/") else {
+                        throw ImpactError("Incomplete cached module record for " + name)
+                    }
+                    let file = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+                    try record(file)
+                    guard let digest = files[file.path], let result = try reader?.authenticate(key, digest: digest) else {
+                        throw ImpactError("Missing cached compiler input for " + name)
+                    }
+                    cas.outputs[key] = .init(result: result, digest: digest)
+                }
                 for key in ["modulePath", "clangModulePath", "clangModuleMapPath"] {
                     if let value = entry[key] {
                         guard let path = value as? String, path.hasPrefix("/") else { throw ImpactError("Invalid explicit import path") }
@@ -185,6 +217,7 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
                 : try ArtifactFiles.digest(URL(fileURLWithPath: path))
             guard current == digest else { throw ImpactError("Binding-review input changed: " + path) }
         }
-        return (files, imported)
+        guard cas.maps == (captured?.casMaps ?? [:]) else { throw ImpactError("Incomplete CAS driver inventory") }
+        return (files, imported, cas.maps.isEmpty ? nil : cas)
     }
 }

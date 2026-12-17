@@ -724,7 +724,26 @@ plan, configuration, SDK/architectures, destination, and mapping configuration.
 Retain conservative diagnostics in reports; cache reuse does not improve graph or
 mapping completeness. Validate selected runs against full runs before using a CI gate.
 
+### Compact selection reports
+
+For a large selection, pass `--format archive --output impact.sti` to
+`select`. The versioned archive shares repeated evidence across the primary
+report and its scopes. Both `run` and `verify-build` accept it via `--report`.
+Swift clients can use `try ImpactReportArchive.decode(data)` for either JSON
+or an archive. Keep `--format json` for existing JSON readers.
+
+Store the original report bytes and their digest alongside the retained graph.
+An archive checks its own payload and reference bounds. A caller that needs
+authenticity must independently bind the raw file digest to its execution
+request. Re-encoded JSON may differ in order or whitespace.
+
 ### Build-time SIL capture (opt-in)
+
+Sealed frontend jobs can reference explicit import maps in Xcode's builtin
+LLVM compilation cache under DerivedData. Keep that cache with the retained
+products for verification. Missing objects, conflicting jobs and module bytes
+that disagree with cache results cannot establish a complete import inventory.
+Custom CAS plugins are unsupported. See [validation and limits](Documentation/DecemberOpenIssues.md).
 
 Cached/retained selection can own capture for both revisions. To limit a PR job
 to one executable build, use the [cache-only baseline policy](#limit-pr-jobs-to-one-executable-build)

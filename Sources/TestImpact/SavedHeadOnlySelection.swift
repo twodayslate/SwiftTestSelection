@@ -57,9 +57,9 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
         let data = try Data(contentsOf: workspace.appendingPathComponent("build.log"))
         guard XcodeGraphCache.digest(data) == artifact.buildLogDigest, let log = String(data: data, encoding: .utf8) else { return nil }
         let clang = XcodeResourceInputs.ClangImporter(derived: workspace.appendingPathComponent("DerivedData"))
-        let (files, imports) = try HelperBindingBuildEvidence.compilerInputs(log: log, source: workspace.appendingPathComponent("source"),
+        let (files, imports, cas) = try HelperBindingBuildEvidence.compilerInputs(log: log, source: workspace.appendingPathComponent("source"),
             inspectClangImports: clang.record)
-        return files == binding.inputFiles && imports == binding.importedModules ? clang.onlySystemInputs : nil
+        return cas == binding.casEvidence && files == binding.inputFiles && imports == binding.importedModules ? clang.onlySystemInputs : nil
     }
 
     /// Older retained captures sealed the active Xcode manifest as part of

@@ -288,7 +288,11 @@ enum XcodeHeadOnlySelector {
         let uiTests = inventory.filter { uiTargets.contains(target($0)) }
         var selected = Set<String>(), ignored = Set<String>(), fullReasons = Set<String>()
         var explanations: [TestExplanation] = [], diagnostics: [SelectionDiagnostic] = []
-        var fallbackUnits: [SourceUnit] = []
+        // Many independent failures refer to the same change set. Compute the
+        // ordered proof once per set and share its immutable array storage.
+        var changeEvidence: (symbols: [String], regions: [SourceRegion])?
+        var fallbackUnits: [SourceUnit] = [] { didSet { changeEvidence = nil } }
+        let orderedInventory = inventory.sorted()
         let reviewStart = AnalysisMeasurement()
         let review = HelperFormattingContracts.validate(current: current, source: source, baseRevision: baseRevision)
         let bindings = HelperBindingContracts.validate(current: current, source: source, baseRevision: baseRevision, digestCache: digestCache)
@@ -323,11 +327,21 @@ enum XcodeHeadOnlySelector {
             guard !tests.isEmpty else { return }
             let boundary = reason.contains("runtime formatting conformances") ? evaluations.last?.encountered.last : nil
             let boundaryPath = boundary.map { [$0.helper, $0.producerSymbol, $0.assertionSymbol, $0.substitutions] } ?? path
-            var detail = SelectionFallback.explain(code: code, message: reason, units: fallbackUnits, path: boundaryPath, allTests: tests == inventory)
+            let all = tests == inventory
+            var detail = SelectionFallback.explain(code: code, message: reason, path: boundaryPath, allTests: all)
+            if changeEvidence == nil {
+                changeEvidence = (Set(fallbackUnits.map(\.key)).sorted(), fallbackUnits.map(\.region))
+            }
+            if let changeEvidence {
+                detail.changedSymbols = changeEvidence.symbols
+                detail.changedRegions = changeEvidence.regions
+            }
             detail.incompleteTestRoots = incompleteTestRoots
-            diagnostics.append(.init(fallback: detail, code: code, message: reason + " " + detail.requiredEvidence, tests: tests.sorted()))
-            include(tests, kind: "fallback", reason: reason)
-            if tests == inventory { fullReasons.insert(reason) }
+            let ordered = all ? orderedInventory : tests.sorted()
+            diagnostics.append(.init(fallback: detail, code: code, message: reason + " " + detail.requiredEvidence, tests: ordered))
+            selected.formUnion(tests)
+            explanations += ordered.map { TestExplanation(test: $0, reason: reason, revision: "head", path: [], kind: "fallback") }
+            if all { fullReasons.insert(reason) }
         }
         for (key, snapshot) in Array(current.sources) + Array(source.base) {
             for error in snapshot.helperContracts?.diagnostics ?? [] {

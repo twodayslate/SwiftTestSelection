@@ -136,16 +136,30 @@ struct CompilerMacroDeclarations: Codable, Sendable {
                 let name = URL(fileURLWithPath: $0).lastPathComponent
                 return name.hasPrefix(module + "-dependencies-") && name.hasSuffix(".json")
             }
-            guard maps.count == 1, let map = maps.first else { continue }
-            let data = try Data(contentsOf: URL(fileURLWithPath: map))
-            guard XcodeGraphCache.digest(data) == build.inputFiles[map] else { continue }
+            let map: String, data: Data
+            if let cached = build.casEvidence?.maps[module] {
+                guard maps.isEmpty, sil.casMaps[module] == cached else { continue }
+                // The interface printer runs without compilation caching.
+                // Supply the exact validated blob in its private workspace.
+                data = try CASImportMap.Reader(cached).blob(cached.id)
+                let file = directory.appendingPathComponent(UUID().uuidString + ".json")
+                try data.write(to: file, options: .atomic)
+                map = file.path
+            } else {
+                guard maps.count == 1, let path = maps.first else { continue }
+                map = path
+                data = try Data(contentsOf: URL(fileURLWithPath: map))
+                guard XcodeGraphCache.digest(data) == build.inputFiles[map] else { continue }
+            }
+            let mapDigest = XcodeGraphCache.digest(data)
             let imports = try JSONDecoder().decode([ImportedModule].self, from: data)
             guard !imports.isEmpty, imports.allSatisfy({ $0.modulePath != nil || $0.clangModulePath != nil }),
                   Set(imports.map(\.moduleName)) == Set(expected) else { continue }
             // The interface printer also reads transitive Swift and Clang modules.
-            let files = Set(imports.flatMap { [$0.modulePath, $0.clangModulePath, $0.clangModuleMapPath].compactMap { $0 } } + [map, frontend])
+            let files = Set(imports.flatMap { [$0.modulePath, $0.clangModulePath, $0.clangModuleMapPath].compactMap { $0 } } + [frontend])
             func sealedInputsMatch() throws -> Bool {
-                try files.allSatisfy { path in
+                guard try ArtifactFiles.digest(URL(fileURLWithPath: map)) == mapDigest else { return false }
+                return try files.allSatisfy { path in
                     let file = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
                     guard let expected = build.inputFiles[file.path] else { return false }
                     return try ArtifactFiles.digest(file) == expected

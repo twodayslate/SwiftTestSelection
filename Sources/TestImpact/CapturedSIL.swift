@@ -17,6 +17,7 @@ struct CapturedSIL: Sendable {
     var exportedSources: (root: URL, files: [String: String])? = nil
     var macroInputs: CapturedMacroInputs? = nil
     var pluginBinaries: [String: String] = [:]
+    var casMaps: [String: CASImportMap] = [:]
     var moduleSources: [String: [String]] = [:]
 
     var buildSeal: (productsDirectory: URL, products: [String: String], logDigest: String, settingsDigest: String)? = nil
@@ -119,6 +120,7 @@ struct CapturedSIL: Sendable {
         }
         var invalid = Set<String>(), diagnostics: [String] = []
         var pluginBinaries: [String: String] = [:]
+        var maps: [String: Set<CASImportMap?>] = [:]
         var printingArguments: [String: [String]] = [:], conflictingArguments = Set<String>()
         for (relative, digest) in seal.manifests.sorted(by: { $0.key < $1.key }) {
             let path = directory.appendingPathComponent(relative).standardizedFileURL.resolvingSymlinksInPath()
@@ -129,6 +131,7 @@ struct CapturedSIL: Sendable {
             let job = try JSONDecoder().decode(Job.self, from: Data(contentsOf: path))
             guard let i = job.arguments.firstIndex(of: "-module-name"), i + 1 < job.arguments.count else { throw ImpactError("Captured job has no module") }
             let module = job.arguments[i + 1]
+            maps[module, default: []].insert(try CASImportMap(arguments: job.arguments, compiler: job.compiler, derived: inputs.derivedData))
             if seal.macroInputs != nil {
                 let arguments = job.arguments.filter { $0 != "-Xfrontend" }
                 var loaded = Set<String>()
@@ -188,6 +191,13 @@ struct CapturedSIL: Sendable {
             }
         }
         var result = Self(modules: modules, fingerprints: fingerprints, diagnostics: diagnostics, frontendPath: directory.appendingPathComponent("wrapper/bin/swift-frontend").path, helperIdentity: seal.helperIdentity)
+        for (module, candidates) in maps {
+            guard candidates.count == 1 else { throw ImpactError("Conflicting explicit map jobs for " + module) }
+            if let map = candidates.first ?? nil {
+                guard modules[module] != nil else { throw ImpactError("Incomplete CAS module coverage for " + module) }
+                result.casMaps[module] = map
+            }
+        }
         result.compiledSourcePaths = Set(seal.inventory.values.flatMap { $0.map(canonical) })
         result.moduleSources = seal.inventory.mapValues { $0.map(canonical) }
         result.macroInputs = seal.macroInputs

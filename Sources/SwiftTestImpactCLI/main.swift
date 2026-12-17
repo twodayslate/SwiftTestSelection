@@ -38,7 +38,7 @@ USAGE
   swift-test-impact graph [--package-path PATH] [--format json|dot] [--output FILE]
   swift-test-impact graph --head-graph FILE [--format json|binary|dot] [--output FILE]
   swift-test-impact select --base REVISION [--head REVISION] [--merge-base]
-                           [--package-path PATH] [--format text|json]
+                           [--package-path PATH] [--format text|json|archive]
                            [--output FILE] [--full-suite] [--run]
   swift-test-impact graph|select --project PATH.xcodeproj | --workspace PATH.xcworkspace
                            --scheme NAME --destination DESTINATION [--test-plan NAME]
@@ -373,7 +373,7 @@ private struct Options {
         }
         if command == "select" && base == nil { throw ImpactError("select requires --base REVISION.") }
         if command == "graph" && (base != nil || run || head != nil || mergeBase || fullSuite) { throw ImpactError("Comparison, execution, and full-suite options are only valid with select.") }
-        let allowed = command == "graph" ? ["json", "dot", "binary"] : ["text", "json"]
+        let allowed = command == "graph" ? ["json", "dot", "binary"] : ["text", "json", "archive"]
         if !allowed.contains(format) { throw ImpactError("Unsupported format '\(format)' for \(command).") }
         if format == "binary" && (project == nil && workspace == nil || output == nil) { throw ImpactError("Binary graph output requires Xcode mode and --output FILE.") }
         if project != nil && workspace != nil { throw ImpactError("Choose --project or --workspace, not both.") }
@@ -718,7 +718,7 @@ if arguments.isEmpty || analyzerArguments.contains("--help") || analyzerArgument
         if let xcode = options.xcode {
             let analysis = XcodeAnalysis(options: xcode, progress: log)
             if options.command == "run" || options.command == "verify-build" {
-                let report = try JSONDecoder().decode(ImpactReport.self, from: Data(contentsOf: URL(fileURLWithPath: options.reportPath!)))
+                let report = try ImpactReportArchive.decode(Data(contentsOf: URL(fileURLWithPath: options.reportPath!)))
                 let graph = try XcodeAnalysis.executionGraph(at: URL(fileURLWithPath: options.headGraph!))
                 let products = options.testProducts.map { URL(fileURLWithPath: $0) }
                 if options.command == "run" { exit(try analysis.run(report, using: graph, productsDirectory: products)) }
@@ -766,8 +766,9 @@ if arguments.isEmpty || analyzerArguments.contains("--help") || analyzerArgument
                     report.analysisEvents = (report.analysisEvents ?? []) + [.init(phase: "savedGraphLoad", revision: headGraph.buildArtifact?.revision ?? "head",
                         seconds: graphReadSeconds, detail: "Read, decode and validate retained graph archive")]
                 }
-                let data = options.format == "json" ? try encoder.encode(report) : Data(render(report).utf8)
-                try write(data, to: options.output)
+                let data = options.format == "archive" ? try ImpactReportArchive.encode(report)
+                    : options.format == "json" ? try encoder.encode(report) : Data(render(report).utf8)
+                try write(data, to: options.output, appendNewline: options.format != "archive")
                 if options.run {
                     if let headGraph {
                         exit(try analysis.run(report, using: headGraph, productsDirectory: options.testProducts.map { URL(fileURLWithPath: $0) }))
@@ -787,8 +788,9 @@ if arguments.isEmpty || analyzerArguments.contains("--help") || analyzerArgument
         } else {
             let analysis = ImpactAnalysis(packagePath: package, progress: log)
             let report = try analysis.select(base: options.base!, head: options.head, mergeBase: options.mergeBase, fullSuite: options.fullSuite)
-            let data = options.format == "json" ? try encoder.encode(report) : Data(render(report).utf8)
-            try write(data, to: options.output)
+            let data = options.format == "archive" ? try ImpactReportArchive.encode(report)
+                : options.format == "json" ? try encoder.encode(report) : Data(render(report).utf8)
+            try write(data, to: options.output, appendNewline: options.format != "archive")
             if options.run { exit(try analysis.run(report)) }
         }
     } catch let validation as MappingValidationError {
