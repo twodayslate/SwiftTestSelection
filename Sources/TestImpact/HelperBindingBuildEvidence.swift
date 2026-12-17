@@ -43,6 +43,10 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
     static func compilerInputs(log: String, source: URL,
                                captured: CapturedSIL? = nil,
                                inspectClangImports: ((String, [String], [[String: Any]]) -> Void)? = nil) throws -> ([String: String], [String: [String]], CASImportEvidence?) {
+        if let captured, !captured.replayCASMaps.isEmpty {
+            // Never substitute a neighboring disk map for a partial CAS job.
+            throw ImpactError("Incomplete CAS module coverage for " + captured.replayCASMaps.keys.sorted().joined(separator: ", "))
+        }
         var cas = CASImportEvidence()
         var reader: CASImportMap.Reader?
         var files: [String: String] = [:], imported: [String: [String]] = [:], invocations: [String: [String]] = [:]

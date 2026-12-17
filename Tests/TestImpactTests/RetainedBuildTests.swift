@@ -77,7 +77,7 @@ func retainedBuildOwnershipAndCompletionAreExplicit(format: String) throws {
     #expect(throws: (any Error).self) { try RetainedXcodeBuild.load(from: graphFile) }
 }
 
-@Test(arguments: ["unchanged", "edit", "add", "delete", "log", "settings", "missingSeal"])
+@Test(arguments: ["unchanged", "edit", "add", "delete", "log", "settings", "missingSeal", "missingCAS", "partialCAS"])
 func retainedCapturePublicationRequiresOriginalProductSnapshot(change: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("retained-seal-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -105,6 +105,14 @@ func retainedCapturePublicationRequiresOriginalProductSnapshot(change: String) t
     case "log": try Data("changed log".utf8).write(to: log)
     case "settings": settings = Data("[ ]".utf8)
     case "missingSeal": capture.buildSeal = nil
+    case "missingCAS", "partialCAS":
+        let derived = bundle.appendingPathComponent("DerivedData")
+        let map = try #require(try CASImportMap(arguments: ["-cache-compile-job",
+            "-cas-path", derived.appendingPathComponent("CompilationCache.noindex/builtin").path,
+            "-explicit-swift-module-map-file", "llvmcas://" + String(repeating: "a", count: 64)],
+            compiler: "/usr/bin/swiftc", derived: derived))
+        if change == "missingCAS" { capture.casMaps["M"] = map }
+        else { capture.replayCASMaps["M"] = map }
     default: break
     }
     var graph = XcodeTestGraph(targets: [], tests: [])
@@ -112,9 +120,18 @@ func retainedCapturePublicationRequiresOriginalProductSnapshot(change: String) t
         try RetainedXcodeBuild.publish(graph: &graph, revision: "head", context: ["testPlan": "All"], toolchain: "swift",
             workspace: bundle, settings: settings, inputIdentity: [:], capture: capture)
     }
-    if change == "unchanged" {
-        _ = try publish()
-        #expect(graph.buildArtifact?.products == capture.buildSeal?.products)
+    if change == "unchanged" || change == "partialCAS" {
+        let file = try publish()
+        let restored = try RetainedXcodeBuild.load(from: file)
+        let artifact = try #require(restored.buildArtifact)
+        #expect(artifact.products == capture.buildSeal?.products)
+        #expect(artifact.requiredCASMaps == capture.requiredCASMaps)
+        if change == "partialCAS" {
+            #expect(artifact.helperBindingBuild == nil)
+            #expect(throws: ImpactError.self) { try artifact.verifyCAS() }
+        } else {
+            try artifact.verifyCAS()
+        }
     } else {
         #expect(throws: (any Error).self) { try publish() }
         #expect(FileManager.default.fileExists(atPath: bundle.appendingPathComponent("state").path))

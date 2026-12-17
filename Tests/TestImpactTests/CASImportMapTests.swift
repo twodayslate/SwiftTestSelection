@@ -34,9 +34,20 @@ import Testing
     #expect(throws: ImpactError.self) { try HelperBindingBuildEvidence.compilerInputs(log: log, source: root, captured: capture) }
     let (files, imports, evidence) = try HelperBindingBuildEvidence.compilerInputs(log: cachedLog, source: root, captured: capture)
     #expect(imports["Example"]?.contains("Swift") == true)
+    let products = ["Example.xctestrun": "digest"]
     let binding = HelperBindingBuildEvidence(casEvidence: evidence, sourceInputs: "source", inputFiles: files,
-        importedModules: imports, buildLogDigest: "log", buildSettingsDigest: "settings", productsDigest: "products")
-    try binding.verifyCAS()
+        importedModules: imports, buildLogDigest: "log", buildSettingsDigest: "settings", productsDigest: try XcodeGraphCache.key(products))
+    var artifact = XcodeBuildArtifact(revision: "head", context: [:], toolchain: "swift",
+        buildLogDigest: "log", buildSettingsDigest: "settings", productsDirectory: root.path,
+        xctestrun: "Example.xctestrun", products: products)
+    artifact.requiredCASMaps = capture.requiredCASMaps
+    #expect(throws: ImpactError.self) { try artifact.verifyCAS() }
+    artifact.helperBindingBuild = binding
+    artifact.helperBindingInputs = binding.fingerprint
+    let restored = try JSONDecoder().decode(XcodeBuildArtifact.self, from: JSONEncoder().encode(artifact))
+    try restored.verifyCAS()
+    artifact.requiredCASMaps?["MissingModule"] = map
+    #expect(throws: ImpactError.self) { try artifact.verifyCAS() }
     var altered = binding
     let key = try #require(evidence?.outputs.keys.first)
     altered.casEvidence?.outputs[key] = .init(result: map.id, digest: "wrong")
@@ -48,6 +59,6 @@ import Testing
     #expect(try HelperBindingBuildEvidence.compilerInputs(log: log, source: root).1 == imports)
     #expect(throws: ImpactError.self) { try HelperBindingBuildEvidence.compilerInputs(log: cachedLog, source: root, captured: capture) }
     try FileManager.default.removeItem(at: store)
-    #expect(throws: ImpactError.self) { try binding.verifyCAS() }
+    #expect(throws: ImpactError.self) { try restored.verifyCAS() }
 }
 #endif

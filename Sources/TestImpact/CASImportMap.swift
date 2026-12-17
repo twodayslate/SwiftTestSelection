@@ -118,3 +118,16 @@ extension HelperBindingBuildEvidence {
         }
     }
 }
+
+extension XcodeBuildArtifact {
+    func verifyCAS() throws {
+        // Older archives may carry verified maps without the separate requirement.
+        guard let required = requiredCASMaps ?? helperBindingBuild?.casEvidence?.maps else { return }
+        guard !required.isEmpty, let binding = helperBindingBuild,
+              binding.casEvidence?.maps == required, binding.matches(self),
+              binding.fingerprint == helperBindingInputs else {
+            throw ImpactError("Missing or mismatched required CAS evidence for the captured build")
+        }
+        try binding.verifyCAS()
+    }
+}

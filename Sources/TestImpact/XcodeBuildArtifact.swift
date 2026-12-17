@@ -28,6 +28,9 @@ public struct XcodeBuildArtifact: Codable, Sendable {
     }
 
     var macroDeclarations: CompilerMacroDeclarations? = nil
+    // Independent of helper evidence collection. A failed collection must
+    // never make a CAS build indistinguishable from a disk-only build.
+    var requiredCASMaps: [String: CASImportMap]? = nil
     public var helperBindingBuildFailure: String? = nil
     public var headOnlyBuildEvidence: HeadOnlyBuildEvidence? = nil
     public var helperBindingBuild: HelperBindingBuildEvidence? = nil
@@ -139,6 +142,7 @@ extension XcodeAnalysis {
         graph.buildArtifact = XcodeBuildArtifact(revision: revision, context: context, toolchain: toolchain,
             buildLogDigest: logDigest, buildSettingsDigest: settingsDigest,
             productsDirectory: products.path, xctestrun: inputs.xctestrun.lastPathComponent, products: fingerprints)
+        graph.buildArtifact?.requiredCASMaps = captured?.requiredCASMaps
         graph.buildArtifact?.simulatorRuntimes = try ArtifactFiles.runtimeFingerprint(options: options, at: root)
         graph.buildArtifact?.helperFormattingBuild = try? .capture(log: Data(log.utf8), settings: data, source: root, derived: inputs.derivedData, captured: captured)
         do {
@@ -224,12 +228,7 @@ extension XcodeAnalysis {
         guard try artifact.toolchain == ArtifactFiles.toolchain(at: root) else {
             throw ImpactError("Execution toolchain differs from the captured build.")
         }
-        if let binding = artifact.helperBindingBuild, binding.casEvidence != nil {
-            guard binding.matches(artifact), binding.fingerprint == artifact.helperBindingInputs else {
-                throw ImpactError("CAS evidence does not match the captured build")
-            }
-            try binding.verifyCAS()
-        }
+        try artifact.verifyCAS()
         if let expected = artifact.simulatorRuntimes,
            try expected != ArtifactFiles.runtimeFingerprint(options: options, at: root) {
             throw ImpactError("Simulator runtimes differ from the captured build; build and select again.")

@@ -17,7 +17,14 @@ struct CapturedSIL: Sendable {
     var exportedSources: (root: URL, files: [String: String])? = nil
     var macroInputs: CapturedMacroInputs? = nil
     var pluginBinaries: [String: String] = [:]
+    // Keep the sealed requirement even when partial coverage forces replay.
+    // Such maps cannot establish the complete compiler input inventory.
     var casMaps: [String: CASImportMap] = [:]
+    var replayCASMaps: [String: CASImportMap] = [:]
+    var requiredCASMaps: [String: CASImportMap]? {
+        guard !casMaps.isEmpty || !replayCASMaps.isEmpty else { return nil }
+        return casMaps.merging(replayCASMaps) { _, replay in replay }
+    }
     var moduleSources: [String: [String]] = [:]
 
     var buildSeal: (productsDirectory: URL, products: [String: String], logDigest: String, settingsDigest: String)? = nil
@@ -194,8 +201,11 @@ struct CapturedSIL: Sendable {
         for (module, candidates) in maps {
             guard candidates.count == 1 else { throw ImpactError("Conflicting explicit map jobs for " + module) }
             if let map = candidates.first ?? nil {
-                guard modules[module] != nil else { throw ImpactError("Incomplete CAS module coverage for " + module) }
-                result.casMaps[module] = map
+                if modules[module] == nil {
+                    result.replayCASMaps[module] = map
+                } else {
+                    result.casMaps[module] = map
+                }
             }
         }
         result.compiledSourcePaths = Set(seal.inventory.values.flatMap { $0.map(canonical) })

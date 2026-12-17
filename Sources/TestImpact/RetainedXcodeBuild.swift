@@ -61,6 +61,7 @@ enum RetainedXcodeBuild {
         graph.buildArtifact = XcodeBuildArtifact(revision: revision, context: context, toolchain: toolchain,
             buildLogDigest: logDigest, buildSettingsDigest: settingsDigest,
             productsDirectory: products.path, xctestrun: runs[0].lastPathComponent, products: productManifest)
+        graph.buildArtifact?.requiredCASMaps = capture?.requiredCASMaps
         graph.buildArtifact?.simulatorRuntimes = inputIdentity["simulatorRuntimes"]
         if let headOnlyEvidence {
             guard headOnlyEvidence.matches(graph.buildArtifact!) else { throw ImpactError("Head-only audit does not match retained build inputs") }
@@ -93,6 +94,12 @@ enum RetainedXcodeBuild {
                 }
             }
         } catch {
+            // A complete capture losing its CAS objects during publication
+            // must leave the bundle incomplete. Partial captures still yield
+            // a diagnostic graph after replay, with execution gated separately.
+            if let capture, !capture.casMaps.isEmpty, capture.replayCASMaps.isEmpty {
+                throw ImpactError("Cannot seal required CAS inputs: \(error)")
+            }
             graph.buildArtifact?.helperBindingBuildFailure = String(describing: error)
         }
         let graphFile = workspace.appendingPathComponent("head-graph.json")

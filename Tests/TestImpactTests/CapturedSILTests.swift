@@ -49,6 +49,22 @@ import Testing
     let incomplete = try load()
     #expect(incomplete.modules.isEmpty)
     #expect(incomplete.diagnostics.contains { $0.contains("replaying") })
+    var partialCAS = record
+    partialCAS["compiler"] = "/usr/bin/swiftc"
+    partialCAS["arguments"] = ["-module-name", "M", "-g", "-Onone", "-cache-compile-job",
+        "-cas-path", root.appendingPathComponent("CompilationCache.noindex/builtin").path,
+        "-explicit-swift-module-map-file", "llvmcas://" + String(repeating: "a", count: 64)]
+    try JSONSerialization.data(withJSONObject: partialCAS).write(to: manifest)
+    seal["manifests"] = ["job/manifest.json": try ArtifactFiles.digest(manifest)]
+    let replay = try load()
+    #expect(replay.modules["M"] == nil)
+    #expect(replay.diagnostics == incomplete.diagnostics)
+    #expect(replay.casMaps.isEmpty)
+    #expect(replay.requiredCASMaps?["M"] != nil)
+    #expect(throws: ImpactError.self) {
+        try HelperBindingBuildEvidence.compilerInputs(log: "", source: root, captured: replay)
+    }
+
     var complete = record
     complete["primaryFiles"] = [] // Whole-module capture covers both inputs.
     try JSONSerialization.data(withJSONObject: complete).write(to: manifest)
