@@ -189,6 +189,7 @@ public enum SILParser {
         var externalWitnesses: [String: Set<String>] = [:]
         var current: FunctionNode?
         var testingFactoryLines: [String]?
+        var taskLocalImmutableStorage = Set<String>()
         var testingRuntimeLines: [String]?
         var pendingName = ""
         var pendingLocation: SourceRegion?
@@ -256,6 +257,10 @@ public enum SILParser {
                         tables[record, default: []].insert(reference[1])
                     }
                     return
+                }
+                if line.hasPrefix("sil_global "), line.contains("[let]"),
+                   let symbol = Pattern.groups(Expressions.function, in: line)?.first {
+                    taskLocalImmutableStorage.insert(symbol)
                 }
                 if line.hasPrefix("sil_global "), line.contains("__swift5_tests"), line.contains("[section "),
                    let symbol = Pattern.groups(Expressions.function, in: line)?.first {
@@ -376,6 +381,7 @@ public enum SILParser {
                     current!.swiftTestingFormattingRequirements = formattingRequirements
                 }
                 current!.compilerReferences = current!.dependencies
+                current!.swiftTestingTaskLocal = testingRuntimeLines.flatMap { SwiftTestingTaskLocalProof.analyze($0, immutable: taskLocalImmutableStorage) }
                 current!.swiftTestingScopeFlow = testingRuntimeLines.flatMap(SwiftTestingRuntimeProof.scopeFlow)
                 current!.swiftTestingRuntimeBody = testingRuntimeLines.flatMap(SwiftTestingRuntimeProof.analyze)
                 if current!.swiftTestingRuntimeBody == nil, current!.swiftTestingScopeFlow?.modeledOperations == true {

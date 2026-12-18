@@ -1,0 +1,104 @@
+// SPDX-FileCopyrightText: 2026 Zachary Gorak
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+import Foundation
+import Testing
+@testable import TestImpact
+
+@Test(arguments: ["scalar", "declarationOnly", "sharedDefer", "callbackGlobal", "reference", "filesystem", "escaping", "alias", "mutableKey", "foreignCallback"])
+func compiledScalarTaskLocalScopes(scenario: String) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("scalar-tasklocal-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let compiler = try CommandRunner.run("xcrun", ["--find", "swiftc"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let plugins = URL(fileURLWithPath: compiler).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib/swift/host/plugins/testing")
+    let body: String
+    switch scenario {
+    case "declarationOnly": body = "defer { hook() }; try await run()"
+    case "sharedDefer": body = "defer { shared += 1 }; try await run()"
+    case "callbackGlobal": body = "try await Scope.$value.withValue(1) { shared += 1; try await run() }"
+    case "reference": body = "try await Scope.$value.withValue(Token()) { try await run() }"
+    case "filesystem": body = "let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString); try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(at: url) }; try await Scope.$value.withValue(1) { try await run() }"
+    case "escaping": body = "try await Scope.$value.withValue(1) { try await withoutActuallyEscaping(run) { escaped in try await Task { try await escaped() }.value } }"
+    case "mutableKey": body = "try await mutableKey.withValue(1) { try await run() }"
+    case "alias": body = "let key = Scope.$value; try await key.withValue(1) { try await run() }"
+    case "foreignCallback": body = "try await Scope.$value.withValue(1) { NotificationCenter.default.post(name: Notification.Name(\"foreign\"), object: nil); try await run() }"
+    default: body = "try await Scope.$value.withValue(1) { try await run() }"
+    }
+    let declaration = scenario == "reference" ? "@TaskLocal static var value: Token? = nil" : "@TaskLocal static var value = 0"
+    let files = ["RuntimeScope.swift": """
+    import Foundation
+    import Testing
+    nonisolated(unsafe) var shared = 0
+    final class Token: @unchecked Sendable { deinit { shared += 1 } }
+    enum Scope { \(declaration) }
+    \(scenario == "mutableKey" ? "nonisolated(unsafe) var mutableKey = Scope.$value" : "")
+    func hook() {}
+    struct Marker: TestTrait, SuiteTrait, TestScoping {
+        var isRecursive: Bool { true }
+        func provideScope(for test: Test, testCase: Test.Case?, performing run: @Sendable () async throws -> Void) async throws {
+            guard testCase != nil else { try await run(); return }
+            try await forward(run)
+        }
+        private func forward(_ run: @Sendable () async throws -> Void) async throws { \(body) }
+    }
+    @Suite(Marker()) struct Scoped { @Test func one() {} }
+    """, "ProductionTests.swift": """
+    import Testing
+    struct Other { @Test func two() { #expect(true, "after") } }
+    """]
+    let tests = ["UI/Other/two()", "UI/Scoped/one()"]
+    let head = try boundaryGraph(files, tests: tests, root: root, compilerArguments: ["-plugin-path", plugins.path], allowTestDiagnostics: true, compiler: compiler)
+    let graph = try #require(head.dependencies)
+    let supported = ["scalar", "declarationOnly"].contains(scenario)
+    let audit = try SwiftTestingRuntimeAudit.inspect(head)
+    #expect(audit.callbacks.values.filter(\.scope).allSatisfy { $0.supported } == supported)
+    if ["scalar", "sharedDefer", "callbackGlobal", "foreignCallback"].contains(scenario) {
+        #expect(audit.callbacks.values.filter(\.scope).allSatisfy { $0.continuationPathsBounded })
+    }
+    var base = head.sources
+    base["UI:ProductionTests.swift"] = .parse(files["ProductionTests.swift"]!.replacingOccurrences(of: "after", with: "before"), path: "ProductionTests.swift", module: "UI")
+    func selected(_ snapshot: XcodeTestGraph) -> [String] {
+        XcodeHeadOnlySelector.select(current: snapshot, source: .init(base: base, mappings: snapshot.mappings), changes: [.init(path: "ProductionTests.swift")], baseRevision: "base").selectedTests
+    }
+    for data in [try GraphArchive.encode(head), try JSONEncoder().encode(head)] {
+        #expect(selected(try GraphArchive.decode(data)) == (supported ? [tests[0]] : tests))
+    }
+    if let path = ProcessInfo.processInfo.environment["IMPACT_RUNTIME_PROOF_DEBUG"] {
+        try JSONEncoder().encode(head).write(to: URL(fileURLWithPath: path).appendingPathComponent("scalar-" + scenario + ".json"))
+        try JSONEncoder().encode(audit).write(to: URL(fileURLWithPath: path).appendingPathComponent("scalar-" + scenario + "-audit.json"))
+    }
+    if scenario == "scalar" {
+        #expect(graph.functions.values.filter { $0.swiftTestingTaskLocal != nil }.count == 6)
+        let sil = try String(contentsOf: root.appendingPathComponent("UI.sil"), encoding: .utf8)
+        for mutation in ["removeTaskLocalValue", "addTaskLocalValue", "[on_stack]", "copy_addr [take]", "[let]"] {
+            let broken = SILParser.parse(sil.replacingOccurrences(of: mutation, with: "unproven_contract"), module: "UI", sourceRoot: root)
+            var stale = head
+            for (id, node) in broken.functions where graph.functions[id]?.swiftTestingTaskLocal != nil {
+                stale.dependencies!.functions[id]?.swiftTestingTaskLocal = node.swiftTestingTaskLocal
+                if graph.functions[id]?.swiftTestingTaskLocal?.typesAuthenticated == true && node.swiftTestingTaskLocal != nil {
+                    stale.dependencies!.functions[id]?.swiftTestingTaskLocal?.typesAuthenticated = true
+                }
+            }
+            #expect(selected(try GraphArchive.decode(GraphArchive.encode(stale))) == tests, "\(mutation)")
+        }
+        // Each fragment and its provenance is necessary after either archive round trip.
+        for id in graph.functions.keys where graph.functions[id]?.swiftTestingTaskLocal != nil {
+            for mutation in ["missing", "version", "references", "state", "dispatch", "uncertainty", "legacyState", "legacyLifetime", "type"] {
+                if mutation == "type" && graph.functions[id]?.swiftTestingTaskLocal?.role != "storage" { continue }
+                var stale = head
+                switch mutation {
+                case "missing": stale.dependencies!.functions[id]?.swiftTestingTaskLocal = nil
+                case "version": stale.dependencies!.functions[id]?.swiftTestingTaskLocal?.version = 0
+                case "references": stale.dependencies!.functions[id]?.compilerReferences = nil
+                case "state": stale.dependencies!.functions[id]?.stateAccesses?.insert("global:unknown")
+                case "dispatch": stale.dependencies!.functions[id]?.dynamicDeclarations.insert("unknown")
+                case "uncertainty": stale.dependencies!.functions[id]?.uncertainties.insert("Unknown SDK evidence")
+                case "type": stale.dependencies!.functions[id]?.swiftTestingTaskLocal?.typesAuthenticated = false
+                case "legacyState": stale.dependencies!.functions[id]?.stateAccesses = nil
+                default: stale.dependencies!.functions[id]?.mayDestroyValue = nil
+                }
+                #expect(selected(try GraphArchive.decode(GraphArchive.encode(stale))) == tests, "\(id): \(mutation)")
+            }
+        }
+    }
+}

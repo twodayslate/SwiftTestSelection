@@ -17,7 +17,8 @@ factory evidence establish their scope. Suite-trait and scoping callbacks follow
 module, including tests added in an extension from another module. Custom traits can
 use [bounded compiler evidence](Documentation/SwiftTesting116.md) for pure
 construction and callbacks, guarded forwarding, cleanup and native scalar-array
-arguments. `runtime-audit --graph FILE` explains callback effects independently
+arguments. [Authenticated scalar TaskLocal scopes](Documentation/ScalarTaskLocalScopes.md)
+add a bounded contract for immutable `Int` payloads. `runtime-audit --graph FILE` explains callback effects independently
 of continuation control flow. Unsupported traits and argument iteration retain
 fallback. A plain test on a top-level value type can rule out an unrelated suite's
 traits when the SDK factory metatypes and the compiler's test-method owner agree.
