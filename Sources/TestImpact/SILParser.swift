@@ -189,6 +189,7 @@ public enum SILParser {
         var externalWitnesses: [String: Set<String>] = [:]
         var current: FunctionNode?
         var testingFactoryLines: [String]?
+        var testingRuntimeLines: [String]?
         var pendingName = ""
         var pendingLocation: SourceRegion?
         var locations: [String: ClosedRange<Int>] = [:]
@@ -297,6 +298,7 @@ public enum SILParser {
                     if line.split(separator: " ", maxSplits: 2)[1] == "shared" { sharedSymbols.insert(match[0]) }
                     current = FunctionNode(id: match[0], module: module, name: pendingName.isEmpty ? match[0] : pendingName)
                     testingFactoryLines = line.hasSuffix("-> @out Test {") ? [] : nil
+                    testingRuntimeLines = [line]
                     current!.captureModules = [module]
                     current!.fileOperandCallees = []
                     current!.dynamicCallSignatures = []
@@ -374,6 +376,7 @@ public enum SILParser {
                     current!.swiftTestingFormattingRequirements = formattingRequirements
                 }
                 current!.compilerReferences = current!.dependencies
+                current!.swiftTestingRuntimeBody = testingRuntimeLines.flatMap(SwiftTestingRuntimeProof.analyze)
                 if current!.dependencies.contains(where: SwiftTestingFactoryProof.isFactory) {
                     let evidence = SwiftTestingFactoryProof.analyze(testingFactoryLines ?? [],
                         modeledInstructions: current!.hasModeledDiscoveryInstructions == true)
@@ -381,6 +384,7 @@ public enum SILParser {
                     current!.swiftTestingDiscoveryReferences = current!.dependencies.subtracting(evidence.deferredReferences)
                     current!.swiftTestingExistentialTypes = evidence.traitTypes
                     current!.swiftTestingTraitProducers = evidence.traitProducers
+                    current!.swiftTestingRuntimeTraits = evidence.runtimeTraits
                     if evidence.cleanupIsSDKMetadata { current!.mayDestroyValue = false }
                     current!.swiftTestingCommentOnlyFactory = evidence.commentOnlyFactory
                     current!.swiftTestingEmptyFactory = evidence.emptyFactory
@@ -415,6 +419,10 @@ public enum SILParser {
             if testingFactoryLines != nil {
                 if testingFactoryLines!.count < 1024 { testingFactoryLines!.append(line) }
                 else { testingFactoryLines = nil }
+            }
+            if testingRuntimeLines != nil {
+                if testingRuntimeLines!.count < 256 { testingRuntimeLines!.append(line) }
+                else { testingRuntimeLines = nil }
             }
 
             if line.hasPrefix("bb"), let block = Pattern.groups(Expressions.block, in: line)?.first {

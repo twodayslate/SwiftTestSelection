@@ -81,19 +81,33 @@ enum SwiftTestingDiscoveryRoots {
         let names = SILOwnership.demangledNames(producers.union(targets).sorted(), compiler: compiler)
         let prefixes = protocols.map { "protocol witness for Testing." + $0 + "." }
         var witnesses: [String: Set<String>] = [:]
+        var requirements: [String: [String: Set<String>]] = [:]
+        var scopeCallbacks: [String: String] = [:], noScope = Set<String>()
         for symbol in targets {
             guard let name = names[symbol], prefixes.contains(where: name.hasPrefix),
                   let conformance = Pattern.groups(witnessOwner, in: name) else { continue }
             // A trait can itself conform to TestScoping while returning another
             // provider. Only the associated conformance dispatches provideScope.
             if name.hasPrefix("protocol witness for Testing.TestScoping.") { continue }
+            let requirement: String
+            if name.hasPrefix("protocol witness for Testing.Trait.prepare(") { requirement = "prepare" }
+            else if name.hasPrefix("protocol witness for Testing.Trait.comments.getter") { requirement = "comments" }
+            else if name.hasPrefix("protocol witness for Testing.Trait.scopeProvider(") { requirement = "provider" }
+            else if name.hasPrefix("protocol witness for Testing.SuiteTrait.isRecursive.getter") { requirement = "recursive" }
+            else { requirement = "unsupported:" + name }
+            requirements[conformance[0], default: [:]][requirement, default: []].insert(symbol)
             witnesses[conformance[0], default: []].insert(symbol)
+            if name.hasPrefix("protocol witness for Testing.Trait.scopeProvider("),
+               tables[SILModule.scopeProviderPrefix + symbol] == [SILModule.scopeConformancePrefix + "Testing:Never"] {
+                noScope.insert(symbol)
+            }
             if name.hasPrefix("protocol witness for Testing.Trait.scopeProvider("),
                let providers = tables[SILModule.scopeProviderPrefix + symbol], providers.count == 1,
                let provider = providers.first, let callbacks = tables[provider], callbacks.count == 1,
                let callback = callbacks.first,
                names[callback]?.hasPrefix("protocol witness for Testing.TestScoping.provideScope(") == true {
                 witnesses[conformance[0], default: []].insert(callback)
+                scopeCallbacks[symbol] = callback
             }
         }
         let resultTypes = producers.reduce(into: [String: String]()) { result, symbol in
@@ -101,11 +115,36 @@ enum SwiftTestingDiscoveryRoots {
             result[symbol] = type[0]
         }
         for (symbol, node) in graph.functions {
+            graph.functions[symbol]?.swiftTestingRuntimeWitnesses = nil
             guard let applied = node.swiftTestingTraitProducers, !applied.isEmpty else { continue }
             let candidates = applied.reduce(into: Set<String>()) { symbols, producer in
                 if let type = resultTypes[producer], let callbacks = witnesses[type] { symbols.formUnion(callbacks) }
             }
             guard !candidates.isEmpty else { continue }
+            if let slots = node.swiftTestingRuntimeTraits, slots.version == 1 {
+                var complete = !slots.producers.isEmpty, callbacks: [String: Bool] = [:]
+                let traitRequirements: Set<String> = ["prepare", "comments", "provider"]
+                let recursive = "recursive"
+                for producer in slots.producers {
+                    guard let type = resultTypes[producer], let entries = requirements[type],
+                          traitRequirements.isSubset(of: Set(entries.keys)),
+                          Set(entries.keys).isSubset(of: traitRequirements.union([recursive])),
+                          !slots.suite || entries[recursive]?.count == 1,
+                          entries.values.allSatisfy({ $0.count == 1 }) else { complete = false; continue }
+                    for (requirement, symbols) in entries {
+                        let witness = symbols.first!
+                        callbacks[witness] = false
+                        if requirement == "provider" {
+                            if let scope = scopeCallbacks[witness] { callbacks[scope] = true }
+                            else if !noScope.contains(witness) { complete = false }
+                        }
+                    }
+                }
+                if complete {
+                    graph.functions[symbol]?.swiftTestingRuntimeWitnesses = callbacks
+                    graph.functions[symbol]?.swiftTestingRuntimeTraits?.witnessCount = callbacks.count
+                }
+            }
             if node.compilerReferences?.contains(where: { $0.hasPrefix("$s7Testing4TestV6__type") }) == true {
                 if graph.swiftTestingSuiteWitnesses == nil { graph.swiftTestingSuiteWitnesses = [:] }
                 graph.swiftTestingSuiteWitnesses?[symbol, default: []].formUnion(candidates)
@@ -188,11 +227,11 @@ enum SwiftTestingDiscoveryRoots {
                 unresolved = true
                 continue
             }
-            if node.hasModeledDiscoveryInstructions != true { unresolved = true }
+            if node.hasModeledDiscoveryInstructions != true && !SwiftTestingRuntimeProof.bounded([id], in: graph) { unresolved = true }
             // Proven release edges are already on the releasing SIL function.
             // Erased values and legacy captures still need runtime fallback.
-            if node.mayDestroyValue != false { unresolved = true }
             let factory = factories.contains(id)
+            if node.mayDestroyValue != false && !(factory && SwiftTestingRuntimeProof.construction(node, in: graph)) { unresolved = true }
             if factory && node.swiftTestingDiscoveryReferences == nil { unresolved = true }
             let eager = factory ? node.swiftTestingDiscoveryReferences ?? references : references
             for callee in eager {
@@ -202,7 +241,10 @@ enum SwiftTestingDiscoveryRoots {
                 if SwiftTestingDiscoveryEffects.metadataCallees.contains(callee) { continue }
                 pending.append(callee)
             }
-            pending.append(contentsOf: node.dependencies.subtracting(references))
+            var additional = node.dependencies.subtracting(references)
+            if factory, let witnesses = node.swiftTestingRuntimeWitnesses,
+               node.swiftTestingRuntimeTraits?.witnessCount == witnesses.count { additional.subtract(witnesses.keys) }
+            pending.append(contentsOf: additional)
         }
         // Drop derived state from pre-effect-summary captures before recomputing.
         graph.functions[rootID]?.uncertainties.remove("Indirect function invocation")
@@ -381,6 +423,7 @@ enum SwiftTestingDiscoveryRoots {
         // Never use a test provider's slot proof to waive argument iteration.
         func metadataSuite(_ id: String) -> Bool {
             guard let node = graph.functions[id] else { return false }
+            if node.swiftTestingFactoryType != nil, SwiftTestingRuntimeProof.traits(node, in: graph) { return true }
             if node.swiftTestingEmptyFactory == "suite" { return true }
             guard !callbackFactories.contains(id), node.swiftTestingFactoryType != nil,
                   node.hasModeledDiscoveryInstructions == true, node.swiftTestingExistentialTypes == ["Comment"],
@@ -504,7 +547,9 @@ enum SwiftTestingDiscoveryRoots {
             graph.testDiagnostics[test]?.removeAll {
                 $0 == parameterizedArguments
             }
-            let factoryKind = factory?.swiftTestingMetadataFactory
+            let boundedFactory = factory.map { SwiftTestingRuntimeProof.traits($0, in: graph) } == true &&
+                factory?.swiftTestingDeferredProviderCount == 0
+            let factoryKind = factory?.swiftTestingMetadataFactory ?? (boundedFactory ? factory?.swiftTestingRuntimeTraits?.kind : nil)
             let metadataSuites = (suites[module] ?? []).allSatisfy { metadataSuite($0) }
             let localMember = factoryRoots.allSatisfy { $0.hasPrefix("$s" + String(module.utf8.count) + module) }
             // Excluding suite runtime uncertainty also requires a local, non-inheriting

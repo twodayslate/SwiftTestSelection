@@ -53,6 +53,8 @@ enum SwiftTestingFactoryProof {
         var traitTypes = Set<String>()
         var traitProducers = Set<String>()
         var deferredReferences = Set<String>()
+        var runtimeTraits: SwiftTestingRuntimeProof.Traits?
+        var traitProducerSlots: [Int: String]?
     }
 
     private static let closureConversion = try! NSRegularExpression(pattern: #"^(?:thin_to_thick_function |partial_apply (?:\[\w+\] )*)(%\d+)(?: to |\()"#)
@@ -145,6 +147,7 @@ enum SwiftTestingFactoryProof {
             return 0 // The validated tail address or allocation pointer denotes element zero.
         }
         var commentSlots = Set<Int>(), serializedSlots = Set<Int>()
+        var producerSlots: [Int: String] = [:], completeProducerSlots = true
         let count = integerOperand(allocate[2])
         var predicates: [Int: String] = [:]
         for (slot, rhs) in definitions {
@@ -177,9 +180,16 @@ enum SwiftTestingFactoryProof {
                       let value = definitions[stored[0]], let call = Pattern.groups(callee, in: value),
                       let producer = references[call[0]] else { continue }
                 evidence.traitProducers.insert(producer)
+                if let index = elementIndex(payload[0]), let count, index >= 0, index < count,
+                   uses[slot] == [use], producerSlots[index] == nil {
+                    producerSlots[index] = producer
+                } else { completeProducerSlots = false }
             }
         }
         guard let count else { return nil }
+        if count > 0, completeProducerSlots, Set(producerSlots.keys) == Set(0..<count) {
+            evidence.traitProducerSlots = producerSlots
+        }
         return Conditions(traitCount: count, predicates: predicates, serializedSlots: serializedSlots.isEmpty ? nil : serializedSlots,
                           commentSlots: commentSlots.isEmpty ? nil : commentSlots)
     }
@@ -367,6 +377,11 @@ enum SwiftTestingFactoryProof {
         // Suite arguments are local to members only when eager construction
         // consists entirely of SDK metadata and every deferred slot is accounted for.
         let eager = Set(references.values).subtracting(evidence.deferredReferences).subtracting([factory.value])
+        if let slots = evidence.traitProducerSlots {
+            evidence.runtimeTraits = .init(suite: suite, producers: slots.keys.sorted().map { slots[$0]! },
+                metadataCleanupCandidate: constructsOnlyMetadata(header: header, definitions: definitions,
+                    eager: eager.subtracting(slots.values), factory: factory.value))
+        }
         let metadataOnly = modeledInstructions && evidence.cleanupIsSDKMetadata &&
             eager.isSubset(of: SwiftTestingDiscoveryEffects.metadataCallees)
         // Keep the slot proof for a documented parameterized test independently of its
@@ -395,6 +410,7 @@ enum SwiftTestingFactoryProof {
         let topLevel = !suite && fields[1] == "Never" &&
             definitions[arguments[2]] == "enum $Optional<@thick Never.Type>, #Optional.none!enumelt"
         let testKind = topLevel ? "top-level" : "member"
+        evidence.runtimeTraits?.kind = suite ? "suite" : testKind
         // Documentation becomes a nonempty traits array. Only a nonparameterized
         // SDK test whose entire eager factory constructs metadata can use this proof.
         if function, metadataOnly, conditions?.hasOnlyComments == true {

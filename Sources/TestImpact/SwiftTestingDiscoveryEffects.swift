@@ -52,7 +52,8 @@ enum SwiftTestingDiscoveryEffects {
             return nilActors.contains(receiver)
         case "store":
             return instruction.hasPrefix("store %") && instruction.contains(" to %")
-        case "alloc_stack", "dealloc_stack", "debug_value", "debug_value_addr",
+        case "increment_profiler_counter", // Compiler-owned coverage instrumentation.
+             "alloc_stack", "dealloc_stack", "debug_value", "debug_value_addr",
              "integer_literal", "string_literal", "float_literal", "metatype",
              "struct", "tuple", "tuple_extract", "struct_extract", "return",
              "tuple_element_addr", "init_existential_metatype", "init_enum_data_addr", "inject_enum_addr",

@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import plistlib
 from pathlib import Path
 import shutil
 import subprocess
@@ -41,7 +42,11 @@ p.add_argument('--tool', type=Path, required=True)
 p.add_argument('--destination', required=True)
 p.add_argument('--output', type=Path, required=True)
 p.add_argument('--keep-work', action='store_true')
+p.add_argument('--testing-runtime', action='store_true', help='Use a recursive Swift Testing scope and an unrelated entry edit')
+p.add_argument('--baseline-tool', type=Path, help='Compare the saved head graph with this pre-runtime-proof tool')
 a = p.parse_args()
+if a.testing_runtime and not a.baseline_tool:
+    p.error('--testing-runtime requires --baseline-tool for the before/after control')
 tool = a.tool.resolve(strict=True)
 directory = Path(tempfile.mkdtemp(prefix='impact-retained-archive-')).resolve()
 source = directory / 'source'
@@ -52,6 +57,30 @@ try:
     policy = json.loads(mapping.read_text())
     policy.update(sourceLocationPolicy='diagnosticLineColumn', runtimeDependencyPolicy='declared')
     mapping.write_text(json.dumps(policy))
+    if a.testing_runtime:
+        # This positive control owns a hostless process. App-hosted bundles
+        # keep their existing open discovery inventory and separate fallback.
+        project = source / 'ImpactDemo.xcodeproj/project.pbxproj'
+        model = plistlib.loads(project.read_bytes())
+        for obj in model['objects'].values():
+            settings = obj.get('buildSettings', {})
+            if settings.get('PRODUCT_BUNDLE_IDENTIFIER') == 'org.example.SwiftTestSelection.UnitTests':
+                for key in list(settings):
+                    if key.startswith('TEST_HOST') or key == 'BUNDLE_LOADER':
+                        settings[key] = ''
+        project.write_bytes(plistlib.dumps(model))
+        (source / 'UnitTests/ProductionTests.swift').write_text('''import Testing
+struct Marker: TestTrait, SuiteTrait, TestScoping {
+    var isRecursive: Bool { true }
+    func prepare(for test: Test) async throws { runtimeHook() }
+    func provideScope(for test: Test, testCase: Test.Case?, performing run: @Sendable () async throws -> Void) async throws {
+        try await run()
+    }
+}
+func runtimeHook() {}
+@Suite(Marker()) struct Scoped { @Test func one() { #expect(true) } }
+struct Other { @Test func two() { #expect(true, "before") } }
+''')
 
     def run(command, *, failure=False):
         result = subprocess.run(list(map(str, command)), cwd=source, env=env, text=True, capture_output=True)
@@ -70,14 +99,16 @@ try:
     git('init', '-q'); base = commit()
     unit, ui = 'UnitTests/ProductionTests.swift', 'CheckoutUITests/CheckoutUITests.swift'
     file = source / unit
-    file.write_text(file.read_text().replace('XCTAssertEqual(sharingTitle(), "Sharing")',
-                                           'XCTAssertEqual(sharingTitle(), "Sharing", "archive")'))
+    file.write_text(file.read_text().replace('"before"', '"after"') if a.testing_runtime else
+                    file.read_text().replace('XCTAssertEqual(sharingTitle(), "Sharing")',
+                                             'XCTAssertEqual(sharingTitle(), "Sharing", "archive")'))
     file = source / ui
-    file.write_text(file.read_text().replace('assertSharingScreen(timeout: 5)', 'assertSharingScreen(timeout: 6)', 1))
+    if not a.testing_runtime:
+        file.write_text(file.read_text().replace('assertSharingScreen(timeout: 5)', 'assertSharingScreen(timeout: 6)', 1))
     head = commit()
     scopes = directory / 'scopes.json'
     scopes.write_text(json.dumps(dict(version=1, scopes=[dict(name='unit', paths=[unit], excludedTestEntries=[]),
-                                                       dict(name='ui', paths=[ui], excludedTestEntries=[])])))
+                                                       dict(name='ui', paths=[] if a.testing_runtime else [ui], excludedTestEntries=[])])))
     wrapper = directory / 'bin'; wrapper.mkdir()
     calls = directory / 'calls.jsonl'; calls.write_text('')
     real_xcode = subprocess.check_output(['xcrun', '--find', 'xcodebuild'], text=True).strip()
@@ -87,6 +118,10 @@ try:
     env.update(PATH=str(wrapper) + os.pathsep + env['PATH'], IMPACT_CALLS=str(calls), IMPACT_XCODE=real_xcode)
     common = ['--project', source / 'ImpactDemo.xcodeproj', '--scheme', 'ImpactDemo', '--test-plan', 'AllTests',
               '--configuration', 'Debug', '--destination', a.destination, '--strict-mappings']
+    if a.testing_runtime:
+        # Coverage installs a linked initializer, an independent discovery
+        # uncertainty covered by the compiled profiling negative control.
+        common += ['--xcodebuild-arg=-enableCodeCoverage', '--xcodebuild-arg=NO']
     comparison = ['--base', base, '--head', head, '--head-only', '--selection-scopes', scopes, '--format', 'json']
     bundle = directory / 'head-build'
     start = time.monotonic()
@@ -94,7 +129,7 @@ try:
                              '--retain-build', bundle]).stdout)
     (directory / 'capture-report.json').write_text(json.dumps(report))
     capture_seconds = time.monotonic() - start
-    expected = ['CheckoutUITests/SharingUITests/testShareSheet()', 'UnitTests/ProductionTests/testSharing()']
+    expected = ['UnitTests/Other/two()'] if a.testing_runtime else ['CheckoutUITests/SharingUITests/testShareSheet()', 'UnitTests/ProductionTests/testSharing()']
     assert report['selectedTests'] == expected and not report['diagnostics'], report['diagnostics']
     assert sum('build-for-testing' in c and '-showBuildSettings' not in c
                for c in map(json.loads, calls.read_text().splitlines())) == 1
@@ -102,6 +137,12 @@ try:
     assert original.read_bytes().startswith(b'STIGRAPH1\n')
     exported = directory / 'legacy.json'
     run([tool, 'graph', '--head-graph', original, '--output', exported])
+    baseline = None
+    if a.testing_runtime:
+        baseline = json.loads(run([a.baseline_tool.resolve(strict=True), 'select', *common, *comparison, '--head-graph', original]).stdout)
+        assert baseline['selectedTests'] == ['UnitTests/Other/two()', 'UnitTests/Scoped/one()'], baseline['selectedTests']
+        assert any(d['code'] == 'head_only_unresolved_test' for d in baseline['diagnostics'])
+        (directory / 'baseline-report.json').write_text(json.dumps(baseline))
     completion = json.loads((bundle / 'complete.json').read_text())
     results, reviews = {}, []
     def semantic(value):
@@ -121,7 +162,8 @@ try:
         selection_seconds = time.monotonic() - start
         for field in ['selectedTests', 'diagnostics', 'explanations', 'fullRunReasons', 'helperBindingDecisions']:
             assert replay.get(field) == report.get(field), (name, field)
-        assert [s['report']['selectedTests'] for s in replay['selectionScopes']] == [[expected[1]], [expected[0]]]
+        expected_scopes = [[expected[0]], []] if a.testing_runtime else [[expected[1]], [expected[0]]]
+        assert [s['report']['selectedTests'] for s in replay['selectionScopes']] == expected_scopes
         if results:
             assert semantic(replay['selectionScopes']) == semantic(results['compact']['scopes']), 'Independent scope evidence differs'
         # Exercise the shared-evidence report through the public saved-selection,
@@ -175,7 +217,10 @@ try:
     assert all(sorted(x.removeprefix('-only-testing:') for x in c if x.startswith('-only-testing:')) == expected for c in executions)
     a.output.parent.mkdir(parents=True, exist_ok=True)
     a.output.write_text(json.dumps(dict(workspace=str(directory), captureSeconds=capture_seconds, headBuildCount=1,
-                                       events=report['analysisEvents'], formats=results), indent=2) + '\n')
+                                       events=report['analysisEvents'], formats=results,
+                                       baseline=baseline, testingRuntime=a.testing_runtime,
+                                       toolSHA256=hashlib.sha256(tool.read_bytes()).hexdigest(),
+                                       baselineToolSHA256=hashlib.sha256(a.baseline_tool.read_bytes()).hexdigest() if a.baseline_tool else None), indent=2) + '\n')
 finally:
     if a.keep_work: print('Retained', directory, flush=True)
     else: shutil.rmtree(directory)
