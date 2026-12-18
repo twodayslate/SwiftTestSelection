@@ -60,6 +60,8 @@ graph recorded unavailable filesystem dependency maps. The graph, SIL, source an
 products stay unchanged. A missing CAS store, changed log/settings, mismatched
 seal or incomplete inventory retains an unavailable runtime inventory. Reduced
 CAS import evidence grants no helper, macro, callback-effect or storage proof.
+Mixed CAS/disk builds preserve every import entry authenticated by full binding
+evidence. A reduced CAS seal leaves neighboring unsealed disk modules unavailable.
 Suite witnesses remain auditable when mixed trait construction is unsupported.
 
 ## Actual consumer boundaries
@@ -174,7 +176,7 @@ granting unsupported consumer isolation.
 
 ## Validation
 
-The full serial suite passes all 832 tests on Xcode 27.3 / Swift 6.4.4.
+The initial full serial suite passed all 832 tests on Xcode 27.3 / Swift 6.4.4.
 All eight Python commands in the CI workflow pass (the packaged-release smoke
 case is skipped without a distribution argument). Full, helper and import-scope
 diagnostic reports are identical across five fresh processes.
@@ -183,6 +185,9 @@ The real CAS compiler fixture recovers runtime imports even when an unsupported
 macro plugin disables helper proofs. Changed settings, missing CAS data and a
 partial seal beside unsealed disk maps retain unavailable inventories. Existing
 host-ownership controls independently preserve the app-hosted boundary.
+The mixed-build regression checks both graph formats: full binding evidence
+preserves sealed disk imports after the original map is removed, while a reduced
+CAS seal cannot adopt a neighboring disk map.
 
 `compiledTestingRuntimeCallbacks` compiles 21 scenarios with the installed Swift
 Testing macros and independently captures linked inventory. Positive cases cover

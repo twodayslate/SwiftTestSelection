@@ -163,9 +163,11 @@ extension XcodeTestGraph {
                 imported = evidence.importedModules
             }
             guard Set(required.keys).isSubset(of: Set(imported.keys)) else { throw ImpactError("Incomplete authenticated runtime import inventory") }
+            // Full binding evidence also seals disk-module imports. Reduced
+            // CAS seals contain only their authenticated CAS modules.
             runtimeInventory = .capture(log: String(decoding: log, as: UTF8.self),
                 settings: try JSONDecoder().decode([XcodeBuildSettings].self, from: settings),
-                verifiedCASImports: imported.filter { required[$0.key] != nil })
+                verifiedCASImports: imported)
         } catch {
             runtimeInventory = .init(imports: [:], hosts: [:], diagnostics: ["Runtime CAS inventory unavailable: \(error)"])
         }

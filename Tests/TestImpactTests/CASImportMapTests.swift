@@ -122,4 +122,74 @@ import Testing
     #expect(throws: ImpactError.self) { try restored.verifyCAS() }
     #expect(throws: ImpactError.self) { try retained.verifyCAS() }
 }
+
+@Test(arguments: [true, false])
+func mixedCASRuntimeInventoryPreservesOnlyAuthenticatedImports(fullBinding: Bool) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("mixed-cas-" + UUID().uuidString).resolvingSymlinksInPath()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let bundle = root.appendingPathComponent("bundle")
+    let derived = bundle.appendingPathComponent("DerivedData")
+    let store = derived.appendingPathComponent("CompilationCache.noindex/builtin")
+    try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+    let compiler = try CommandRunner.run("xcrun", ["--find", "swiftc"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let source = root.appendingPathComponent("Example.swift")
+    try Data("struct Example {}".utf8).write(to: source)
+    let job = try CommandRunner.run(compiler, ["-v", "-c", "-explicit-module-build", "-cache-compile-job", "-cas-path", store.path,
+        "-module-cache-path", root.appendingPathComponent("Modules").path, source.path], at: root)
+    let line = try #require(String(decoding: job.stdout + job.stderr, as: UTF8.self).components(separatedBy: .newlines).last {
+        $0.contains("-primary-file") && $0.contains("-explicit-swift-module-map-file")
+    })
+    let map = try #require(try CASImportMap(arguments: XcodeSourceFileList.parse(line), compiler: compiler, derived: derived))
+    let reader = try CASImportMap.Reader(map)
+    let rows = try #require(JSONSerialization.jsonObject(with: reader.blob(map.id)) as? [[String: Any]])
+    var capture = CapturedSIL(modules: [:], fingerprints: [:], diagnostics: [])
+    capture.casMaps["Example"] = map
+    var lines: [String] = []
+    for module in ["Example", "Other"] {
+        let directory = root.appendingPathComponent(module)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let list = directory.appendingPathComponent(module + ".SwiftFileList")
+        try Data(source.path.utf8).write(to: list)
+        if module == "Other" {
+            try JSONSerialization.data(withJSONObject: rows.map { $0.filter { !$0.key.hasSuffix("CacheKey") } })
+                .write(to: directory.appendingPathComponent("Other-dependencies-1.json"))
+        }
+        lines.append("builtin-SwiftDriver -- \(compiler) -explicit-module-build -module-name \(module) @\(list.path) -output-file-map \(directory.path)/outputs.json" +
+            (module == "Example" ? " -cache-compile-job -cas-path " + store.path : ""))
+    }
+    let log = lines.joined(separator: "\n")
+    let settings = [XcodeBuildSettings(buildSettings: ["PRODUCT_TYPE": "com.apple.product-type.bundle.unit-test",
+        "TARGET_NAME": "OtherTests", "PRODUCT_MODULE_NAME": "Other", "TEST_HOST": ""])]
+    let settingsData = try JSONSerialization.data(withJSONObject: settings.map { ["buildSettings": $0.buildSettings] })
+    try Data(log.utf8).write(to: bundle.appendingPathComponent("build.log"))
+    try settingsData.write(to: bundle.appendingPathComponent("build-settings.json"))
+    var artifact = XcodeBuildArtifact(revision: "head", context: [:], toolchain: "swift",
+        buildLogDigest: XcodeGraphCache.digest(Data(log.utf8)), buildSettingsDigest: XcodeGraphCache.digest(settingsData),
+        productsDirectory: derived.appendingPathComponent("Build/Products").path, xctestrun: "Tests.xctestrun", products: [:])
+    artifact.requiredCASMaps = capture.requiredCASMaps
+    let sourceInputs = try ArtifactFiles.sourceInputs(log: log, directory: root)
+    if fullBinding {
+        let binding = try HelperBindingBuildEvidence.capture(log: log, source: root, sourceInputs: sourceInputs, artifact: artifact, captured: capture)
+        #expect(Set(binding.importedModules.keys) == ["Example", "Other"])
+        artifact.helperBindingBuild = binding
+        artifact.helperBindingInputs = binding.fingerprint
+        // Loading uses the sealed names, rather than rereading a disk map.
+        try FileManager.default.removeItem(at: root.appendingPathComponent("Other/Other-dependencies-1.json"))
+    } else {
+        artifact.casSeal = try .init(log: log, source: root, sourceInputs: sourceInputs, artifact: artifact, captured: capture)
+    }
+    try artifact.verifyCAS()
+    var graph = XcodeTestGraph(targets: [], tests: [])
+    graph.buildArtifact = artifact
+    for payload in [try GraphArchive.encode(graph), try JSONEncoder().encode(graph)] {
+        let file = bundle.appendingPathComponent("head-graph.json")
+        try payload.write(to: file)
+        try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "graphDigest": XcodeGraphCache.digest(payload), "inputIdentity": [:]])
+            .write(to: bundle.appendingPathComponent("complete.json"))
+        let inventory = try #require(try RetainedXcodeBuild.load(from: file).runtimeInventory)
+        #expect(inventory.imports["Example"] == [])
+        #expect(inventory.requiredModules(for: "OtherTests") == (fullBinding ? ["Other"] : nil))
+        #expect((inventory.unavailableModules?["Other"] == nil) == fullBinding)
+    }
+}
 #endif
