@@ -1,0 +1,948 @@
+{
+  "workspace": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-retained-archive-4j97jnfn",
+  "captureSeconds": null,
+  "headBuildCount": 1,
+  "events": [
+    {
+      "analyzerCPUSeconds": 0.0043330000000000035,
+      "detail": "",
+      "phase": "sourceExport",
+      "processPeakBytes": 12812288,
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 0.461923625
+    },
+    {
+      "analyzerCPUSeconds": 0.02923400000000001,
+      "detail": "",
+      "phase": "buildSettings",
+      "processPeakBytes": 12812288,
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 36.9661215
+    },
+    {
+      "detail": "disabled: fresh extraction without cache lookup or publication",
+      "phase": "cache",
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 0
+    },
+    {
+      "detail": "build-for-testing with supplementary SIL",
+      "phase": "build",
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 18.353134916000002
+    },
+    {
+      "detail": "wrapper setup, settings and export/product/capture seals",
+      "phase": "captureValidation",
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 58.82957906944311
+    },
+    {
+      "analyzerCPUSeconds": 0.522894,
+      "detail": "",
+      "phase": "freshInputValidation",
+      "processPeakBytes": 115146752,
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 1.5028344169999999
+    },
+    {
+      "detail": "fresh analysis",
+      "phase": "buildEvidence",
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 0.03048408031463623
+    },
+    {
+      "detail": "fresh analysis",
+      "phase": "headSourceReadParse",
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 1.2736610174179077
+    },
+    {
+      "detail": "fresh analysis",
+      "phase": "enumeration",
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 1088.4781119823456
+    },
+    {
+      "detail": "fresh analysis",
+      "parentPhase": "extraction",
+      "phase": "captureConsumption",
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 0.18339598178863525
+    },
+    {
+      "detail": "fresh analysis",
+      "parentPhase": "extraction",
+      "phase": "captureConsumption",
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 0.24196302890777588
+    },
+    {
+      "detail": "fresh analysis",
+      "parentPhase": "extraction",
+      "phase": "captureConsumption",
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 0.39460790157318115
+    },
+    {
+      "detail": "fresh analysis",
+      "phase": "extraction",
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 1.2434428930282593
+    },
+    {
+      "detail": "fresh analysis",
+      "phase": "compilerBinding",
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 0.0133135
+    },
+    {
+      "analyzerCPUSeconds": 0.6177970000000004,
+      "detail": "",
+      "phase": "freshInputRecheck",
+      "processPeakBytes": 115146752,
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 1.08431775
+    },
+    {
+      "analyzerCPUSeconds": 0.09104299999999999,
+      "detail": "",
+      "phase": "headBuildEvidence",
+      "processPeakBytes": 115146752,
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 0.200309166
+    },
+    {
+      "analyzerCPUSeconds": 0.6011180000000005,
+      "detail": "",
+      "phase": "retainBuild",
+      "processPeakBytes": 115146752,
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 1.8283285409999999
+    },
+    {
+      "analyzerCPUSeconds": 0.06304400000000054,
+      "detail": "Git syntax only; no baseline build or compiler graph",
+      "phase": "baseSourceSyntax",
+      "processPeakBytes": 115146752,
+      "revision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+      "seconds": 0.299176459
+    },
+    {
+      "detail": "sources=6, sourceUnits=41, functions=190, edges=273, tests=9",
+      "phase": "graphInventory",
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 0
+    },
+    {
+      "analyzerCPUSeconds": 4.099999999951365e-05,
+      "detail": "",
+      "parentPhase": "selection",
+      "phase": "helperReviewValidation",
+      "processPeakBytes": 115146752,
+      "revision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+      "seconds": 3.7375e-05
+    },
+    {
+      "analyzerCPUSeconds": 0.0013399999999998968,
+      "detail": "",
+      "parentPhase": "selection",
+      "phase": "dependencyIndex",
+      "processPeakBytes": 115146752,
+      "revision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+      "seconds": 0.002200125
+    },
+    {
+      "analyzerCPUSeconds": 0.005250000000000199,
+      "detail": "",
+      "phase": "selection",
+      "processPeakBytes": 115146752,
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 0.007420208
+    },
+    {
+      "analyzerCPUSeconds": 0.00048600000000043053,
+      "detail": "unit",
+      "parentPhase": "selectionScopes",
+      "phase": "scopeSourceSyntax",
+      "processPeakBytes": 115146752,
+      "revision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+      "seconds": 0.000501083
+    },
+    {
+      "analyzerCPUSeconds": 2.1000000000270802e-05,
+      "detail": "unit",
+      "parentPhase": "scopeSelection",
+      "phase": "helperReviewValidation",
+      "processPeakBytes": 115146752,
+      "revision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+      "seconds": 2.0542e-05
+    },
+    {
+      "analyzerCPUSeconds": 2.000000000279556e-06,
+      "detail": "unit",
+      "parentPhase": "scopeSelection",
+      "phase": "dependencyIndex",
+      "processPeakBytes": 115146752,
+      "revision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+      "seconds": 2.5e-06
+    },
+    {
+      "analyzerCPUSeconds": 0.0020060000000006184,
+      "detail": "unit",
+      "parentPhase": "selectionScopes",
+      "phase": "scopeSelection",
+      "processPeakBytes": 115146752,
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 0.002230875
+    },
+    {
+      "analyzerCPUSeconds": 0.00024300000000021527,
+      "detail": "ui",
+      "parentPhase": "selectionScopes",
+      "phase": "scopeSourceSyntax",
+      "processPeakBytes": 115146752,
+      "revision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+      "seconds": 0.000280667
+    },
+    {
+      "analyzerCPUSeconds": 1.700000000059987e-05,
+      "detail": "ui",
+      "parentPhase": "scopeSelection",
+      "phase": "helperReviewValidation",
+      "processPeakBytes": 115146752,
+      "revision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+      "seconds": 3.6917e-05
+    },
+    {
+      "analyzerCPUSeconds": 2.9999999995311555e-06,
+      "detail": "ui",
+      "parentPhase": "scopeSelection",
+      "phase": "dependencyIndex",
+      "processPeakBytes": 115146752,
+      "revision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+      "seconds": 3.917e-06
+    },
+    {
+      "analyzerCPUSeconds": 0.0008060000000007506,
+      "detail": "ui",
+      "parentPhase": "selectionScopes",
+      "phase": "scopeSelection",
+      "processPeakBytes": 115146752,
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 0.00091
+    },
+    {
+      "analyzerCPUSeconds": 0.00387100000000018,
+      "detail": "Additional queries over the same captured head graph; no build or extraction",
+      "phase": "selectionScopes",
+      "processPeakBytes": 115146752,
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 0.004406417
+    },
+    {
+      "detail": "blobReads=2, blobHits=2, treeReads=0, treeHits=0, parses=1, parseHits=3, headSyntaxReuse=0",
+      "phase": "baseSourceCache",
+      "revision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+      "seconds": 0
+    },
+    {
+      "detail": "indexBuilds=1, snapshotHashes=0, snapshotHits=0, nodeHashes=0, bindingHashes=0",
+      "phase": "selectionReuse",
+      "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+      "seconds": 0
+    }
+  ],
+  "formats": {
+    "compact": {
+      "bytes": 344126,
+      "selectionSeconds": 1.3262632079999999,
+      "verificationSeconds": 8.272389625,
+      "executionSeconds": 33.657842875,
+      "selectedTests": [
+        "UnitTests/Other/two()"
+      ],
+      "executedTests": [
+        "UnitTests/Other/two()"
+      ],
+      "scopes": [
+        {
+          "report": {
+            "analysisMode": "head-only-git-syntax",
+            "baseRevision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+            "buildArtifactID": "9866BEDA-B0F7-4C17-9BB7-50B2C3F33589",
+            "buildArtifactPath": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-retained-archive-4j97jnfn/compact/head-graph.json",
+            "changedFiles": [
+              "UnitTests/ProductionTests.swift"
+            ],
+            "diagnostics": [],
+            "explanations": [
+              {
+                "kind": "dependency",
+                "path": [
+                  "UnitTests.Other.two()"
+                ],
+                "reason": "Head compiler dependencies reach a surviving body with an unchanged declaration header",
+                "revision": "head",
+                "test": "UnitTests/Other/two()"
+              }
+            ],
+            "fullRunReasons": [],
+            "headRevision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+            "ignoredChanges": [],
+            "limitations": [
+              "Head-only mode has no base compiler graph. Except for proven isolated private test helper additions, added/deleted/moved declarations, signature, dispatch, state, resource and configuration changes conservatively select all head tests.",
+              "Focused selection supports surviving function bodies with unchanged headers and private test helpers whose nonescaping source callers and compiler bindings prove isolation. Head dependency paths are evidence; absent old edges are never treated as proof for structural changes.",
+              "Tests are assumed independent. Non-UI runtime isolation is not inferred from base source imports; app-hosted and opaque runtime effects retain explicit fallbacks.",
+              "UI feature mappings are explicit dependency contracts, not measured coverage. Validate selections with full runs."
+            ],
+            "onlyTestingArguments": [
+              "-only-testing:UnitTests/Other/two()"
+            ],
+            "schemaVersion": 2,
+            "selectedTests": [
+              "UnitTests/Other/two()"
+            ],
+            "totalTests": 9,
+            "uiMappingCoverage": {
+              "mappedTests": [
+                "CheckoutUITests/InheritedUITests/testInheritedOne()",
+                "CheckoutUITests/InheritedUITests/testInheritedTwo()",
+                "CheckoutUITests/NotesUITests/testNotes()",
+                "CheckoutUITests/SharingUITests/testShareCopy()",
+                "CheckoutUITests/SharingUITests/testShareLink()",
+                "CheckoutUITests/SharingUITests/testShareSheet()",
+                "CheckoutUITests/SharingUITests/testStandalone()"
+              ],
+              "mappingFilePresent": true,
+              "unmappedTests": [],
+              "unmatchedSelectors": [],
+              "unresolvedBoundaries": []
+            },
+            "unreferencedChanges": []
+          },
+          "scope": {
+            "excludedTestEntries": [],
+            "name": "unit",
+            "paths": [
+              "UnitTests/ProductionTests.swift"
+            ]
+          }
+        },
+        {
+          "report": {
+            "analysisMode": "head-only-git-syntax",
+            "baseRevision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+            "buildArtifactID": "9866BEDA-B0F7-4C17-9BB7-50B2C3F33589",
+            "buildArtifactPath": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-retained-archive-4j97jnfn/compact/head-graph.json",
+            "changedFiles": [],
+            "diagnostics": [],
+            "explanations": [],
+            "fullRunReasons": [],
+            "headRevision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+            "ignoredChanges": [],
+            "limitations": [
+              "Head-only mode has no base compiler graph. Except for proven isolated private test helper additions, added/deleted/moved declarations, signature, dispatch, state, resource and configuration changes conservatively select all head tests.",
+              "Focused selection supports surviving function bodies with unchanged headers and private test helpers whose nonescaping source callers and compiler bindings prove isolation. Head dependency paths are evidence; absent old edges are never treated as proof for structural changes.",
+              "Tests are assumed independent. Non-UI runtime isolation is not inferred from base source imports; app-hosted and opaque runtime effects retain explicit fallbacks.",
+              "UI feature mappings are explicit dependency contracts, not measured coverage. Validate selections with full runs."
+            ],
+            "onlyTestingArguments": [],
+            "schemaVersion": 2,
+            "selectedTests": [],
+            "totalTests": 9,
+            "uiMappingCoverage": {
+              "mappedTests": [
+                "CheckoutUITests/InheritedUITests/testInheritedOne()",
+                "CheckoutUITests/InheritedUITests/testInheritedTwo()",
+                "CheckoutUITests/NotesUITests/testNotes()",
+                "CheckoutUITests/SharingUITests/testShareCopy()",
+                "CheckoutUITests/SharingUITests/testShareLink()",
+                "CheckoutUITests/SharingUITests/testShareSheet()",
+                "CheckoutUITests/SharingUITests/testStandalone()"
+              ],
+              "mappingFilePresent": true,
+              "unmappedTests": [],
+              "unmatchedSelectors": [],
+              "unresolvedBoundaries": []
+            },
+            "unreferencedChanges": []
+          },
+          "scope": {
+            "excludedTestEntries": [],
+            "name": "ui",
+            "paths": []
+          }
+        }
+      ]
+    },
+    "json": {
+      "bytes": 462507,
+      "selectionSeconds": 0.9044997920000029,
+      "verificationSeconds": 3.73370525,
+      "executionSeconds": 21.364823,
+      "selectedTests": [
+        "UnitTests/Other/two()"
+      ],
+      "executedTests": [
+        "UnitTests/Other/two()"
+      ],
+      "scopes": [
+        {
+          "report": {
+            "analysisMode": "head-only-git-syntax",
+            "baseRevision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+            "buildArtifactID": "9866BEDA-B0F7-4C17-9BB7-50B2C3F33589",
+            "buildArtifactPath": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-retained-archive-4j97jnfn/json/head-graph.json",
+            "changedFiles": [
+              "UnitTests/ProductionTests.swift"
+            ],
+            "diagnostics": [],
+            "explanations": [
+              {
+                "kind": "dependency",
+                "path": [
+                  "UnitTests.Other.two()"
+                ],
+                "reason": "Head compiler dependencies reach a surviving body with an unchanged declaration header",
+                "revision": "head",
+                "test": "UnitTests/Other/two()"
+              }
+            ],
+            "fullRunReasons": [],
+            "headRevision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+            "ignoredChanges": [],
+            "limitations": [
+              "Head-only mode has no base compiler graph. Except for proven isolated private test helper additions, added/deleted/moved declarations, signature, dispatch, state, resource and configuration changes conservatively select all head tests.",
+              "Focused selection supports surviving function bodies with unchanged headers and private test helpers whose nonescaping source callers and compiler bindings prove isolation. Head dependency paths are evidence; absent old edges are never treated as proof for structural changes.",
+              "Tests are assumed independent. Non-UI runtime isolation is not inferred from base source imports; app-hosted and opaque runtime effects retain explicit fallbacks.",
+              "UI feature mappings are explicit dependency contracts, not measured coverage. Validate selections with full runs."
+            ],
+            "onlyTestingArguments": [
+              "-only-testing:UnitTests/Other/two()"
+            ],
+            "schemaVersion": 2,
+            "selectedTests": [
+              "UnitTests/Other/two()"
+            ],
+            "totalTests": 9,
+            "uiMappingCoverage": {
+              "mappedTests": [
+                "CheckoutUITests/InheritedUITests/testInheritedOne()",
+                "CheckoutUITests/InheritedUITests/testInheritedTwo()",
+                "CheckoutUITests/NotesUITests/testNotes()",
+                "CheckoutUITests/SharingUITests/testShareCopy()",
+                "CheckoutUITests/SharingUITests/testShareLink()",
+                "CheckoutUITests/SharingUITests/testShareSheet()",
+                "CheckoutUITests/SharingUITests/testStandalone()"
+              ],
+              "mappingFilePresent": true,
+              "unmappedTests": [],
+              "unmatchedSelectors": [],
+              "unresolvedBoundaries": []
+            },
+            "unreferencedChanges": []
+          },
+          "scope": {
+            "excludedTestEntries": [],
+            "name": "unit",
+            "paths": [
+              "UnitTests/ProductionTests.swift"
+            ]
+          }
+        },
+        {
+          "report": {
+            "analysisMode": "head-only-git-syntax",
+            "baseRevision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+            "buildArtifactID": "9866BEDA-B0F7-4C17-9BB7-50B2C3F33589",
+            "buildArtifactPath": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-retained-archive-4j97jnfn/json/head-graph.json",
+            "changedFiles": [],
+            "diagnostics": [],
+            "explanations": [],
+            "fullRunReasons": [],
+            "headRevision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+            "ignoredChanges": [],
+            "limitations": [
+              "Head-only mode has no base compiler graph. Except for proven isolated private test helper additions, added/deleted/moved declarations, signature, dispatch, state, resource and configuration changes conservatively select all head tests.",
+              "Focused selection supports surviving function bodies with unchanged headers and private test helpers whose nonescaping source callers and compiler bindings prove isolation. Head dependency paths are evidence; absent old edges are never treated as proof for structural changes.",
+              "Tests are assumed independent. Non-UI runtime isolation is not inferred from base source imports; app-hosted and opaque runtime effects retain explicit fallbacks.",
+              "UI feature mappings are explicit dependency contracts, not measured coverage. Validate selections with full runs."
+            ],
+            "onlyTestingArguments": [],
+            "schemaVersion": 2,
+            "selectedTests": [],
+            "totalTests": 9,
+            "uiMappingCoverage": {
+              "mappedTests": [
+                "CheckoutUITests/InheritedUITests/testInheritedOne()",
+                "CheckoutUITests/InheritedUITests/testInheritedTwo()",
+                "CheckoutUITests/NotesUITests/testNotes()",
+                "CheckoutUITests/SharingUITests/testShareCopy()",
+                "CheckoutUITests/SharingUITests/testShareLink()",
+                "CheckoutUITests/SharingUITests/testShareSheet()",
+                "CheckoutUITests/SharingUITests/testStandalone()"
+              ],
+              "mappingFilePresent": true,
+              "unmappedTests": [],
+              "unmatchedSelectors": [],
+              "unresolvedBoundaries": []
+            },
+            "unreferencedChanges": []
+          },
+          "scope": {
+            "excludedTestEntries": [],
+            "name": "ui",
+            "paths": []
+          }
+        }
+      ]
+    }
+  },
+  "baseline": {
+    "analysisEvents": [
+      {
+        "analyzerCPUSeconds": 0.06961300000000001,
+        "detail": "",
+        "phase": "baseSourceSyntax",
+        "processPeakBytes": 25853952,
+        "revision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+        "seconds": 0.331532833
+      },
+      {
+        "analyzerCPUSeconds": 3.200000000000425e-05,
+        "detail": "",
+        "parentPhase": "selection",
+        "phase": "helperReviewValidation",
+        "processPeakBytes": 25935872,
+        "revision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+        "seconds": 3.5167e-05
+      },
+      {
+        "analyzerCPUSeconds": 0.0007159999999999944,
+        "detail": "",
+        "parentPhase": "selection",
+        "phase": "dependencyIndex",
+        "processPeakBytes": 26001408,
+        "revision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+        "seconds": 0.000715125
+      },
+      {
+        "analyzerCPUSeconds": 0.004036999999999999,
+        "detail": "",
+        "phase": "selection",
+        "processPeakBytes": 26820608,
+        "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+        "seconds": 0.004054
+      },
+      {
+        "analyzerCPUSeconds": 0.0006519999999999998,
+        "detail": "unit",
+        "parentPhase": "selectionScopes",
+        "phase": "scopeSourceSyntax",
+        "processPeakBytes": 26820608,
+        "revision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+        "seconds": 0.000654833
+      },
+      {
+        "analyzerCPUSeconds": 1.2999999999999123e-05,
+        "detail": "unit",
+        "parentPhase": "scopeSelection",
+        "phase": "helperReviewValidation",
+        "processPeakBytes": 26820608,
+        "revision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+        "seconds": 1.3042e-05
+      },
+      {
+        "analyzerCPUSeconds": 3.0000000000030003e-06,
+        "detail": "unit",
+        "parentPhase": "scopeSelection",
+        "phase": "dependencyIndex",
+        "processPeakBytes": 26820608,
+        "revision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+        "seconds": 2.458e-06
+      },
+      {
+        "analyzerCPUSeconds": 0.0029730000000000034,
+        "detail": "unit",
+        "parentPhase": "selectionScopes",
+        "phase": "scopeSelection",
+        "processPeakBytes": 26853376,
+        "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+        "seconds": 0.003031458
+      },
+      {
+        "analyzerCPUSeconds": 0.00020100000000000673,
+        "detail": "ui",
+        "parentPhase": "selectionScopes",
+        "phase": "scopeSourceSyntax",
+        "processPeakBytes": 26869760,
+        "revision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+        "seconds": 0.000200167
+      },
+      {
+        "analyzerCPUSeconds": 1.3000000000013001e-05,
+        "detail": "ui",
+        "parentPhase": "scopeSelection",
+        "phase": "helperReviewValidation",
+        "processPeakBytes": 26869760,
+        "revision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+        "seconds": 1.2916e-05
+      },
+      {
+        "analyzerCPUSeconds": 2.000000000002e-06,
+        "detail": "ui",
+        "parentPhase": "scopeSelection",
+        "phase": "dependencyIndex",
+        "processPeakBytes": 26869760,
+        "revision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+        "seconds": 2.083e-06
+      },
+      {
+        "analyzerCPUSeconds": 0.0009549999999999836,
+        "detail": "ui",
+        "parentPhase": "selectionScopes",
+        "phase": "scopeSelection",
+        "processPeakBytes": 26869760,
+        "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+        "seconds": 0.001212291
+      },
+      {
+        "analyzerCPUSeconds": 0.004951999999999998,
+        "detail": "",
+        "phase": "selectionScopes",
+        "processPeakBytes": 26869760,
+        "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+        "seconds": 0.005274666
+      },
+      {
+        "detail": "blobReads=2, blobHits=2, treeReads=0, treeHits=0, parses=1, parseHits=3, headSyntaxReuse=0",
+        "phase": "baseSourceCache",
+        "revision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+        "seconds": 0
+      },
+      {
+        "detail": "Read, decode and validate retained graph archive",
+        "phase": "savedGraphLoad",
+        "revision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+        "seconds": 0.029057025909423828
+      }
+    ],
+    "analysisMode": "head-only-git-syntax",
+    "baseRevision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+    "buildArtifactID": "9866BEDA-B0F7-4C17-9BB7-50B2C3F33589",
+    "buildArtifactPath": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-retained-archive-4j97jnfn/head-build/head-graph.json",
+    "changedFiles": [
+      "UnitTests/ProductionTests.swift"
+    ],
+    "comparisonMode": "direct",
+    "diagnostics": [
+      {
+        "code": "head_only_unresolved_test",
+        "fallback": {
+          "applicableRevisions": [
+            "base",
+            "head"
+          ],
+          "category": "callbackLifetime",
+          "changedRegions": [
+            {
+              "endLine": 16,
+              "path": "UnitTests/ProductionTests.swift",
+              "startLine": 16
+            }
+          ],
+          "changedSymbols": [
+            "UnitTests:Other:functionDecl[attributeList[attribute[atSign:1:@|identifierType[identifier(\"Test\"):4:Test]]]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"two\"):3:two|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]]]"
+          ],
+          "firstBoundary": "Swift Testing argument/trait factory roots are bound, but runtime trait/scoping callbacks and generic argument-iteration witnesses remain unproven",
+          "overlappingPositiveTests": [],
+          "path": [],
+          "requiredEvidence": "Provide source/compiler evidence that the named callback cannot escape or register cross-test effects. No user callback-lifetime declaration is supported.",
+          "resolution": "unsupported",
+          "scope": "diagnostic-tests",
+          "uncertaintyOnlyTests": [
+            "UnitTests/Scoped/one(_:)"
+          ],
+          "validationFailures": []
+        },
+        "message": "Swift Testing argument/trait factory roots are bound, but runtime trait/scoping callbacks and generic argument-iteration witnesses remain unproven Provide source/compiler evidence that the named callback cannot escape or register cross-test effects. No user callback-lifetime declaration is supported.",
+        "tests": [
+          "UnitTests/Scoped/one(_:)"
+        ]
+      }
+    ],
+    "explanations": [
+      {
+        "kind": "dependency",
+        "path": [
+          "UnitTests.Other.two()"
+        ],
+        "reason": "Head compiler dependencies reach a surviving body with an unchanged declaration header",
+        "revision": "head",
+        "test": "UnitTests/Other/two()"
+      },
+      {
+        "kind": "fallback",
+        "path": [],
+        "reason": "Swift Testing argument/trait factory roots are bound, but runtime trait/scoping callbacks and generic argument-iteration witnesses remain unproven",
+        "revision": "head",
+        "test": "UnitTests/Scoped/one(_:)"
+      }
+    ],
+    "fullRunReasons": [],
+    "headRevision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+    "ignoredChanges": [],
+    "limitations": [
+      "Head-only mode has no base compiler graph. Except for proven isolated private test helper additions, added/deleted/moved declarations, signature, dispatch, state, resource and configuration changes conservatively select all head tests.",
+      "Focused selection supports surviving function bodies with unchanged headers and private test helpers whose nonescaping source callers and compiler bindings prove isolation. Head dependency paths are evidence; absent old edges are never treated as proof for structural changes.",
+      "Tests are assumed independent. Non-UI runtime isolation is not inferred from base source imports; app-hosted and opaque runtime effects retain explicit fallbacks.",
+      "UI feature mappings are explicit dependency contracts, not measured coverage. Validate selections with full runs."
+    ],
+    "onlyTestingArguments": [
+      "-only-testing:UnitTests/Other/two()",
+      "-only-testing:UnitTests/Scoped/one(_:)"
+    ],
+    "schemaVersion": 2,
+    "selectedTests": [
+      "UnitTests/Other/two()",
+      "UnitTests/Scoped/one(_:)"
+    ],
+    "selectionScopes": [
+      {
+        "report": {
+          "analysisMode": "head-only-git-syntax",
+          "baseRevision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+          "buildArtifactID": "9866BEDA-B0F7-4C17-9BB7-50B2C3F33589",
+          "buildArtifactPath": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-retained-archive-4j97jnfn/head-build/head-graph.json",
+          "changedFiles": [
+            "UnitTests/ProductionTests.swift"
+          ],
+          "diagnostics": [
+            {
+              "code": "head_only_unresolved_test",
+              "fallback": {
+                "applicableRevisions": [
+                  "base",
+                  "head"
+                ],
+                "category": "callbackLifetime",
+                "changedRegions": [
+                  {
+                    "endLine": 16,
+                    "path": "UnitTests/ProductionTests.swift",
+                    "startLine": 16
+                  }
+                ],
+                "changedSymbols": [
+                  "UnitTests:Other:functionDecl[attributeList[attribute[atSign:1:@|identifierType[identifier(\"Test\"):4:Test]]]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"two\"):3:two|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]]]"
+                ],
+                "firstBoundary": "Swift Testing argument/trait factory roots are bound, but runtime trait/scoping callbacks and generic argument-iteration witnesses remain unproven",
+                "overlappingPositiveTests": [],
+                "path": [],
+                "requiredEvidence": "Provide source/compiler evidence that the named callback cannot escape or register cross-test effects. No user callback-lifetime declaration is supported.",
+                "resolution": "unsupported",
+                "scope": "diagnostic-tests",
+                "selectionScope": "unit",
+                "uncertaintyOnlyTests": [
+                  "UnitTests/Scoped/one(_:)"
+                ],
+                "validationFailures": []
+              },
+              "message": "Swift Testing argument/trait factory roots are bound, but runtime trait/scoping callbacks and generic argument-iteration witnesses remain unproven Provide source/compiler evidence that the named callback cannot escape or register cross-test effects. No user callback-lifetime declaration is supported.",
+              "tests": [
+                "UnitTests/Scoped/one(_:)"
+              ]
+            }
+          ],
+          "explanations": [
+            {
+              "kind": "dependency",
+              "path": [
+                "UnitTests.Other.two()"
+              ],
+              "reason": "Head compiler dependencies reach a surviving body with an unchanged declaration header",
+              "revision": "head",
+              "test": "UnitTests/Other/two()"
+            },
+            {
+              "kind": "fallback",
+              "path": [],
+              "reason": "Swift Testing argument/trait factory roots are bound, but runtime trait/scoping callbacks and generic argument-iteration witnesses remain unproven",
+              "revision": "head",
+              "test": "UnitTests/Scoped/one(_:)"
+            }
+          ],
+          "fullRunReasons": [],
+          "headRevision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+          "ignoredChanges": [],
+          "limitations": [
+            "Head-only mode has no base compiler graph. Except for proven isolated private test helper additions, added/deleted/moved declarations, signature, dispatch, state, resource and configuration changes conservatively select all head tests.",
+            "Focused selection supports surviving function bodies with unchanged headers and private test helpers whose nonescaping source callers and compiler bindings prove isolation. Head dependency paths are evidence; absent old edges are never treated as proof for structural changes.",
+            "Tests are assumed independent. Non-UI runtime isolation is not inferred from base source imports; app-hosted and opaque runtime effects retain explicit fallbacks.",
+            "UI feature mappings are explicit dependency contracts, not measured coverage. Validate selections with full runs."
+          ],
+          "onlyTestingArguments": [
+            "-only-testing:UnitTests/Other/two()",
+            "-only-testing:UnitTests/Scoped/one(_:)"
+          ],
+          "schemaVersion": 2,
+          "selectedTests": [
+            "UnitTests/Other/two()",
+            "UnitTests/Scoped/one(_:)"
+          ],
+          "totalTests": 9,
+          "uiMappingCoverage": {
+            "mappedTests": [
+              "CheckoutUITests/InheritedUITests/testInheritedOne()",
+              "CheckoutUITests/InheritedUITests/testInheritedTwo()",
+              "CheckoutUITests/NotesUITests/testNotes()",
+              "CheckoutUITests/SharingUITests/testShareCopy()",
+              "CheckoutUITests/SharingUITests/testShareLink()",
+              "CheckoutUITests/SharingUITests/testShareSheet()",
+              "CheckoutUITests/SharingUITests/testStandalone()"
+            ],
+            "mappingFilePresent": true,
+            "unmappedTests": [],
+            "unmatchedSelectors": [],
+            "unresolvedBoundaries": []
+          },
+          "unreferencedChanges": []
+        },
+        "scope": {
+          "excludedTestEntries": [],
+          "name": "unit",
+          "paths": [
+            "UnitTests/ProductionTests.swift"
+          ]
+        }
+      },
+      {
+        "report": {
+          "analysisMode": "head-only-git-syntax",
+          "baseRevision": "eb57fb54041ebf1c546ae2a29576bce7f9631a70",
+          "buildArtifactID": "9866BEDA-B0F7-4C17-9BB7-50B2C3F33589",
+          "buildArtifactPath": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-retained-archive-4j97jnfn/head-build/head-graph.json",
+          "changedFiles": [],
+          "diagnostics": [],
+          "explanations": [],
+          "fullRunReasons": [],
+          "headRevision": "ea92ff019342c278509469812a059b0ddb8ae86c",
+          "ignoredChanges": [],
+          "limitations": [
+            "Head-only mode has no base compiler graph. Except for proven isolated private test helper additions, added/deleted/moved declarations, signature, dispatch, state, resource and configuration changes conservatively select all head tests.",
+            "Focused selection supports surviving function bodies with unchanged headers and private test helpers whose nonescaping source callers and compiler bindings prove isolation. Head dependency paths are evidence; absent old edges are never treated as proof for structural changes.",
+            "Tests are assumed independent. Non-UI runtime isolation is not inferred from base source imports; app-hosted and opaque runtime effects retain explicit fallbacks.",
+            "UI feature mappings are explicit dependency contracts, not measured coverage. Validate selections with full runs."
+          ],
+          "onlyTestingArguments": [],
+          "schemaVersion": 2,
+          "selectedTests": [],
+          "totalTests": 9,
+          "uiMappingCoverage": {
+            "mappedTests": [
+              "CheckoutUITests/InheritedUITests/testInheritedOne()",
+              "CheckoutUITests/InheritedUITests/testInheritedTwo()",
+              "CheckoutUITests/NotesUITests/testNotes()",
+              "CheckoutUITests/SharingUITests/testShareCopy()",
+              "CheckoutUITests/SharingUITests/testShareLink()",
+              "CheckoutUITests/SharingUITests/testShareSheet()",
+              "CheckoutUITests/SharingUITests/testStandalone()"
+            ],
+            "mappingFilePresent": true,
+            "unmappedTests": [],
+            "unmatchedSelectors": [],
+            "unresolvedBoundaries": []
+          },
+          "unreferencedChanges": []
+        },
+        "scope": {
+          "excludedTestEntries": [],
+          "name": "ui",
+          "paths": []
+        }
+      }
+    ],
+    "totalTests": 9,
+    "uiMappingCoverage": {
+      "mappedTests": [
+        "CheckoutUITests/InheritedUITests/testInheritedOne()",
+        "CheckoutUITests/InheritedUITests/testInheritedTwo()",
+        "CheckoutUITests/NotesUITests/testNotes()",
+        "CheckoutUITests/SharingUITests/testShareCopy()",
+        "CheckoutUITests/SharingUITests/testShareLink()",
+        "CheckoutUITests/SharingUITests/testShareSheet()",
+        "CheckoutUITests/SharingUITests/testStandalone()"
+      ],
+      "mappingFilePresent": true,
+      "unmappedTests": [],
+      "unmatchedSelectors": [],
+      "unresolvedBoundaries": []
+    },
+    "unreferencedChanges": []
+  },
+  "testingRuntime": true,
+  "toolSHA256": "7199cec21f5c68b0a2d41af9efb9bdcb345cd92bce62ceba0a7b230f864ad753",
+  "baselineToolSHA256": "ac67f1795d9dbcf06afd62a7d98639f8a29aca69a4beaf62ea471a7d690e158f",
+  "resumedExecution": true,
+  "interruptedExecution": {
+    "reason": "Owned fixture simulator restart interrupted the first execution after selection and product verification.",
+    "outcome": {
+      "exitCode": 1,
+      "seconds": 1334.966604292,
+      "command": [
+        "python3",
+        "Scripts/xcode_retained_archive_test.py",
+        "--testing-runtime",
+        "--tool",
+        "/Users/zac/.codex-workspaces/worktrees/ios-ae6105df-a935-42cd-b665-c9e829b086b5/SwiftTestSelection/.build/debug/swift-test-impact",
+        "--baseline-tool",
+        "/tmp/swift-testing-116/final/baseline-9c7648f",
+        "--destination",
+        "platform=iOS Simulator,id=774FE731-C8A5-4AC0-A4B2-DA7FF79187F7",
+        "--output",
+        "/Users/zac/.codex-workspaces/worktrees/ios-ae6105df-a935-42cd-b665-c9e829b086b5/SwiftTestSelection/Documentation/SwiftTesting116Integration.json",
+        "--keep-work"
+      ]
+    },
+    "calls": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-retained-archive-4j97jnfn/interrupted-calls.jsonl"
+  },
+  "captureTimingNote": "The original capture wall time was not saved before interruption. Original analysis events retain stage timings.",
+  "runtimeAudit": {
+    "identicalAcrossFormats": true,
+    "formats": {
+      "compact": {
+        "factories": 3,
+        "callbacks": 6,
+        "allCallbacksSupported": true
+      },
+      "json": {
+        "factories": 3,
+        "callbacks": 6,
+        "allCallbacksSupported": true
+      }
+    }
+  },
+  "postInventoryRecovery": {
+    "toolSHA256": "6644757a89210f9ea9d01b3edc3c2665d82bdf0353ead26eae049baa36b4cd3b",
+    "formats": {
+      "compact": {
+        "selectedTests": [
+          "UnitTests/Other/two()"
+        ],
+        "selectionSeconds": 0.827227666,
+        "verificationSeconds": 0.863565875
+      },
+      "json": {
+        "selectedTests": [
+          "UnitTests/Other/two()"
+        ],
+        "selectionSeconds": 0.8055328340000001,
+        "verificationSeconds": 0.6084384160000003
+      }
+    },
+    "identicalRuntimeAudits": true,
+    "executedTestBodies": false,
+    "headBuildCount": 1
+  }
+}

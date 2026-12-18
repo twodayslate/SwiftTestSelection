@@ -1,5 +1,9 @@
 # Bounded Swift Testing runtime evidence (#116)
 
+This document records the initial #128 implementation and its historical ledgers.
+See [the completed lifecycle investigation](SwiftTesting116.md) for subsequent
+control-flow, argument-iteration and actual consumer effect evidence.
+
 Custom traits no longer require runtime uncertainty when fresh compiler evidence
 accounts for their construction and every runtime witness. This is a bounded
 contract, not a promise that arbitrary Swift Testing traits can be isolated.

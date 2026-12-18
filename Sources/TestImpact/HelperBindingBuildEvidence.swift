@@ -46,6 +46,11 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
             }
             try inputs.verifyCAS()
         }
+
+        func runtimeImports(_ artifact: XcodeBuildArtifact, required: [String: CASImportMap]) throws -> [String: [String]] {
+            try verify(artifact, required: required)
+            return inputs.importedModules
+        }
     }
 
     private static func collect(log: String, source: URL, sourceInputs: [String: String], artifact: XcodeBuildArtifact,

@@ -29,6 +29,7 @@ USAGE
   swift-test-impact mapping-review --graph HEAD.json --mappings PROPOSED.json
                            --repository DIR --base REV [--base-graph FILE] [--selection-scopes FILE]
                            [--before-tiers FILE --after-tiers FILE] [--output FILE]
+  swift-test-impact runtime-audit --graph FILE [--output FILE]
   swift-test-impact inline-audit --graph FILE [--output FILE]
   swift-test-impact inline-proposal --source FILE --module MODULE --suite CLASS
                            [--method 'testName()'] --payload FILE.json [--output FILE]
@@ -662,23 +663,30 @@ if arguments.isEmpty || analyzerArguments.contains("--help") || analyzerArgument
             try write(encoder.encode(review), to: values["--output"])
             exit(0)
         }
-        if arguments.first == "inline-audit" {
+        if arguments.first == "inline-audit" || arguments.first == "runtime-audit" {
+            let command = arguments[0]
             var values: [String: String] = [:]
             var cursor = 1
             while cursor < arguments.count {
                 let key = arguments[cursor]
                 guard ["--graph", "--output"].contains(key), values[key] == nil, cursor + 1 < arguments.count else {
-                    throw ImpactError("inline-audit requires --graph FILE and optional --output FILE")
+                    throw ImpactError("\(command) requires --graph FILE and optional --output FILE")
                 }
                 values[key] = arguments[cursor + 1]; cursor += 2
             }
-            guard let path = values["--graph"] else { throw ImpactError("inline-audit requires --graph FILE") }
+            guard let path = values["--graph"] else { throw ImpactError("\(command) requires --graph FILE") }
             if let output = values["--output"], URL(fileURLWithPath: output).standardizedFileURL.resolvingSymlinksInPath() == URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath() {
                 throw ImpactError("Audit output must differ from its input graph")
             }
-            let graph = try GraphArchive.decode(Data(contentsOf: URL(fileURLWithPath: path)))
+            let graph = try command == "runtime-audit"
+                ? XcodeAnalysis.executionGraph(at: URL(fileURLWithPath: path))
+                : GraphArchive.decode(Data(contentsOf: URL(fileURLWithPath: path)))
             let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-            try write(encoder.encode(InlineMappingAudit.inspect(graph)), to: values["--output"])
+            if command == "runtime-audit" {
+                try write(encoder.encode(SwiftTestingRuntimeAudit.inspect(graph)), to: values["--output"])
+            } else {
+                try write(encoder.encode(InlineMappingAudit.inspect(graph)), to: values["--output"])
+            }
             exit(0)
         }
         if arguments.first == "inline-proposal" {

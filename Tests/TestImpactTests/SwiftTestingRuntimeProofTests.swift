@@ -4,7 +4,7 @@ import Foundation
 import Testing
 @testable import TestImpact
 
-@Test(arguments: ["recursive", "profile", "nested", "scope", "otherProvider", "global", "opaque", "doubleRun", "conditionalRun", "escapedRun", "taskLocal", "arguments", "eager", "referencePayload"])
+@Test(arguments: ["recursive", "profile", "nested", "scope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "guardedOpaque", "global", "opaque", "doubleRun", "conditionalRun", "escapedRun", "taskLocal", "arguments", "unknownArguments", "shadowArguments", "effectfulArguments", "eager", "referencePayload"])
 func compiledTestingRuntimeCallbacks(scenario: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("testing-runtime-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -12,9 +12,11 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
     let compiler = try CommandRunner.run("xcrun", ["--find", "swiftc"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
     let plugins = URL(fileURLWithPath: compiler).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib/swift/host/plugins/testing")
     let identity = "try await run()"
-    let scoping = ["scope", "otherProvider", "doubleRun", "conditionalRun", "escapedRun", "taskLocal"].contains(scenario)
+    let scoping = ["scope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "guardedOpaque", "doubleRun", "conditionalRun", "escapedRun", "taskLocal"].contains(scenario)
     let callback: String
     switch scenario {
+    case "guardedRun", "guardedOpaque": callback = "guard testCase != nil else { try await run(); return }; try await forward(run)"
+    case "deferRun": callback = "defer { hook() }; try await run()"
     case "doubleRun": callback = identity + "; " + identity
     case "conditionalRun": callback = "if testCase != nil { " + identity + " }"
     case "escapedRun": callback = "try await withoutActuallyEscaping(run) { escaped in try await Task { try await escaped() }.value }"
@@ -39,28 +41,40 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
     nonisolated(unsafe) var shared = false
     @_silgen_name("opaque_runtime") func opaque()
     func hook() {}
+    func forward(_ run: @Sendable () async throws -> Void) async throws { \(scenario == "guardedOpaque" ? "opaque(); " : "")try await run() }
     final class Token { deinit { shared = true } }
     \(scenario == "otherProvider" ? provider : "")
     struct Marker: TestTrait, SuiteTrait\(scoping && scenario != "otherProvider" ? ", TestScoping" : "") {
         \(scenario == "referencePayload" ? "let token = Token()" : "")
-        var isRecursive: Bool { true }
+        var isRecursive: Swift.Bool { true }
+        \(scenario == "caseProvider" ? "func scopeProvider(for test: Test, testCase: Test.Case?) -> Self? { testCase == nil ? nil : self }" : "")
         func prepare(for test: Test) async throws { \(prepare) }
         \(scoping && scenario != "otherProvider" ? scopeMethod : "")
         \(scenario == "otherProvider" ? "func scopeProvider(for test: Test, testCase: Test.Case?) -> Provider? { Provider() }" : "")
     }
     func makeMarker() -> Marker { \(scenario == "eager" ? "shared = true; " : "")return Marker() }
     """
-    let entry = scenario == "arguments" ? "@Test(arguments: [true]) func one(_ value: Bool) {}" : "@Test func one() {}"
+    let argumentScenario = ["arguments", "unknownArguments", "shadowArguments", "effectfulArguments"].contains(scenario)
+    let entry: String
+    switch scenario {
+    case "arguments": entry = "@Test(arguments: [true]) func one(_ value: Bool) {}"
+    case "unknownArguments": entry = "@Test(arguments: Set([true])) func one(_ value: Bool) {}"
+    case "shadowArguments": entry = "@Test(arguments: [Bool()]) func one(_ value: Bool) {}"
+    case "effectfulArguments": entry = "@Test(arguments: makeArguments()) func one(_ value: Bool) {}"
+    default: entry = "@Test func one() {}"
+    }
     let files = ["Traits.swift": trait, "Tests.swift": """
     import Testing
+    \(scenario == "shadowArguments" ? "struct Bool: Sendable {}" : "")
+    \(scenario == "effectfulArguments" ? "func makeArguments() -> [Bool] { shared = true; return [true] }" : "")
     @Suite(\(scenario == "eager" ? "makeMarker()" : "Marker()")) struct Scoped { \(scenario == "nested" ? "struct Inner { " + entry + " }" : entry) }
     struct Other { @Test func two() { let _ = 2 } }
     """]
-    let tests = ["UI/Other/two()", scenario == "arguments" ? "UI/Scoped/one(_:)" : (scenario == "nested" ? "UI/Scoped/Inner/one()" : "UI/Scoped/one()")]
+    let tests = ["UI/Other/two()", argumentScenario ? "UI/Scoped/one(_:)" : (scenario == "nested" ? "UI/Scoped/Inner/one()" : "UI/Scoped/one()")]
     // Link the opaque symbol for inventory capture without teaching the
     // analyzer a body for it. The independently captured SIL remains opaque.
     let link: [String]
-    if scenario == "opaque" {
+    if ["opaque", "guardedOpaque"].contains(scenario) {
         let c = root.appendingPathComponent("opaque.c"), object = root.appendingPathComponent("opaque.o")
         try Data("void opaque_runtime(void) {}".utf8).write(to: c)
         _ = try CommandRunner.run("xcrun", ["clang", "-c", c.path, "-o", object.path], at: root)
@@ -83,11 +97,17 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
     }
     // Profiling adds a linked initializer. Callback purity cannot close that
     // separate process-inventory gap even when every callback is modeled.
-    let supported = ["recursive", "nested", "scope", "otherProvider"].contains(scenario)
+    let supported = ["recursive", "nested", "scope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "arguments"].contains(scenario)
     if scenario == "profile" {
         #expect(graph.functions.values.contains { SwiftTestingRuntimeProof.traits($0, in: graph) })
     }
     let scoped = tests[1]
+    let audit = try SwiftTestingRuntimeAudit.inspect(head)
+    #expect(audit.factories.values.contains { $0.traits } == supported || scenario == "profile" || scenario == "eager" || argumentScenario)
+    if supported { #expect(audit.callbacks.values.allSatisfy { $0.supported }) }
+    if ["global", "opaque", "guardedOpaque", "taskLocal", "referencePayload"].contains(scenario) {
+        #expect(audit.callbacks.values.contains { !$0.supported && !$0.evidence.isEmpty })
+    }
     if supported {
         #expect(graph.testDiagnostics[scoped]?.isEmpty ?? true, "\(graph.testDiagnostics[scoped] ?? [])")
         #expect(graph.functions[SwiftTestingDiscoveryRoots.processRoot("UI")]?.hasOpaqueRuntimeDependency == false)
@@ -110,11 +130,17 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
         // Preserve genuine callback consumers, even when the callback is pure.
         let hook = try #require(graph.functions.values.first { $0.name == "hook()" })
         #expect(graph.dependencyPath(from: graph.tests[scoped] ?? [], to: [hook.id]) != nil)
-        for missing in ["body", "slots", "witness", "oneWitness", "version", "shadowSDK"] {
+        for missing in ["body", "slots", "witness", "oneWitness", "version", "shadowSDK"] + (scenario == "arguments" ? ["arguments", "argumentType", "argumentVersion"] : []) + (["guardedRun", "deferRun"].contains(scenario) ? ["flow", "flowVersion", "flowPosition"] : []) {
             var legacy = head
             for id in legacy.dependencies!.functions.keys {
                 switch missing {
                 case "body": legacy.dependencies!.functions[id]?.swiftTestingRuntimeBody = nil
+                case "arguments": legacy.dependencies!.functions[id]?.swiftTestingRuntimeArguments = nil
+                case "argumentType": legacy.dependencies!.functions[id]?.swiftTestingRuntimeArguments?.typesAuthenticated = nil
+                case "argumentVersion": legacy.dependencies!.functions[id]?.swiftTestingRuntimeArguments?.version = 0
+                case "flow": legacy.dependencies!.functions[id]?.swiftTestingScopeFlow = nil
+                case "flowVersion": legacy.dependencies!.functions[id]?.swiftTestingScopeFlow?.version = 0
+                case "flowPosition": legacy.dependencies!.functions[id]?.swiftTestingScopeFlow?.parameter = 100
                 case "slots": legacy.dependencies!.functions[id]?.swiftTestingRuntimeTraits = nil
                 case "witness": legacy.dependencies!.functions[id]?.swiftTestingRuntimeWitnesses = nil
                 case "oneWitness":
@@ -139,4 +165,24 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
     head.runtimeInventory = .init(imports: ["UI": ["App"], "App": []], hosts: ["UI": ["UI", "App"]])
     let boundary = TestRuntimeBoundary(target: "UI", modules: ["UI"], rationale: "Test-only fixture")
     #expect(boundary.validationFailure(in: head) != nil)
+}
+
+@Test func swiftTestingScopeControlFlowRejectsLoopsAliasesAndSkippedErrors() {
+    let header = "sil @scope : $@convention(thin) @async (@guaranteed @noescape @Sendable @async @callee_guaranteed () -> @error any Error) -> @error any Error {"
+    let entry = "bb0(%0 : $@noescape @Sendable @async @callee_guaranteed () -> @error any Error):"
+    let body = [header, entry,
+        "try_apply %0() : $@noescape @Sendable @async @callee_guaranteed () -> @error any Error, normal bb1, error bb2",
+        "bb1(%1 : $()):", "%2 = tuple ()", "return %2", "bb2(%3 : $any Error):", "throw %3"]
+    #expect(SwiftTestingRuntimeProof.scopeFlow(body)?.parameter == 0)
+    #expect(SwiftTestingRuntimeProof.scopeFlow([header, entry, "br bb0"]) == nil)
+    #expect(SwiftTestingRuntimeProof.scopeFlow([header, entry, "%1 = copy_value %0", "return %1"]) == nil)
+    // A preceding throwing call can exit before consuming the continuation.
+    // Keep this graph acyclic so rejection specifically checks the skipped exit.
+    let skippedError = [header, entry, "%9 = function_ref @check : $@convention(thin) () -> @error any Error",
+        "try_apply %9() : $@convention(thin) () -> @error any Error, normal bb1, error bb2",
+        "bb1(%1 : $()):",
+        "try_apply %0() : $@noescape @Sendable @async @callee_guaranteed () -> @error any Error, normal bb3, error bb4",
+        "bb2(%2 : $any Error):", "throw %2", "bb3(%3 : $()):", "%5 = tuple ()", "return %5",
+        "bb4(%4 : $any Error):", "throw %4"]
+    #expect(SwiftTestingRuntimeProof.scopeFlow(skippedError) == nil)
 }

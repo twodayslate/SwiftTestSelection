@@ -81,6 +81,11 @@ consumer capture or a product-verification claim.
 
 ## Swift Testing UI tests (#91)
 
+For current bounded trait/scoping support, scalar-array iteration and the actual
+consumer lifecycle audit, see [the #116 evidence](SwiftTesting116.md). The #91
+implementation and native-runner controls below record the earlier limitations
+and their original counts.
+
 [Apple's Xcode 27.3 release notes](https://developer.apple.com/documentation/xcode-release-notes/xcode-27_3-release-notes)
 confirm Swift Testing with XCUIAutomation. Discovery retains Xcode's exact IDs,
 including top-level functions and nested suites. Compiler binding now handles

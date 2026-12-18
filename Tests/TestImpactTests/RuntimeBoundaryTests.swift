@@ -168,6 +168,17 @@ func invalidBoundaryCannotSuppressFallback(failure: String) {
     #expect(inventory.requiredModules(for: "Hosted") == ["Hosted", "App", "Core"])
     #expect(inventory.imports["UI"] == nil)
     #expect(inventory.unavailableModules?["UI"]?.contains("Unsupported") == true)
+    let cachedLog = log.replacingOccurrences(of: " -explicit-module-build", with: " -explicit-module-build -cache-compile-job")
+    let cached = XcodeRuntimeInventory.capture(log: cachedLog,
+        settings: settings, verifiedCASImports: ["Core": ["Foundation"], "App": ["Core", "Foundation"], "Tests": ["Core"], "Hosted": ["App", "Core"]])
+    #expect(cached.requiredModules(for: "Tests") == ["Tests", "Core"])
+    #expect(cached.requiredModules(for: "Hosted") == ["Hosted", "App", "Core"])
+    let unknownCAS = XcodeRuntimeInventory.capture(log: cachedLog, settings: settings)
+    #expect(unknownCAS.requiredModules(for: "Tests") == nil)
+    #expect(unknownCAS.unavailableModules?["Core"]?.contains("authenticated CAS") == true)
+    // A reduced CAS seal cannot adopt a neighboring, unsealed disk map.
+    let partial = XcodeRuntimeInventory.capture(log: log, settings: settings, verifiedCASImports: ["Core": ["Foundation"]])
+    #expect(partial.requiredModules(for: "Tests") == nil)
     try FileManager.default.removeItem(at: root.appendingPathComponent("Core/Core-dependencies-1.json"))
     let missing = XcodeRuntimeInventory.capture(log: log, settings: settings)
     #expect(missing.requiredModules(for: "Tests") == nil)

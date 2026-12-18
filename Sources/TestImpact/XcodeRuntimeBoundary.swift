@@ -28,7 +28,7 @@ public struct XcodeRuntimeInventory: Codable, Sendable {
         self.imports = imports; self.hosts = hosts; self.diagnostics = diagnostics
     }
 
-    static func capture(log: String, settings: [XcodeBuildSettings]) -> Self {
+    static func capture(log: String, settings: [XcodeBuildSettings], verifiedCASImports: [String: [String]]? = nil) -> Self {
         do {
             var invocations: [String: [String]] = [:]
             for line in log.components(separatedBy: .newlines) {
@@ -50,6 +50,13 @@ public struct XcodeRuntimeInventory: Codable, Sendable {
                           !args.contains("-import-objc-header"),
                           let i = args.firstIndex(of: "-output-file-map"), i + 1 < args.count else {
                         throw ImpactError("Unsupported compiler import inventory: \(module)")
+                    }
+                    if args.contains("-cache-compile-job") || verifiedCASImports != nil {
+                        guard let names = verifiedCASImports?[module], !names.isEmpty else {
+                            throw ImpactError("Missing authenticated CAS import map: \(module)")
+                        }
+                        imports[module] = Set(names).intersection(invocations.keys)
+                        continue
                     }
                     let directory = URL(fileURLWithPath: args[i + 1]).deletingLastPathComponent()
                     let maps = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
@@ -130,6 +137,40 @@ public struct XcodeRuntimeInventory: Codable, Sendable {
             for dependency in dependencies where modules.insert(dependency).inserted { pending.append(dependency) }
         }
         return modules
+    }
+}
+
+extension XcodeTestGraph {
+    /// Recover runtime imports from the same sealed build, including older
+    /// retained graphs whose inventory reader understood only filesystem maps.
+    /// This reduced CAS evidence grants no helper, macro or effect proof.
+    mutating func restoreCASRuntimeInventory() {
+        guard let artifact = buildArtifact, let required = artifact.requiredCASMaps, !required.isEmpty,
+              let workspace = artifact.retainedWorkspace else { return }
+        do {
+            let log = try Data(contentsOf: workspace.appendingPathComponent("build.log"))
+            let settings = try Data(contentsOf: workspace.appendingPathComponent("build-settings.json"))
+            guard XcodeGraphCache.digest(log) == artifact.buildLogDigest,
+                  XcodeGraphCache.digest(settings) == artifact.buildSettingsDigest else {
+                throw ImpactError("Runtime inventory log/settings differ from the captured build")
+            }
+            let imported: [String: [String]]
+            if let seal = artifact.casSeal {
+                imported = try seal.runtimeImports(artifact, required: required)
+            } else {
+                try artifact.verifyCAS()
+                guard let evidence = artifact.helperBindingBuild else { throw ImpactError("Missing authenticated runtime imports") }
+                imported = evidence.importedModules
+            }
+            guard Set(required.keys).isSubset(of: Set(imported.keys)) else { throw ImpactError("Incomplete authenticated runtime import inventory") }
+            // Full binding evidence also seals disk-module imports. Reduced
+            // CAS seals contain only their authenticated CAS modules.
+            runtimeInventory = .capture(log: String(decoding: log, as: UTF8.self),
+                settings: try JSONDecoder().decode([XcodeBuildSettings].self, from: settings),
+                verifiedCASImports: imported)
+        } catch {
+            runtimeInventory = .init(imports: [:], hosts: [:], diagnostics: ["Runtime CAS inventory unavailable: \(error)"])
+        }
     }
 }
 

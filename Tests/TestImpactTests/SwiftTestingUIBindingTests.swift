@@ -1825,9 +1825,9 @@ private func verifyDiscoveryEdit(scenario: String) throws {
         @Suite(Marker()) struct Scoped { @Test func read() {} }
         """], tests: tests, root: root, compilerArguments: ["-plugin-path", plugins.path], module: "Core", target: "Core", allowTestDiagnostics: true, compiler: compiler)
     let diagnostics = try #require(graph.dependencies?.testDiagnostics)
-    // Discovery of the other suite is still process-wide. Only the
-    // documented member's trait callback uncertainty can be discharged.
+    // Native scalar-array arguments discharge their iteration uncertainty.
+    // Discovery of the other suite remains process-wide for both plain entries.
     #expect(diagnostics[tests[0]] == [SwiftTestingDiscoveryRoots.unresolvedEffects])
     #expect(diagnostics[tests[1]]?.contains(SwiftTestingDiscoveryRoots.traitRuntimeEvidence) == true)
-    #expect(diagnostics[tests[2]]?.contains(SwiftTestingDiscoveryRoots.runtimeEvidence) == true)
+    #expect(diagnostics[tests[2]] == [SwiftTestingDiscoveryRoots.unresolvedEffects])
 }

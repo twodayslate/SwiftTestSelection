@@ -87,6 +87,7 @@ enum RetainedXcodeBuild {
                 }
             }
         }
+        graph.restoreCASRuntimeInventory()
         let graphFile = workspace.appendingPathComponent("head-graph.json")
         // Keep the public bundle path stable; GraphArchive detects compact and
         // legacy JSON contents. Seal the bytes actually written to disk.
@@ -106,7 +107,9 @@ enum RetainedXcodeBuild {
         guard completion.schemaVersion == 1, completion.graphDigest == (try ArtifactFiles.digest(path)) else {
             throw ImpactError("Retained head graph is incomplete, corrupt, or incompatible. Build and select again.")
         }
-        return try GraphArchive.decodeValue(XcodeTestGraph.self, from: Data(contentsOf: path))
+        var graph = try GraphArchive.decodeValue(XcodeTestGraph.self, from: Data(contentsOf: path))
+        graph.restoreCASRuntimeInventory()
+        return graph
     }
 }
 
