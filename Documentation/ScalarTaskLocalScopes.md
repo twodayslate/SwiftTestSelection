@@ -65,8 +65,12 @@ linked, hosted and UI process discovery checks remain independent.
 ## Reproduction and controls
 
 `compiledScalarTaskLocalScopes` compiles positive and negative sources and checks
-exact selection through both archive formats. It also corrupts emitted push/pop,
-stack capture, scalar transfer and immutable-storage instructions, and removes
+exact selection through both archive formats. On pre-6.4 toolchains, it checks
+that the unrecognized SDK ABI retains scalar-scope fallback. The independent
+`capturedScalarTaskLocalContract` uses the retained Swift 6.4.4 SIL fixture to
+exercise the positive proof, corrupted instructions and missing evidence even
+on those older test runners. The compiled controls also corrupt emitted push/pop,
+stack capture, scalar transfer and immutable-storage instructions, and remove
 individual evidence fragments and provenance. `compiledTestingRuntimeCallbacks`
 retains the previous controls, including unsupported `Bool` TaskLocal scopes.
 The release regression selection recorded in the ledger passes all 26 tests,

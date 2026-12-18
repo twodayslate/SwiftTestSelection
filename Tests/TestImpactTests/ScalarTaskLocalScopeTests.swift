@@ -49,11 +49,22 @@ func compiledScalarTaskLocalScopes(scenario: String) throws {
     let tests = ["UI/Other/two()", "UI/Scoped/one()"]
     let head = try boundaryGraph(files, tests: tests, root: root, compilerArguments: ["-plugin-path", plugins.path], allowTestDiagnostics: true, compiler: compiler)
     let graph = try #require(head.dependencies)
-    let supported = ["scalar", "declarationOnly"].contains(scenario)
+    // The whole-body SDK contract starts with Swift 6.4's caller-isolated ABI.
+    // Older compilers must retain fallback rather than satisfy that contract.
+    #if compiler(>=6.4)
+    let scalarToolchainSupported = true
+    #else
+    let scalarToolchainSupported = false
+    #endif
+    let supported = scenario == "declarationOnly" || scenario == "scalar" && scalarToolchainSupported
     let audit = try SwiftTestingRuntimeAudit.inspect(head)
-    #expect(audit.callbacks.values.filter(\.scope).allSatisfy { $0.supported } == supported)
-    if ["scalar", "sharedDefer", "callbackGlobal", "foreignCallback"].contains(scenario) {
-        #expect(audit.callbacks.values.filter(\.scope).allSatisfy { $0.continuationPathsBounded })
+    let scopes = audit.callbacks.values.filter(\.scope)
+    #expect(!scopes.isEmpty)
+    #expect(scopes.allSatisfy { $0.supported } == supported)
+    if scenario == "sharedDefer" {
+        #expect(scopes.allSatisfy { $0.continuationPathsBounded })
+    } else if ["scalar", "callbackGlobal", "foreignCallback"].contains(scenario) {
+        #expect(scopes.allSatisfy { $0.continuationPathsBounded } == scalarToolchainSupported)
     }
     var base = head.sources
     base["UI:ProductionTests.swift"] = .parse(files["ProductionTests.swift"]!.replacingOccurrences(of: "after", with: "before"), path: "ProductionTests.swift", module: "UI")
@@ -67,7 +78,7 @@ func compiledScalarTaskLocalScopes(scenario: String) throws {
         try JSONEncoder().encode(head).write(to: URL(fileURLWithPath: path).appendingPathComponent("scalar-" + scenario + ".json"))
         try JSONEncoder().encode(audit).write(to: URL(fileURLWithPath: path).appendingPathComponent("scalar-" + scenario + "-audit.json"))
     }
-    if scenario == "scalar" {
+    if scenario == "scalar", scalarToolchainSupported {
         #expect(graph.functions.values.filter { $0.swiftTestingTaskLocal != nil }.count == 6)
         let sil = try String(contentsOf: root.appendingPathComponent("UI.sil"), encoding: .utf8)
         for mutation in ["removeTaskLocalValue", "addTaskLocalValue", "[on_stack]", "copy_addr [take]", "[let]"] {
@@ -99,6 +110,50 @@ func compiledScalarTaskLocalScopes(scenario: String) throws {
                 }
                 #expect(selected(try GraphArchive.decode(GraphArchive.encode(stale))) == tests, "\(id): \(mutation)")
             }
+        }
+    }
+}
+
+/// Exercise the captured SDK contract even when the test runner uses an older
+/// compiler. The compiled controls above independently check its SDK's fallback.
+@Test func capturedScalarTaskLocalContract() throws {
+    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("Fixtures/ScalarTaskLocal")
+    let sil = try String(contentsOf: fixture.appendingPathComponent("Swift-6.4.4.sil"), encoding: .utf8)
+    func graph(_ text: String) -> DependencyGraph {
+        var graph = DependencyGraph(functions: SILParser.parse(text, module: "UI", sourceRoot: fixture).functions)
+        SwiftTestingTaskLocalProof.bind(graph: &graph, compiler: nil)
+        return graph
+    }
+    let captured = graph(sil)
+    let scope = try #require(captured.functions.values.first { $0.swiftTestingTaskLocal?.role == "scope" })
+    #expect(captured.functions.values.filter { $0.swiftTestingTaskLocal != nil }.count == 6)
+    func supported(_ graph: DependencyGraph) -> Bool {
+        SwiftTestingRuntimeProof.bounded([scope.id], in: graph, scope: true)
+    }
+    func roundTrips(_ graph: DependencyGraph) throws -> [DependencyGraph] {
+        var snapshot = XcodeTestGraph(targets: [], tests: [])
+        snapshot.dependencies = graph
+        return try [GraphArchive.encode(snapshot), JSONEncoder().encode(snapshot)].map {
+            try #require(GraphArchive.decode($0).dependencies)
+        }
+    }
+    for restored in try roundTrips(captured) {
+        #expect(supported(restored))
+        #expect(SwiftTestingRuntimeProof.continuationBounded(scope.id, in: restored))
+    }
+    for mutation in ["removeTaskLocalValue", "addTaskLocalValue", "[on_stack]", "copy_addr [take]", "[let]"] {
+        #expect(sil.contains(mutation))
+        for restored in try roundTrips(graph(sil.replacingOccurrences(of: mutation, with: "unproven_contract"))) {
+            #expect(!supported(restored), "\(mutation)")
+            #expect(!SwiftTestingRuntimeProof.continuationBounded(scope.id, in: restored), "\(mutation)")
+        }
+    }
+    for id in captured.functions.keys where captured.functions[id]?.swiftTestingTaskLocal != nil {
+        var missing = captured
+        missing.functions[id]?.swiftTestingTaskLocal = nil
+        for restored in try roundTrips(missing) {
+            #expect(!supported(restored), "\(id)")
         }
     }
 }
