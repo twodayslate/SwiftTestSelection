@@ -68,7 +68,8 @@ enum SwiftTestingDiscoveryRoots {
         let producers = graph.functions.values.reduce(into: Set<String>()) { symbols, node in
             if let applied = node.swiftTestingTraitProducers { symbols.formUnion(applied) }
         }
-        guard !producers.isEmpty else { return }
+        let argumentProviders = Set(graph.functions.values.flatMap { $0.swiftTestingRuntimeArguments?.providers ?? [] })
+        guard !producers.isEmpty || !argumentProviders.isEmpty else { return }
         let protocols: Set<Substring> = ["Trait", "SuiteTrait", "TestTrait", "TestScoping"]
         var targets = Set<String>()
         for (key, symbols) in tables {
@@ -77,8 +78,14 @@ enum SwiftTestingDiscoveryRoots {
                   protocols.contains(owner) else { continue }
             targets.formUnion(symbols)
         }
-        guard !targets.isEmpty else { return }
-        let names = SILOwnership.demangledNames(producers.union(targets).sorted(), compiler: compiler)
+        let names = SILOwnership.demangledNames(producers.union(targets).union(argumentProviders).sorted(), compiler: compiler)
+        let scalarArray = try! NSRegularExpression(pattern: #"^closure #\d+ @Sendable \(\) async(?: throws)? -> \[Swift\.(?:Bool|U?Int(?:8|16|32|64)?|Float|Double)\] in "#)
+        for (id, node) in graph.functions where node.swiftTestingRuntimeArguments != nil {
+            graph.functions[id]?.swiftTestingRuntimeArguments?.typesAuthenticated =
+                node.swiftTestingRuntimeArguments?.providers.allSatisfy {
+                    names[$0].map { Pattern.groups(scalarArray, in: $0) != nil } ?? false
+                } == true
+        }
         let prefixes = protocols.map { "protocol witness for Testing." + $0 + "." }
         var witnesses: [String: Set<String>] = [:]
         var requirements: [String: [String: Set<String>]] = [:]
@@ -547,9 +554,11 @@ enum SwiftTestingDiscoveryRoots {
             graph.testDiagnostics[test]?.removeAll {
                 $0 == parameterizedArguments
             }
-            let boundedFactory = factory.map { SwiftTestingRuntimeProof.traits($0, in: graph) } == true &&
-                factory?.swiftTestingDeferredProviderCount == 0
-            let factoryKind = factory?.swiftTestingMetadataFactory ?? (boundedFactory ? factory?.swiftTestingRuntimeTraits?.kind : nil)
+            let boundedTraits = factory.map { SwiftTestingRuntimeProof.traits($0, in: graph) } == true
+            let boundedArguments = factory.map { SwiftTestingRuntimeProof.arguments($0, in: graph) } == true
+            let argumentKind = boundedArguments && factory?.swiftTestingRuntimeArguments?.metadataCleanup == true &&
+                (factory?.swiftTestingExistentialTypes == [] || boundedTraits) ? factory?.swiftTestingRuntimeArguments?.kind : nil
+            let factoryKind = factory?.swiftTestingMetadataFactory ?? (boundedTraits && boundedArguments ? factory?.swiftTestingRuntimeTraits?.kind : nil) ?? argumentKind
             let metadataSuites = (suites[module] ?? []).allSatisfy { metadataSuite($0) }
             let localMember = factoryRoots.allSatisfy { $0.hasPrefix("$s" + String(module.utf8.count) + module) }
             // Excluding suite runtime uncertainty also requires a local, non-inheriting

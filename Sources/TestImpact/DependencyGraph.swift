@@ -62,6 +62,8 @@ public struct FunctionNode: Codable, Sendable, Equatable {
     /// Direct callees whose results are stored into the SDK traits array.
     public var swiftTestingTraitProducers: Set<String>? = nil
     var swiftTestingRuntimeBody: SwiftTestingRuntimeProof.Body? = nil
+    var swiftTestingScopeFlow: SwiftTestingRuntimeProof.ScopeFlow? = nil
+    var swiftTestingRuntimeArguments: SwiftTestingRuntimeProof.Arguments? = nil
     var swiftTestingRuntimeTraits: SwiftTestingRuntimeProof.Traits? = nil
     /// Complete callback inventory for every applied slot. Bool marks the
     /// TestScoping callback, whose sole indirect call is the SDK-supplied body.
@@ -137,6 +139,8 @@ public struct FunctionNode: Codable, Sendable, Equatable {
         if swiftTestingDeferredProviderCount != other.swiftTestingDeferredProviderCount { swiftTestingDeferredProviderCount = nil }
         if swiftTestingDeferredConditions != other.swiftTestingDeferredConditions { swiftTestingDeferredConditions = nil }
         if swiftTestingRuntimeBody != other.swiftTestingRuntimeBody { swiftTestingRuntimeBody = nil }
+        if swiftTestingScopeFlow != other.swiftTestingScopeFlow { swiftTestingScopeFlow = nil }
+        if swiftTestingRuntimeArguments != other.swiftTestingRuntimeArguments { swiftTestingRuntimeArguments = nil }
         if swiftTestingRuntimeTraits != other.swiftTestingRuntimeTraits { swiftTestingRuntimeTraits = nil }
         if swiftTestingRuntimeWitnesses != other.swiftTestingRuntimeWitnesses { swiftTestingRuntimeWitnesses = nil }
         dynamicCallSignatures = union(dynamicCallSignatures, other.dynamicCallSignatures)

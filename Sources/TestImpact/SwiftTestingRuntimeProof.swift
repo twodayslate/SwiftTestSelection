@@ -24,6 +24,32 @@ enum SwiftTestingRuntimeProof {
         var metadataCleanupCandidate: Bool
     }
 
+    struct Arguments: Codable, Equatable, Sendable {
+        var version = 1
+        var kind: String
+        var providers: [String]
+        var typesAuthenticated: Bool? = nil
+        var metadataCleanup: Bool
+    }
+
+    /// Native arrays of compiler-authenticated Swift scalars have no project
+    /// Collection witnesses or element destruction. Provider effects are checked
+    /// independently; a native result type alone does not establish locality.
+    static func arguments(_ node: FunctionNode, in graph: DependencyGraph) -> Bool {
+        if node.swiftTestingDeferredProviderCount == 0 { return true }
+        guard let proof = node.swiftTestingRuntimeArguments, proof.version == 1,
+              proof.typesAuthenticated == true, !proof.providers.isEmpty,
+              node.swiftTestingDeferredProviderCount == proof.providers.count else { return false }
+        return proof.providers.allSatisfy { id in
+            guard let provider = graph.functions[id], let refs = provider.compilerReferences else { return false }
+            return provider.hasModeledDiscoveryInstructions == true && provider.mayDestroyValue == false &&
+                provider.stateAccesses == [] && provider.dynamicDeclarations.isEmpty &&
+                provider.uncertainties.isEmpty && provider.dependencies == refs &&
+                refs.isSubset(of: SwiftTestingDiscoveryEffects.metadataCallees) &&
+                refs.allSatisfy { graph.functions[$0]?.hasProjectRuntimeContext != true }
+        }
+    }
+
     private static let ref = try! NSRegularExpression(pattern: #"^(%\d+) = function_ref @([^ ]+) : "#)
     private static let input = try! NSRegularExpression(pattern: #"(%\d+) : \$@noescape @Sendable @async @callee_guaranteed \(\) -> @error any Error"#)
     private static let call = try! NSRegularExpression(pattern: #"^try_apply (%\d+)(?:<[^>]+>)?\(([^)]*)\) : .* normal bb1, error bb2$"#)
@@ -87,6 +113,8 @@ enum SwiftTestingRuntimeProof {
                  "struct", "tuple", "tuple_extract", "struct_extract", "metatype", "return", "throw",
                  "increment_profiler_counter":
                 break
+            case "br", "cond_br", "switch_enum", "switch_enum_addr":
+                guard callback == nil else { return nil }
             case "store":
                 guard let output, rhs.hasSuffix(" to " + output) else { return nil }
             default: return nil
@@ -95,10 +123,11 @@ enum SwiftTestingRuntimeProof {
         if callback != nil {
             guard forwarding != nil, calls == 1, callbackUses == 1, blocks == ["bb0", "bb1", "bb2"] else { return nil }
         } else {
-            guard blocks == ["bb0"] || (calls == 1 && blocks == ["bb0", "bb1", "bb2"]) else { return nil }
+            guard blocks == ["bb0"] || (calls == 1 && blocks == ["bb0", "bb1", "bb2"]) ||
+                (calls == 0 && !blocks.isEmpty && blocks.count <= 64) else { return nil }
         }
         let trivial = header.range(of: #" -> [A-Za-z_][A-Za-z_0-9.]* \{$"#, options: .regularExpression) != nil
-        return Body(trivialResult: trivial, scopeForwarding: forwarding)
+        return Body(version: callback == nil && blocks.count > 1 && calls == 0 ? 3 : 1, trivialResult: trivial, scopeForwarding: forwarding)
     }
 
     /// Exact SDK defaults have no project dispatch. A shadow Testing module is
@@ -118,14 +147,22 @@ enum SwiftTestingRuntimeProof {
             if defaults.contains(id) { return !scope && graph.functions[id]?.hasProjectRuntimeContext != true }
             if complete.contains(id) { return true }
             guard active.insert(id).inserted, let node = graph.functions[id],
-                  let body = node.swiftTestingRuntimeBody, body.version == 1,
+                  let body = node.swiftTestingRuntimeBody, [1, 2, 3].contains(body.version),
                   (body.scopeForwarding != nil) == scope,
                   let refs = node.compilerReferences, node.stateAccesses == [],
                   node.dynamicDeclarations.isEmpty, node.mayDestroyValue == false,
                   node.dependencies == refs,
                   node.uncertainties.subtracting(scope ? ["Indirect function invocation"] : []).isEmpty else { return false }
-            if let forwarding = body.scopeForwarding, forwarding != "invoke" {
-                guard refs == [forwarding], visit(forwarding, scope: true) else { return false }
+            if body.version == 2 {
+                guard scope, let flow = node.swiftTestingScopeFlow, flow.version == 1, flow.modeledOperations,
+                      continuationBounded(id, in: graph),
+                      flow.forwards.keys.allSatisfy({ visit($0, scope: true) }),
+                      refs.subtracting(flow.forwards.keys).allSatisfy({ visit($0, scope: false) }) else { return false }
+            } else if let forwarding = body.scopeForwarding, forwarding != "invoke" {
+                guard refs == [forwarding],
+                      graph.functions[forwarding]?.swiftTestingRuntimeBody?.version != 2 ||
+                        graph.functions[forwarding]?.swiftTestingScopeFlow?.parameter == 2,
+                      visit(forwarding, scope: true) else { return false }
             } else {
                 guard refs.allSatisfy({ visit($0, scope: false) }) else { return false }
             }

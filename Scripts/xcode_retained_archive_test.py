@@ -42,7 +42,7 @@ p.add_argument('--tool', type=Path, required=True)
 p.add_argument('--destination', required=True)
 p.add_argument('--output', type=Path, required=True)
 p.add_argument('--keep-work', action='store_true')
-p.add_argument('--testing-runtime', action='store_true', help='Use a recursive Swift Testing scope and an unrelated entry edit')
+p.add_argument('--testing-runtime', action='store_true', help='Use guarded/deferred scope forwarding, scalar-array arguments and an unrelated entry edit')
 p.add_argument('--baseline-tool', type=Path, help='Compare the saved head graph with this pre-runtime-proof tool')
 a = p.parse_args()
 if a.testing_runtime and not a.baseline_tool:
@@ -74,11 +74,16 @@ struct Marker: TestTrait, SuiteTrait, TestScoping {
     var isRecursive: Bool { true }
     func prepare(for test: Test) async throws { runtimeHook() }
     func provideScope(for test: Test, testCase: Test.Case?, performing run: @Sendable () async throws -> Void) async throws {
+        guard testCase != nil else { try await run(); return }
+        try await forward(run)
+    }
+    private func forward(_ run: @Sendable () async throws -> Void) async throws {
+        defer { runtimeHook() }
         try await run()
     }
 }
 func runtimeHook() {}
-@Suite(Marker()) struct Scoped { @Test func one() { #expect(true) } }
+@Suite(Marker()) struct Scoped { @Test(arguments: [true]) func one(_ value: Bool) { #expect(value) } }
 struct Other { @Test func two() { #expect(true, "before") } }
 ''')
 
@@ -140,7 +145,7 @@ struct Other { @Test func two() { #expect(true, "before") } }
     baseline = None
     if a.testing_runtime:
         baseline = json.loads(run([a.baseline_tool.resolve(strict=True), 'select', *common, *comparison, '--head-graph', original]).stdout)
-        assert baseline['selectedTests'] == ['UnitTests/Other/two()', 'UnitTests/Scoped/one()'], baseline['selectedTests']
+        assert baseline['selectedTests'] == ['UnitTests/Other/two()', 'UnitTests/Scoped/one(_:)'], baseline['selectedTests']
         assert any(d['code'] == 'head_only_unresolved_test' for d in baseline['diagnostics'])
         (directory / 'baseline-report.json').write_text(json.dumps(baseline))
     completion = json.loads((bundle / 'complete.json').read_text())

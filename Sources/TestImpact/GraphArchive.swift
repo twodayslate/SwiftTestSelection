@@ -45,6 +45,8 @@ public enum GraphArchive {
         var swiftTestingDiscoveryReferences: [String: Set<String>]?
         var swiftTestingTraitProducers: [String: Set<String>]?
         var swiftTestingRuntimeBodies: [String: SwiftTestingRuntimeProof.Body]?
+        var swiftTestingScopeFlows: [String: SwiftTestingRuntimeProof.ScopeFlow]?
+        var swiftTestingRuntimeArguments: [String: SwiftTestingRuntimeProof.Arguments]?
         var swiftTestingRuntimeTraits: [String: SwiftTestingRuntimeProof.Traits]?
         var swiftTestingRuntimeWitnesses: [String: [String: Bool]]?
         var swiftTestingExistentialTypes: [String: Set<String>]?
@@ -106,6 +108,8 @@ public enum GraphArchive {
             swiftTestingDiscoveryReferences = graph.functions.compactMapValues(\.swiftTestingDiscoveryReferences)
             swiftTestingTraitProducers = graph.functions.compactMapValues(\.swiftTestingTraitProducers)
             swiftTestingRuntimeBodies = graph.functions.compactMapValues(\.swiftTestingRuntimeBody)
+            swiftTestingScopeFlows = graph.functions.compactMapValues(\.swiftTestingScopeFlow)
+            swiftTestingRuntimeArguments = graph.functions.compactMapValues(\.swiftTestingRuntimeArguments)
             swiftTestingRuntimeTraits = graph.functions.compactMapValues(\.swiftTestingRuntimeTraits)
             swiftTestingRuntimeWitnesses = graph.functions.compactMapValues(\.swiftTestingRuntimeWitnesses)
             swiftTestingExistentialTypes = graph.functions.compactMapValues(\.swiftTestingExistentialTypes)
@@ -209,6 +213,8 @@ public enum GraphArchive {
                 node.swiftTestingDiscoveryReferences = swiftTestingDiscoveryReferences?[node.id]
                 node.swiftTestingTraitProducers = swiftTestingTraitProducers?[node.id]
                 node.swiftTestingRuntimeBody = swiftTestingRuntimeBodies?[node.id]
+                node.swiftTestingScopeFlow = swiftTestingScopeFlows?[node.id]
+                node.swiftTestingRuntimeArguments = swiftTestingRuntimeArguments?[node.id]
                 node.swiftTestingRuntimeTraits = swiftTestingRuntimeTraits?[node.id]
                 node.swiftTestingRuntimeWitnesses = swiftTestingRuntimeWitnesses?[node.id]
                 node.swiftTestingExistentialTypes = swiftTestingExistentialTypes?[node.id]

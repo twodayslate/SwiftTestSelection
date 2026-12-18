@@ -376,7 +376,11 @@ public enum SILParser {
                     current!.swiftTestingFormattingRequirements = formattingRequirements
                 }
                 current!.compilerReferences = current!.dependencies
+                current!.swiftTestingScopeFlow = testingRuntimeLines.flatMap(SwiftTestingRuntimeProof.scopeFlow)
                 current!.swiftTestingRuntimeBody = testingRuntimeLines.flatMap(SwiftTestingRuntimeProof.analyze)
+                if current!.swiftTestingRuntimeBody == nil, current!.swiftTestingScopeFlow?.modeledOperations == true {
+                    current!.swiftTestingRuntimeBody = .init(version: 2, trivialResult: false, scopeForwarding: "cfg")
+                }
                 if current!.dependencies.contains(where: SwiftTestingFactoryProof.isFactory) {
                     let evidence = SwiftTestingFactoryProof.analyze(testingFactoryLines ?? [],
                         modeledInstructions: current!.hasModeledDiscoveryInstructions == true)
@@ -384,6 +388,7 @@ public enum SILParser {
                     current!.swiftTestingDiscoveryReferences = current!.dependencies.subtracting(evidence.deferredReferences)
                     current!.swiftTestingExistentialTypes = evidence.traitTypes
                     current!.swiftTestingTraitProducers = evidence.traitProducers
+                    current!.swiftTestingRuntimeArguments = evidence.runtimeArguments
                     current!.swiftTestingRuntimeTraits = evidence.runtimeTraits
                     if evidence.cleanupIsSDKMetadata { current!.mayDestroyValue = false }
                     current!.swiftTestingCommentOnlyFactory = evidence.commentOnlyFactory

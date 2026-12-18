@@ -53,6 +53,7 @@ enum SwiftTestingFactoryProof {
         var traitTypes = Set<String>()
         var traitProducers = Set<String>()
         var deferredReferences = Set<String>()
+        var runtimeArguments: SwiftTestingRuntimeProof.Arguments?
         var runtimeTraits: SwiftTestingRuntimeProof.Traits?
         var traitProducerSlots: [Int: String]?
     }
@@ -187,7 +188,7 @@ enum SwiftTestingFactoryProof {
             }
         }
         guard let count else { return nil }
-        if count > 0, completeProducerSlots, Set(producerSlots.keys) == Set(0..<count) {
+        if count > 0, completeProducerSlots, producerSlots.count == count && producerSlots.keys.allSatisfy({ $0 >= 0 && $0 < count }) {
             evidence.traitProducerSlots = producerSlots
         }
         return Conditions(traitCount: count, predicates: predicates, serializedSlots: serializedSlots.isEmpty ? nil : serializedSlots,
@@ -331,6 +332,7 @@ enum SwiftTestingFactoryProof {
             factory.value.hasPrefix(functionPrefix + "9arguments") && factory.value.contains($0 + "10parameters12testFunction")
         }
         var provenProviders: Int?
+        var providerSymbols: [String] = []
         if (function && arguments.count == 10) || (parameterized && arguments.count > 10) {
             // The argument providers follow traits. The final four operands
             // are the source location/bounds, parameters, test body, and Self.
@@ -343,7 +345,10 @@ enum SwiftTestingFactoryProof {
                       let id = Pattern.groups(closureConversion, in: conversion)?.first,
                       let symbol = references[id] else { return false }
                 return evidence.deferredReferences.contains(symbol)
-            }) { provenProviders = providers.count }
+            }) {
+                provenProviders = providers.count
+                providerSymbols = providers.compactMap { definitions[$0].flatMap { Pattern.groups(closureConversion, in: $0)?.first }.flatMap { references[$0] } }
+            }
         }
         if suite && arguments.count == 6 {
             evidence.deferredReferences = deferredReferences(factoryCall: call, factoryCallbacks: [],
@@ -394,12 +399,12 @@ enum SwiftTestingFactoryProof {
         // when source comparison preserves every eager trait and its location.
         if !evidence.traitTypes.isEmpty, let provenProviders { evidence.deferredProviderCount = provenProviders }
         // Bind the actual SDK metatype operand as well as its generic substitution.
-        let type = fields[1]
+        let type = fields[1].components(separatedBy: ", ")[0]
         if Pattern.groups(nominalPath, in: type) != nil {
             let literal = "metatype $@thick " + type + ".Type"
             if suite, definitions[arguments[1]] == literal {
                 evidence.nominalType = type
-            } else if function, let optional = definitions[arguments[2]] {
+            } else if function || parameterized, let optional = definitions[arguments[2]] {
                 let prefix = "enum $Optional<@thick " + type + ".Type>, #Optional.some!enumelt, "
                 if optional.hasPrefix(prefix), definitions[String(optional.dropFirst(prefix.count))] == literal {
                     evidence.nominalType = type
@@ -407,10 +412,15 @@ enum SwiftTestingFactoryProof {
             }
         }
         // Never and the actual nil metatype identify the SDK's top-level sentinel.
-        let topLevel = !suite && fields[1] == "Never" &&
+        let topLevel = !suite && type == "Never" &&
             definitions[arguments[2]] == "enum $Optional<@thick Never.Type>, #Optional.none!enumelt"
         let testKind = topLevel ? "top-level" : "member"
         evidence.runtimeTraits?.kind = suite ? "suite" : testKind
+        if parameterized, let count = provenProviders, count > 0, providerSymbols.count == count {
+            evidence.runtimeArguments = .init(kind: testKind, providers: providerSymbols,
+                metadataCleanup: constructsOnlyMetadata(header: header, definitions: definitions,
+                    eager: eager.subtracting(evidence.traitProducers), factory: factory.value))
+        }
         // Documentation becomes a nonempty traits array. Only a nonparameterized
         // SDK test whose entire eager factory constructs metadata can use this proof.
         if function, metadataOnly, conditions?.hasOnlyComments == true {

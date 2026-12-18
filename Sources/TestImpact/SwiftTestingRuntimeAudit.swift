@@ -1,0 +1,108 @@
+// SPDX-FileCopyrightText: 2026 Zachary Gorak
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+import Foundation
+
+/// Reviewable compiler evidence for each lifecycle stage. This report grants no
+/// isolation contract: process/import ownership and state ownership are separate
+/// from binding a factory or recognizing a callback's control flow.
+public struct SwiftTestingRuntimeAudit: Encodable, Sendable {
+    public struct Callback: Encodable, Sendable {
+        var supported: Bool
+        var scope: Bool
+        var continuationPathsBounded: Bool
+        var evidence: [Effect]
+        var truncated: Bool
+    }
+    public struct Effect: Encodable, Sendable {
+        var symbol: String
+        var name: String
+        var path: [String]
+        var regions: [SourceRegion]
+        var reasons: [String]
+        var state: [String]?
+        var dynamicDispatch: [String]
+        var references: [String]?
+    }
+    public struct Factory: Encodable, Sendable {
+        var module: String
+        var consumers: [String]
+        var construction: Bool
+        var completeWitnessInventory: Bool
+        var traits: Bool
+        var argumentIteration: Bool
+        var producers: [String]
+        var witnesses: [String: Bool]?
+        var argumentProviders: [String]?
+    }
+    public var schemaVersion = 1
+    public var revision: String?
+    public var toolchain: String
+    public var runtimeInventory: XcodeRuntimeInventory?
+    public var graphDiagnostics: [String]
+    public var testDiagnostics: [String: [String]]
+    public var discoveryEffects: [String: [String]]
+    public var factories: [String: Factory]
+    public var callbacks: [String: Callback]
+
+    public static func inspect(_ snapshot: XcodeTestGraph) throws -> Self {
+        guard let graph = snapshot.dependencies else { throw ImpactError("Runtime audit requires a compiler dependency graph") }
+        var consumers: [String: Set<String>] = [:]
+        for (test, roots) in graph.tests {
+            for id in roots { consumers[id, default: []].insert(test) }
+        }
+        var factories: [String: Factory] = [:], roots: [String: Bool] = [:]
+        for id in Set(graph.swiftTestingSuiteWitnesses?.values.flatMap { $0 } ?? []) {
+            roots[id] = graph.functions[id]?.swiftTestingScopeFlow != nil ||
+                graph.functions[id]?.swiftTestingRuntimeBody?.scopeForwarding != nil
+        }
+        for node in graph.functions.values where node.compilerReferences?.contains(where: SwiftTestingFactoryProof.isFactory) == true {
+            let witnesses = node.swiftTestingRuntimeWitnesses
+            let producers = node.swiftTestingRuntimeTraits?.producers ?? (node.swiftTestingTraitProducers ?? []).sorted()
+            for producer in producers { roots[producer] = false }
+            for (id, scope) in witnesses ?? [:] { roots[id] = scope }
+            factories[node.id] = Factory(module: node.module, consumers: (consumers[node.id] ?? []).sorted(),
+                construction: SwiftTestingRuntimeProof.construction(node, in: graph),
+                completeWitnessInventory: witnesses?.isEmpty == false && node.swiftTestingRuntimeTraits?.witnessCount == witnesses?.count,
+                traits: SwiftTestingRuntimeProof.traits(node, in: graph),
+                argumentIteration: SwiftTestingRuntimeProof.arguments(node, in: graph), producers: producers,
+                witnesses: witnesses, argumentProviders: node.swiftTestingRuntimeArguments?.providers)
+        }
+        var callbacks: [String: Callback] = [:]
+        for (root, scope) in roots {
+            let supported = SwiftTestingRuntimeProof.bounded([root], in: graph, scope: scope)
+            var evidence: [Effect] = [], visited = Set<String>(), pending = [(root, [root])], cursor = 0
+            // The report is bounded independently of the proof. Truncation is
+            // explicit and cannot turn an unsupported callback into a proof.
+            while !supported && cursor < pending.count && visited.count < 512 {
+                let (id, path) = pending[cursor]; cursor += 1
+                guard visited.insert(id).inserted else { continue }
+                if SwiftTestingRuntimeProof.defaults.contains(id), graph.functions[id]?.hasProjectRuntimeContext != true { continue }
+                guard let node = graph.functions[id] else {
+                    evidence.append(Effect(symbol: id, name: id, path: path, regions: [], reasons: ["Missing compiler body"],
+                        state: nil, dynamicDispatch: [], references: nil)); continue
+                }
+                var reasons: [String] = []
+                if ![1, 2, 3].contains(node.swiftTestingRuntimeBody?.version ?? 0) { reasons.append("No supported runtime instruction/control-flow proof") }
+                if node.stateAccesses == nil { reasons.append("Missing state-access evidence") }
+                else if node.stateAccesses?.isEmpty == false { reasons.append("Shared storage requires an ownership contract") }
+                if node.mayDestroyValue != false { reasons.append("Value destruction requires a lifetime/effect contract") }
+                if !node.dynamicDeclarations.isEmpty { reasons.append("Dynamic dispatch requires receiver/effect evidence") }
+                reasons += node.uncertainties.sorted()
+                if node.compilerReferences == nil { reasons.append("Missing direct-reference provenance") }
+                else if node.dependencies != node.compilerReferences { reasons.append("Additional dispatch/runtime dependencies") }
+                if !reasons.isEmpty {
+                    evidence.append(Effect(symbol: id, name: node.name, path: path, regions: node.regions, reasons: reasons,
+                        state: node.stateAccesses?.sorted(), dynamicDispatch: node.dynamicDeclarations.sorted(),
+                        references: node.compilerReferences?.sorted()))
+                }
+                for ref in (node.compilerReferences ?? []).sorted() where !visited.contains(ref) { pending.append((ref, path + [ref])) }
+            }
+            callbacks[root] = Callback(supported: supported, scope: scope, continuationPathsBounded: scope && SwiftTestingRuntimeProof.continuationBounded(root, in: graph), evidence: evidence, truncated: !supported && cursor < pending.count)
+        }
+        let discovery = graph.functions.filter { SwiftTestingDiscoveryRoots.isDiscoveryRoot($0.key) }
+            .mapValues { $0.uncertainties.sorted() }
+        return Self(revision: snapshot.buildArtifact?.revision, toolchain: graph.toolchain,
+            runtimeInventory: snapshot.runtimeInventory, graphDiagnostics: graph.diagnostics,
+            testDiagnostics: graph.testDiagnostics, discoveryEffects: discovery, factories: factories, callbacks: callbacks)
+    }
+}

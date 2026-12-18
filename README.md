@@ -15,11 +15,12 @@ display names, capture-free argument providers, and SDK `.enabled(if:)` and
 `.disabled(if:)` predicates stay with their entry when source and compiled
 factory evidence establish their scope. Suite-trait and scoping callbacks follow the suite's declaring
 module, including tests added in an extension from another module. Custom traits can
-use [bounded compiler evidence](Documentation/SwiftTestingRuntimeProof.md) for pure
-construction and callbacks, including scopes that invoke the test callback once.
-Unsupported traits and generic argument iteration retain fallback. A plain test on a top-level value
-type can rule out an unrelated suite's traits when the SDK factory metatypes and
-the compiler's test-method owner agree.
+use [bounded compiler evidence](Documentation/SwiftTesting116.md) for pure
+construction and callbacks, guarded forwarding, cleanup and native scalar-array
+arguments. `runtime-audit --graph FILE` explains callback effects independently
+of continuation control flow. Unsupported traits and argument iteration retain
+fallback. A plain test on a top-level value type can rule out an unrelated suite's
+traits when the SDK factory metatypes and the compiler's test-method owner agree.
 Switching test frameworks does not reveal cross-process app dependencies.
 See [current support and runner-validation limits](Documentation/OpenIssuesFollowup.md).
 

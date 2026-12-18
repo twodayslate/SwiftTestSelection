@@ -29,7 +29,7 @@ import Testing
     let entries = try #require(JSONSerialization.jsonObject(with: reader.blob(map.id)) as? [[String: Any]])
     let list = root.appendingPathComponent("Example.SwiftFileList")
     try Data(source.path.utf8).write(to: list)
-    let log = "builtin-SwiftDriver -- \(compiler) -explicit-module-build -module-name Example @\(list.path)"
+    let log = "builtin-SwiftDriver -- \(compiler) -explicit-module-build -module-name Example @\(list.path) -output-file-map \(root.path)/outputs.json"
     var capture = CapturedSIL(modules: [:], fingerprints: [:], diagnostics: [])
     capture.casMaps["Example"] = map
     let cachedLog = log + " -cache-compile-job -cas-path " + store.path
@@ -74,7 +74,10 @@ import Testing
         "TestConfigurations": [["TestTargets": [["TestBundlePath": "__TESTROOT__/Test.xctest"]]]]]
     try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: directory.appendingPathComponent("All.xctestrun"))
     try Data("binary".utf8).write(to: directory.appendingPathComponent("Test.xctest"))
-    let logFile = bundle.appendingPathComponent("build.log"), settings = Data("[]".utf8)
+    let logFile = bundle.appendingPathComponent("build.log")
+    let settings = try JSONSerialization.data(withJSONObject: [["buildSettings": [
+        "PRODUCT_TYPE": "com.apple.product-type.bundle.unit-test", "TARGET_NAME": "Tests",
+        "PRODUCT_MODULE_NAME": "Example", "TEST_HOST": ""]]])
     try Data((cachedLog + " -load-plugin-executable /tmp/Macros#Macros").utf8).write(to: logFile)
     capture.buildSeal = (directory, try ArtifactFiles.manifest(at: directory), try ArtifactFiles.digest(logFile), XcodeGraphCache.digest(settings))
     var graph = XcodeTestGraph(targets: [], tests: [])
@@ -90,11 +93,21 @@ import Testing
     #expect(FileManager.default.fileExists(atPath: bundle.appendingPathComponent("state").path))
     try FileManager.default.removeItem(at: disk)
     let file = try publish()
-    let retained = try #require(try RetainedXcodeBuild.load(from: file).buildArtifact)
+    let loaded = try RetainedXcodeBuild.load(from: file)
+    #expect(loaded.runtimeInventory?.requiredModules(for: "Tests") == ["Example"])
+    #expect(loaded.runtimeInventory?.unavailableModules?.isEmpty == true)
+    let retained = try #require(loaded.buildArtifact)
     #expect(retained.helperBindingBuildFailure?.contains("macro plugin boundary") == true)
     #expect(retained.helperBindingBuild == nil)
     #expect(retained.helperBindingInputs == nil)
     try retained.verifyCAS()
+    // Recovering an old graph never adopts changed settings as host evidence.
+    let settingsFile = bundle.appendingPathComponent("build-settings.json")
+    try Data("[]".utf8).write(to: settingsFile)
+    let stale = try RetainedXcodeBuild.load(from: file)
+    #expect(stale.runtimeInventory?.requiredModules(for: "Tests") == nil)
+    #expect(stale.runtimeInventory?.diagnostics.contains(where: { $0.contains("log/settings differ") }) == true)
+    try settings.write(to: settingsFile)
     var mismatched = retained
     mismatched.buildLogDigest = "changed"
     #expect(throws: ImpactError.self) { try mismatched.verifyCAS() }
@@ -102,6 +115,10 @@ import Testing
     mismatched.requiredCASMaps = nil
     #expect(throws: ImpactError.self) { try mismatched.verifyCAS() }
     try FileManager.default.removeItem(at: store)
+    var missing = loaded
+    missing.restoreCASRuntimeInventory()
+    #expect(missing.runtimeInventory?.requiredModules(for: "Tests") == nil)
+    #expect(missing.runtimeInventory?.diagnostics.isEmpty == false)
     #expect(throws: ImpactError.self) { try restored.verifyCAS() }
     #expect(throws: ImpactError.self) { try retained.verifyCAS() }
 }
