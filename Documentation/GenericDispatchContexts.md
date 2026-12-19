@@ -38,20 +38,27 @@ single `@out` result adds a leading address to both the entry block and the
 `apply` operands. For example, the witness
 `(@inout Int, Int, @in_guaranteed Sharing) -> @out Int` receives the result
 address, state address, action and receiver in that order. The parser checks the
-typed entry arguments and requires the witness to forward those exact SSA values
-in order to a direct method reference with the concrete receiver substitution.
+typed entry arguments and requires the witness to forward those values in order
+to a direct method reference with the concrete receiver substitution.
+For a class-constrained default, Swift can load the reference from an
+`@in_guaranteed` receiver address and pass it as `@guaranteed` self. This requires
+a plain load as the first instruction in the entry block and the exact loaded
+value in the final operand slot. The load never establishes identity for other calls.
 The reference, call and captured method definition must agree on the method type,
 including the passing conventions. Associated types can occupy argument and result
 slots without providing a receiver identity. Reordered arguments, multiple
 indirect results and unsupported layouts keep the generic body reachable.
 
 A constrained default keeps all of its protocol and same-type requirements in
-the signature comparison. Only constraints directly on `Self` can identify the
-receiver's protocol. When a `Child` extension supplies a default for a
-`Feature` requirement, the compiler emits the witness for `Feature` and the
-method for `Child`. The graph follows the compiler's `base_protocol` entries
-from `Child` to `Feature` for that receiver and module. A missing link keeps
-the call broad, even if another conforming type has a complete chain.
+the signature comparison. A comma inside a tuple or a nested type such as
+`Dictionary<String, Array<Int>>` stays within that requirement. Only direct
+constraints on `Self` can identify the receiver's protocol.
+
+If `Child` refines `Feature`, either protocol's extension can supply the default
+for a requirement on the other. The graph checks for a chain of compiler
+`base_protocol` entries from the more specific protocol to its ancestor for
+that receiver and module. A shared ancestor, a missing link or a chain for a
+different conforming type leaves the call broad.
 
 Associated types, constructed generic types, packs and opened existentials cannot
 establish a concrete receiver. Narrowing a witness requires one captured
@@ -76,7 +83,7 @@ cycles. An independent confirmed match takes precedence and supplies its own
 explanation path, regardless of feature order.
 Missing older evidence cannot always identify the uncertainty more precisely.
 JSON and compact archives preserve the optional evidence. Earlier proof versions
-disable narrowing. Version 2 and 3 graphs retain their recorded unresolved edges.
+disable narrowing. Proof versions 2 through 4 retain their recorded unresolved edges.
 Compiler-fragment and revision cache identities advance with the new proof.
 
 ## Validation
@@ -106,8 +113,9 @@ associated result, and a reducer with both arguments and an indirect result.
 They check both a disjoint Sharing call and a real Notes call in both selectors.
 Additional cases exercise associated state and action types, a generic result
 wrapper, swapped addresses, mismatched conventions and escaped method references.
-The constrained and refining protocol controls also check zero-argument defaults,
-multi-level refinement, missing conformance records and mismatched constraints.
+The constrained and refining protocol controls also check nested same-type
+requirements, class receiver loads, parent and child defaults, multi-level
+refinement, missing conformance records and mismatched constraints.
 
 The native reproduction uses app-hosted Swift Testing unit tests and two separate
 `@MainActor` Swift Testing UI suites which launch and terminate the app. Only

@@ -6,7 +6,7 @@ import Foundation
 /// body. The ordinary body remains available for unknown and escaped calls.
 enum SILGenericDispatch {
     static let witnessPrefix = "@generic-witness:"
-    static let proofVersion = 4
+    static let proofVersion = 5
 
     static func baseProtocolKey(module: String, receiver: String, derived: String) -> String {
         "@generic-base:\(module):\(receiver):\(derived)"
@@ -27,7 +27,7 @@ enum SILGenericDispatch {
         /// Nil predates dispatch binding or edge provenance capture.
         var unresolvedTargets: Set<String>? = nil
 
-        /// Versions 2 and 3 recorded the same broad witness edges. They can still
+        /// Versions 2 through 4 recorded the same broad witness edges. They can still
         /// explain uncertainty, though only current evidence can narrow calls.
         var supportsDispatchEdges: Bool { (2...proofVersion).contains(version) }
     }
@@ -68,6 +68,8 @@ enum SILGenericDispatch {
         var origins: [String: String] = [:]
         private var layout: MethodLayout?
         private var entry: [String]?
+        private var awaitingReceiverLoad = false
+        private var loadedReceiver: String?
         private var references: [String: Reference] = [:]
         var opaqueSymbols = Set<String>()
         var witnesses: [String: Set<String>] = [:]
@@ -96,14 +98,31 @@ enum SILGenericDispatch {
                 guard entry == nil else { complete = false; return }
                 entry = layout.entryOperands(line)
                 if let binder = layout.binder, entry != nil { parameterOperands[binder] = layout.selfIndex }
+                awaitingReceiverLoad = layout.binder == nil && entry != nil
                 if entry == nil { self.layout = nil }
+                return
             }
-            if line.hasPrefix("//") || line.hasPrefix("[") || line.hasPrefix("debug_value") || line.hasPrefix("bb") { return }
+            if line.hasPrefix("//") || line.hasPrefix("[") || line.hasPrefix("debug_value") { return }
+            if awaitingReceiverLoad {
+                awaitingReceiverLoad = false
+                // A class-constrained default takes the reference stored at the
+                // witness's self address. Only accept a direct entry-block load.
+                if let layout, let entry, let fields = Pattern.groups(load, in: line),
+                   fields[1] == entry[layout.selfIndex], !entry.contains(fields[0]) {
+                    let instruction = "\(fields[0]) = load \(fields[1])"
+                    let text = line.trimmingCharacters(in: .whitespaces)
+                    if text == instruction || text == instruction + " : $*" + layout.receiver {
+                        loadedReceiver = fields[0]
+                    }
+                }
+            }
+            if line.hasPrefix("bb") { return }
             if let fields = Pattern.groups(reference, in: line) {
                 var ref = Reference(symbol: fields[1])
                 if let layout, layout.binder == nil, let entry, let method = MethodLayout(declaration: line),
-                   method.accepts(layout), let canonical = method.canonicalType {
-                    let apply = "apply \(fields[0])<\(layout.receiver)>(\(entry.joined(separator: ", "))) : $\(method.type)"
+                   let operands = method.forwardedOperands(from: layout, entry: entry, loadedReceiver: loadedReceiver),
+                   let canonical = method.canonicalType {
+                    let apply = "apply \(fields[0])<\(layout.receiver)>(\(operands.joined(separator: ", "))) : $\(method.type)"
                     ref.forwarding = (apply, canonical)
                 }
                 references[fields[0]] = ref
@@ -181,8 +200,9 @@ enum SILGenericDispatch {
     /// the final formal of these two conventions can supply the receiver.
     private struct MethodLayout {
         private static let witness = try! NSRegularExpression(pattern: #"^@convention\(witness_method: ([\w.]+)\) \(([^()]*)\) -> (.+)$"#)
-        private static let method = try! NSRegularExpression(pattern: #"^@convention\(method\) <(Self|τ_0_0) where ([^<>]+)> \(([^()]*)\) -> (.+)$"#)
-        private static let constraint = try! NSRegularExpression(pattern: #"^(\w+)((?:\.\w+)*) (:|==) (\w+(?:\.\w+)*)$"#)
+        private static let method = try! NSRegularExpression(pattern: #"^@convention\(method\) <(Self|τ_0_0) where (.+)> \(([^()]*)\) -> (.+)$"#)
+        private static let constraint = try! NSRegularExpression(pattern: #"^(\w+)((?:\.\w+)*) (:|==) (\S.*)$"#)
+        private static let emptyTypeArgument = try! NSRegularExpression(pattern: #"[<,(]\s*,|[<,]\s*[>)]"#)
         private static let entryArgument = try! NSRegularExpression(pattern: #"^(%\w+) : \$(.+)$"#)
         private static let operand = try! NSRegularExpression(pattern: #"^(?:(@\w+) )?(\w+(?:\.\w+)*)(?:<(\w+(?:\.\w+)*)>)?$"#)
 
@@ -231,12 +251,18 @@ enum SILGenericDispatch {
                 // Only direct Self conformances can connect this method to a
                 // witness. Keep projections and equalities in the full type
                 // comparison without treating them as receiver identities.
+                guard let constraints = parameterArguments(method[1]) else { return nil }
                 var protocols = [String]()
-                for clause in method[1].components(separatedBy: ", ") {
-                    guard let parts = Pattern.groups(Self.constraint, in: clause), parts[0] == method[0] else { return nil }
-                    if parts[1].isEmpty {
-                        guard parts[2] == ":" else { return nil }
-                        protocols.append(parts[3])
+                for clause in constraints {
+                    guard let parts = Pattern.groups(Self.constraint, in: clause.trimmingCharacters(in: .whitespaces)),
+                          parts[0] == method[0] else { return nil }
+                    if parts[2] == ":" {
+                        guard nominal(parts[3]) else { return nil }
+                        if parts[1].isEmpty { protocols.append(parts[3]) }
+                    } else {
+                        // The balanced right-hand side is opaque. Compare it verbatim
+                        // in the canonical signature, including labels and nested types.
+                        guard !parts[1].isEmpty, Pattern.groups(Self.emptyTypeArgument, in: parts[3]) == nil else { return nil }
                     }
                 }
                 guard !protocols.isEmpty else { return nil }
@@ -267,8 +293,15 @@ enum SILGenericDispatch {
             return Set(values).count == values.count ? values : nil
         }
 
-        func accepts(_ thunk: MethodLayout) -> Bool {
-            guard let binder, inputs.count == thunk.inputs.count else { return false }
+        func forwardedOperands(from thunk: MethodLayout, entry: [String], loadedReceiver: String?) -> [String]? {
+            guard let binder, inputs.count == thunk.inputs.count,
+                  let formalSelf = inputs.last, let actualSelf = thunk.inputs.last else { return nil }
+            var operands = entry
+            if formalSelf.convention != actualSelf.convention {
+                guard formalSelf.convention == "@guaranteed", actualSelf.convention == "@in_guaranteed",
+                      let loadedReceiver else { return nil }
+                operands[thunk.selfIndex] = loadedReceiver
+            }
             // Associated types may lower to a concrete type, but must keep the
             // same passing convention. They never supply a receiver identity.
             var substitutions = [binder: thunk.receiver]
@@ -279,10 +312,11 @@ enum SILGenericDispatch {
                 substitutions[formal] = actual
                 return true
             }
-            return zip(inputs + [result], thunk.inputs + [thunk.result]).allSatisfy { formal, actual in
+            let matchesSignature = zip(inputs.dropLast() + [result], thunk.inputs.dropLast() + [thunk.result]).allSatisfy { formal, actual in
                 formal.convention == actual.convention && matches(formal.name, actual.name) &&
                     matches(formal.argument, actual.argument)
             }
+            return matchesSignature ? operands : nil
         }
     }
 
@@ -318,17 +352,20 @@ enum SILGenericDispatch {
         var name: String
         var module: String
 
-        /// A default can live on a refining protocol. Follow only base_protocol
-        /// entries for this concrete conformance after merging all SIL fragments.
+        /// The default may be declared on a parent or a refining protocol.
+        /// Follow each direction independently so siblings never qualify.
         func satisfies(_ requirement: String, via protocols: [String], tables: [String: Set<String>]) -> Bool {
-            var pending = protocols, visited = Set<String>()
-            while let current = pending.popLast() {
-                if current == requirement { return true }
-                guard visited.insert(current).inserted else { continue }
-                let key = baseProtocolKey(module: module, receiver: name, derived: current)
-                if let bases = tables[key] { pending.append(contentsOf: bases) }
+            func refines(_ derived: [String], anyOf ancestors: [String]) -> Bool {
+                var pending = derived, visited = Set<String>()
+                while let current = pending.popLast() {
+                    if ancestors.contains(current) { return true }
+                    guard visited.insert(current).inserted else { continue }
+                    let key = baseProtocolKey(module: module, receiver: name, derived: current)
+                    if let bases = tables[key] { pending.append(contentsOf: bases) }
+                }
+                return false
             }
-            return false
+            return refines(protocols, anyOf: [requirement]) || refines([requirement], anyOf: protocols)
         }
     }
 
