@@ -59,7 +59,8 @@ extension SwiftTestingReview {
                     eligible = consumers
                 } else {
                     try verifyRunner(rule, implementation: bound.implementation, files: files)
-                    if readers.contains(where: { paths.path(from: graph.swiftTestingEntryRoots?[$0] ?? []) != nil }) {
+                    let editingReader = readers.contains { paths.path(from: graph.swiftTestingEntryRoots?[$0] ?? []) != nil }
+                    if editingReader {
                         guard edit.swiftTestingRole == "test",
                               SwiftTestingScopeSyntax.messageOnly(before: try files.tree(edit.region.path, historical: true),
                                                                   after: try files.tree(edit.region.path)) else {
@@ -87,6 +88,11 @@ extension SwiftTestingReview {
                         }
                     }
                     let observers = readers.subtracting(eligible)
+                    for test in observers.sorted() {
+                        let (_, _, entry) = try consumerBody(test, module: module, files: files, allowMessageEdit: editingReader)
+                        do { try SwiftTestingScopeBindings(graph: graph).observer(entry) }
+                        catch { throw ImpactError("Unverified UI observer " + test + ": " + String(describing: error)) }
+                    }
                     retained.formUnion(observers)
                     decision.retainedObservers = observers.sorted()
                 }
@@ -134,6 +140,7 @@ extension SwiftTestingReview {
                   let witnesses = factory.swiftTestingRuntimeWitnesses, traits.witnessCount == witnesses.count else {
                 throw ImpactError("Incomplete trait witness inventory at " + factory.id)
             }
+            try SwiftTestingScopeBindings(graph: graph).provider(for: rule.trait, in: module, witnesses: witnesses)
             let matches = witnesses.filter { id, scope in
                 guard scope, let node = graph.functions[id], node.module == module,
                       node.swiftTestingScopeFlow?.forwards == [implementation.id: 2],
@@ -155,13 +162,14 @@ extension SwiftTestingReview {
         return (callback, implementation, consumers)
     }
 
-    private func consumerBody(_ test: String, module: String, files: TestingReviewFiles) throws -> (CodeBlockSyntax, String, FunctionNode) {
+    private func consumerBody(_ test: String, module: String, files: TestingReviewFiles,
+                              allowMessageEdit: Bool = false) throws -> (CodeBlockSyntax, String, FunctionNode) {
         let name = test.split(separator: "/").dropFirst().joined(separator: ".")
         let entries = (graph.swiftTestingEntryRoots?[test] ?? []).compactMap { graph.functions[$0] }.filter {
             $0.module == module && $0.name == name
         }
         guard entries.count == 1, let entry = entries.first, let path = entry.regions.first?.path,
-              !files.evidence.changedPaths.contains(path) || changed[0].ownershipDeclaration != String(name.dropLast(2)),
+              allowMessageEdit || !files.evidence.changedPaths.contains(path) || changed[0].ownershipDeclaration != String(name.dropLast(2)),
               let snapshot = current.sources[module + ":" + path] else { throw ImpactError("Missing or edited entry " + test) }
         // Suite construction and any additional entry roots execute outside
         // the method body. A closed test body cannot bound arbitrary init work.

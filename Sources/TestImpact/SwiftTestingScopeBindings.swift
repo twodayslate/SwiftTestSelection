@@ -8,6 +8,23 @@ import Foundation
 struct SwiftTestingScopeBindings {
     let graph: DependencyGraph
 
+    /// A bounded provider can simply return nil. Require the actual provider
+    /// witness for this trait to call the SuiteTrait default so the per-case
+    /// callback cannot be bypassed by an extension in another file.
+    func provider(for trait: String, in module: String, witnesses: [String: Bool]) throws {
+        let name = "protocol witness for Trait.scopeProvider(for:testCase:) in conformance " + trait
+        let providers = witnesses.compactMap { id, scope -> FunctionNode? in
+            guard !scope, let node = graph.functions[id], node.module == module, node.name == name else { return nil }
+            return node
+        }
+        let sdk = SwiftTestingRuntimeProof.suiteScopeProvider
+        guard providers.count == 1, let provider = providers.first,
+              provider.compilerReferences == [sdk], provider.dependencies == [sdk],
+              SwiftTestingRuntimeProof.bounded([provider.id], in: graph) else {
+            throw ImpactError("Unverified per-case scopeProvider for " + module + "." + trait)
+        }
+    }
+
     private static let assertions = SwiftTestingConsumerProof.assertions.union([
         "$ss27_finalizeUninitializedArrayySayxGABnlF",
         "$ss6ResultO7TestingE10__requiredxyKF",
@@ -20,12 +37,16 @@ struct SwiftTestingScopeBindings {
     ])
     private static let orientationWitness = "$sSo19UIDeviceOrientationVSQSCSQ2eeoiySbx_xtFZTW"
     private static let orientationEquality = "witness_method Equatable.\"==\" : <Self where Self : Equatable, Self : ~Copyable, Self : ~Escapable> (Self.Type) -> (borrowing Self, borrowing Self) -> Bool"
-    private static let orientationCalls: Set<String> = [
+    private static let orientationReads: Set<String> = [
         "objc_method XCUIDevice.shared!getter.foreign : (XCUIDevice.Type) -> () -> XCUIDevice",
-        "objc_method XCUIDevice.orientation!setter.foreign : (XCUIDevice) -> (UIDeviceOrientation) -> ()",
         "objc_method XCUIDevice.orientation!getter.foreign : (XCUIDevice) -> () -> UIDeviceOrientation",
         orientationEquality,
     ]
+    private static let orientationCalls = orientationReads.union([
+        "objc_method XCUIDevice.orientation!setter.foreign : (XCUIDevice) -> (UIDeviceOrientation) -> ()"
+    ])
+    private static let exists = "objc_method XCUIElement.exists!getter.foreign : (XCUIElement) -> () -> Bool"
+    static let uiAssertions = assertions.union(["$s7Testing7CommentV13stringLiteralACSS_tcfC"])
 
     /// The imported Equatable witness calls Swift's RawRepresentable equality.
     /// A project operator or a different conformance must retain fallback.
@@ -42,25 +63,33 @@ struct SwiftTestingScopeBindings {
         return true
     }
 
-    /// Require every named binding on the root. In a macro expansion the
-    /// dynamic operations can also be in compiler-generated operand closures.
+    private enum AssertionMode { case none, required, observer }
+
+    /// Cleanup and reset must perform all required operations. A retained
+    /// observer may use any subset of its read-only operations. Macro operands
+    /// can execute in compiler-generated closures in either case.
     private func check(_ root: FunctionNode, sdk: Set<String> = [], local: Set<String> = [],
                        calls: Set<String> = [], continuation: Int? = nil, comparison: String? = nil,
-                       assertions: Bool = false) throws {
+                       assertions: AssertionMode = .none) throws {
         let failure = ImpactError("Unverified compiler effects in " + root.name)
-        let allowed = assertions ? sdk.union(Self.assertions) : sdk
+        let allowed: Set<String>
+        switch assertions {
+        case .none: allowed = sdk
+        case .required: allowed = sdk.union(Self.assertions)
+        case .observer: allowed = sdk.union(Self.uiAssertions)
+        }
         var pending = [root], observed = Set<String>()
         var compared = false
         while let node = pending.popLast() {
             let entry = node.id == root.id
             guard let refs = node.compilerReferences, node.stateAccesses == [],
                   let signatures = node.dynamicCallSignatures, let indirect = node.receiverIndirectErrorEffects else { throw failure }
-            if entry, !local.isSubset(of: refs) || !sdk.isSubset(of: refs) { throw failure }
+            if entry, !local.isSubset(of: refs) || (assertions != .observer && !sdk.isSubset(of: refs)) { throw failure }
             for id in refs.sorted() {
                 if entry && local.contains(id) { continue }
                 let target = graph.functions[id]
                 if allowed.contains(id), target?.hasProjectRuntimeContext != true { continue }
-                guard assertions, entry, let closure = target, closure.module == root.module, closure.id.hasPrefix(root.id),
+                guard assertions != .none, entry, let closure = target, closure.module == root.module, closure.id.hasPrefix(root.id),
                       closure.name.hasSuffix(" in " + root.name),
                       closure.name.hasPrefix("closure #") || closure.name.hasPrefix("implicit closure #") else {
                     throw ImpactError("Unverified compiler reference " + (target?.name ?? id) + " in " + root.name)
@@ -84,6 +113,7 @@ struct SwiftTestingScopeBindings {
                 }
             } else if !indirect.isEmpty {
                 guard !entry, let comparison, indirect.count == 1,
+                      assertions != .observer || signatures.contains(Self.orientationEquality),
                       indirect.first?.hasSuffix(" : $@noescape @callee_guaranteed () -> @out " + comparison) == true else {
                     throw failure
                 }
@@ -92,7 +122,9 @@ struct SwiftTestingScopeBindings {
             if !indirect.isEmpty { uncertainties.insert("Indirect function invocation") }
             guard node.uncertainties == uncertainties else { throw failure }
         }
-        guard observed == calls, compared == (comparison != nil) else { throw failure }
+        if assertions != .observer {
+            guard observed == calls, compared == (comparison != nil) else { throw failure }
+        }
     }
 
     private func deferredBody(of owner: FunctionNode) throws -> FunctionNode {
@@ -109,7 +141,16 @@ struct SwiftTestingScopeBindings {
     private static let wait = "objc_method XCUIApplication.wait!foreign : (XCUIApplication) -> (XCUIApplication.State, Double) -> Bool"
 
     func portrait(_ body: FunctionNode) throws {
-        try check(body, calls: Self.orientationCalls, comparison: "UIDeviceOrientation", assertions: true)
+        try check(body, calls: Self.orientationCalls, comparison: "UIDeviceOrientation", assertions: .required)
+    }
+
+    /// An owner retained in selection can still enqueue a mutation that runs
+    /// after cleanup or a later reader's reset. Permit only synchronous reads
+    /// and checked assertion closures. Readers need not use every operation.
+    func observer(_ entry: FunctionNode) throws {
+        try check(entry, sdk: ["$sSo15XCUIApplicationCABycfC"],
+                  calls: Self.orientationReads.union([Self.exists]), comparison: "UIDeviceOrientation",
+                  assertions: .observer)
     }
 
     func runner(_ implementation: FunctionNode, cleanup: FunctionNode, effect: SwiftTestingScopeRule.Effect) throws {
@@ -118,8 +159,8 @@ struct SwiftTestingScopeBindings {
         let actor = "$sScM6sharedScMvgZ"
         if effect == .applicationSession {
             try check(cleanup, sdk: [actor, Self.application], local: [deferred.id],
-                      calls: [Self.launch, Self.wait], continuation: 0, assertions: true)
-            try check(deferred, calls: [Self.terminate, Self.wait], assertions: true)
+                      calls: [Self.launch, Self.wait], continuation: 0, assertions: .required)
+            try check(deferred, calls: [Self.terminate, Self.wait], assertions: .required)
         } else {
             try check(cleanup, sdk: [actor], local: [deferred.id], continuation: 0)
             try portrait(deferred)
@@ -129,8 +170,8 @@ struct SwiftTestingScopeBindings {
     func reset(_ entry: FunctionNode, effect: SwiftTestingScopeRule.Effect, observes: Bool) throws {
         if effect == .portrait { return try portrait(entry) }
         var calls: Set<String> = [Self.terminate, Self.launch, Self.wait]
-        if observes { calls.insert("objc_method XCUIElement.exists!getter.foreign : (XCUIElement) -> () -> Bool") }
-        try check(entry, sdk: [Self.application], calls: calls, assertions: true)
+        if observes { calls.insert(Self.exists) }
+        try check(entry, sdk: [Self.application], calls: calls, assertions: .required)
     }
 
     private static let identity: Set<String> = [
@@ -186,7 +227,7 @@ struct SwiftTestingScopeBindings {
             "objc_method FileManager.fileExists!foreign : (FileManager) -> (String) -> Bool",
             "objc_method UserDefaults.persistentDomain!foreign : (UserDefaults) -> (String) -> [String : Any]?",
             "objc_method UserDefaults.removePersistentDomain!foreign : (UserDefaults) -> (String) -> ()",
-        ], comparison: "Optional<Bool>", assertions: true)
+        ], comparison: "Optional<Bool>", assertions: .required)
         return address.id
     }
 }

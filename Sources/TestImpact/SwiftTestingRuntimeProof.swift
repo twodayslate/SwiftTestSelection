@@ -132,13 +132,14 @@ enum SwiftTestingRuntimeProof {
 
     /// Exact SDK defaults have no project dispatch. A shadow Testing module is
     /// rejected by the binder before these contracts can be used.
+    static let suiteScopeProvider = "$s7Testing10SuiteTraitPA2A11TestScopingRzrlE13scopeProvider3for8testCasexSgAA0D0V_AJ0J0VSgtF"
     static let defaults: Set<String> = [
         "$s7Testing5TraitPAAE7prepare3foryAA4TestV_tYaKF",
         "$s7Testing5TraitPAAE8commentsSayAA7CommentVGvg",
         "$s7Testing10SuiteTraitPAAE11isRecursiveSbvg",
         "$s7Testing5TraitPAAs5NeverO17TestScopeProviderRtzrlE05scopeF03for8testCaseAESgAA0D0V_AM0J0VSgtF",
         "$s7Testing5TraitPA2A11TestScopingRzrlE13scopeProvider3for8testCasexSgAA0D0V_AJ0J0VSgtF",
-        "$s7Testing10SuiteTraitPA2A11TestScopingRzrlE13scopeProvider3for8testCasexSgAA0D0V_AJ0J0VSgtF",
+        suiteScopeProvider,
     ]
 
     static func bounded(_ roots: Set<String>, in graph: DependencyGraph, scope: Bool = false) -> Bool {

@@ -13,6 +13,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / 'Fixtures/ReviewedEffects'
 UI = 'CheckoutUITests/CheckoutUITests.swift'
+RESET_READER = 'CheckoutUITests/ResetReader/reset()'
 
 
 def prepare(app):
@@ -96,6 +97,57 @@ extension UUID {
 ''')
 
 
+def inject_runtime_conflicts(app, run):
+    storage = app / 'UnitTests/ProductionTests.swift'
+    storage.write_text(storage.read_text() + '''
+extension IsolatedStore {
+    func scopeProvider(for test: Test, testCase: Test.Case?) -> Self? { nil }
+}
+''')
+    ui = app / UI
+    source = ui.read_text().replace('import XCTest', 'import UIKit\nimport XCTest')
+    source = source.replace('element.frame.width > 0.5', '''let result = element.frame.width > 0.5
+        UIPasteboard.general.string = result ? "yes" : "no"
+        return result''')
+    source = source.replace('func testUnrelated() { XCTAssertEqual(fixtureValue, 0) }', '''@MainActor func testUnrelated() {
+        XCTAssertEqual(fixtureValue, 0)
+        XCTAssertNotEqual(UIPasteboard.general.string, "yes")
+    }''')
+    ui.write_text(source.replace('exists, "after")', '''exists, "after")
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            XCUIDevice.shared.orientation = .landscapeLeft
+        }'''))
+
+    # A valid pinned reset cannot fence off work queued by another owner.
+    path = 'CheckoutUITests/Session.swift'
+    session = app / path
+    session.write_text(session.read_text() + '''
+@Suite(Portrait())
+struct ResetReader {
+    @MainActor @Test func reset() throws {
+        XCUIDevice.shared.orientation = .portrait
+        try #require(XCUIDevice.shared.orientation == .portrait)
+        #expect(XCUIDevice.shared.orientation == .portrait)
+    }
+}
+''')
+    blob = run('git', 'hash-object', path)
+    policy = app / '.swift-test-selection.json'
+    mapping = json.loads(policy.read_text())
+    mapping['fixtures']['resetReader'] = [RESET_READER]
+    portrait = mapping['fixtureStates']['portrait']
+    portrait['readerGroups'].append('resetReader')
+    portrait['resetBeforeReadGroups'].append('resetReader')
+    portrait['resetSources'] = {path: blob}
+    for rule in mapping['swiftTestingScopeRules']:
+        if rule['source'] == path:
+            rule['sourceBlob'] = blob
+        if rule['effect'] == 'portrait':
+            rule['consumers'].append(RESET_READER)
+    policy.write_text(json.dumps(mapping, indent=2) + '\n')
+
+
 def lifecycle(work):
     package = work / 'lifecycle'
     tests = package / 'Tests/Lifecycle'
@@ -120,6 +172,8 @@ def main():
                        help='Check global storage and consumer overloads without executing the tests')
     flags.add_argument('--scope-conflicts', dest='conflicts', action='store_const', const='scopes',
                        help='Check shared preferences and scope overloads without executing the tests')
+    flags.add_argument('--runtime-conflicts', dest='conflicts', action='store_const', const='runtime',
+                       help='Check a nil provider, shared pasteboard and late device mutation without running tests')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     tool = args.tool.resolve(strict=True)
@@ -139,11 +193,13 @@ def main():
 
     if not graph.exists():
         prepare(app)
-        if args.conflicts == 'scopes':
+        run('git', 'init', '-q')
+        if args.conflicts == 'runtime':
+            inject_runtime_conflicts(app, run)
+        elif args.conflicts == 'scopes':
             inject_scope_conflicts(app)
         elif args.conflicts:
             inject_conflicts(app)
-        run('git', 'init', '-q')
         variants = {
             'helper': (UI, '> 0.5', '> 0.6'),
             'historical': (UI, '> 0.5', '> 0.6'),
@@ -173,7 +229,8 @@ def main():
             '--build-time-sil', ROOT / 'Scripts/capture-build.py', '--retain-build', bundle,
             '--format', 'json', '--output', work / 'capture.json')
     ui = (app / UI).read_text()
-    if (('UserDefaults.standard.set(result' in ui) != (args.conflicts == 'scopes') or
+    if (('UIPasteboard.general.string' in ui) != (args.conflicts == 'runtime') or
+            ('UserDefaults.standard.set(result' in ui) != (args.conflicts == 'scopes') or
             ('fixtureValue = result' in ui) != (args.conflicts == 'consumers')):
         parser.error('Use a different --work directory for each fixture variant')
     verified = json.loads(run(tool, 'verify-build', *options, '--report', work / 'capture.json', '--head-graph', graph))
@@ -224,6 +281,8 @@ def check_replays(run, tool, conflicts, work, graph, verified):
     cases = ['UnitTests/Recovery/first()', 'UnitTests/Recovery/second()']
     registered = 'UnitTests/Registered/check()'
     swift_ui = sorted(callers + readers + [independent])
+    if conflicts == 'runtime':
+        swift_ui = sorted(swift_ui + [RESET_READER])
     all_ids = sorted(swift_ui + cases + [other, unlisted, registered])
     comparisons = ['ui', 'helper']
     if not conflicts:
@@ -253,10 +312,11 @@ def check_replays(run, tool, conflicts, work, graph, verified):
             assert reviewed['reasons'][discovery] == swift_ui
             assert reviewed['selected'] == baseline['selected']
             assert set(cases + [independent]).issubset(reviewed['reasons'][unresolved])
-            if conflicts == 'scopes':
-                assert decisions['applicationSession']['status'] == 'applied'
-                assert not decisions['applicationSession']['excludedFromFallback']
-                failures = {'portrait': 'UIDeviceOrientation.==', 'caseStorage': 'UUID.uuidString'}
+            if conflicts == 'runtime':
+                assert RESET_READER in reviewed['reasons'][unresolved]
+                failures = {'portrait': readers[1], 'applicationSession': readers[1], 'caseStorage': 'scopeProvider'}
+            elif conflicts == 'scopes':
+                failures = {'portrait': 'UIDeviceOrientation.==', 'applicationSession': readers[0], 'caseStorage': 'UUID.uuidString'}
             else:
                 failures = {'portrait': independent, 'applicationSession': independent, 'caseStorage': cases[0]}
                 assert 'SDK preference operation' in decisions['caseStorage']['reason']
@@ -272,7 +332,7 @@ def check_replays(run, tool, conflicts, work, graph, verified):
             else:
                 helper = reviewed['helpers'][0]
                 assert reviewed['selected'] == all_ids and reviewed['dependencies'] == callers
-                storage = 'UserDefaults' if conflicts == 'scopes' else 'fixtureValue'
+                storage = {'scopes': 'UserDefaults', 'runtime': 'UIPasteboard', 'consumers': 'fixtureValue'}[conflicts]
                 assert storage in helper['retainedByRuntime'][other]
                 assert other in reviewed['observers']
                 assert other in reviewed['reasons'][runtime] and other not in helper['excludedFromFallback']

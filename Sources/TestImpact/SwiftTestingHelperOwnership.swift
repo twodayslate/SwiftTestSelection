@@ -96,8 +96,7 @@ extension SwiftTestingReview {
     }
 
     /// SDK storage is accessed through methods, without any Swift global or
-    /// field instruction. The graph does not establish disjoint preference
-    /// domains or keys, so even different accessors can observe the same data.
+    /// field instruction. Different accessors, keys or boards may alias.
     private static func sharedStorage(_ node: FunctionNode) -> Set<String>? {
         guard var storage = node.stateAccesses, let references = node.compilerReferences,
               let calls = node.dynamicCallSignatures, !node.uncertainties.contains("Raw pointer operation") else {
@@ -107,6 +106,49 @@ extension SwiftTestingReview {
             calls.contains(where: { $0.contains("(UserDefaults") || $0.contains("(NSUserDefaults") }) ||
             references.contains(where: { $0.hasPrefix("$sSo14NSUserDefaultsC") }) {
             storage.insert("UserDefaults")
+        }
+        if node.dynamicDeclarations.contains(where: { $0.hasPrefix("UIPasteboard.") }) ||
+            calls.contains(where: { $0.contains("(UIPasteboard") }) ||
+            references.contains(where: { $0.hasPrefix("$sSo12UIPasteboardC") }) {
+            storage.insert("UIPasteboard")
+        }
+        return storage
+    }
+
+    private static let helperSDK = SwiftTestingScopeBindings.uiAssertions.union(ExternalHelperEffects.geometryEffects).union([
+        "$sSo15XCUIApplicationCABycfC", "$sSo14CGRectGetWidthy12CoreGraphics7CGFloatVSo0A0VFTo",
+        "$sSS10FoundationE19_bridgeToObjectiveCSo8NSStringCyF",
+    ])
+    private static let helperCalls: Set<String> = [
+        "objc_method XCUIApplication.init!initializer.foreign : (XCUIApplication.Type) -> () -> XCUIApplication",
+        "objc_method UserDefaults.standard!getter.foreign : (UserDefaults.Type) -> () -> UserDefaults",
+        "objc_method UserDefaults.set!foreign : (UserDefaults) -> (Bool, String) -> ()",
+        "objc_method UIPasteboard.general!getter.foreign : (UIPasteboard.Type) -> () -> UIPasteboard",
+        "objc_method UIPasteboard.string!setter.foreign : (UIPasteboard) -> (String?) -> ()",
+    ]
+
+    /// An empty Swift storage set says nothing about external effects. Check
+    /// the full outgoing call graph before trusting a disjoint reader set.
+    private static func helperStorage(_ node: FunctionNode) throws -> Set<String> {
+        guard let storage = sharedStorage(node), let calls = node.dynamicCallSignatures,
+              node.compilerReferences == node.dependencies, node.receiverIndirectErrorEffects == [],
+              node.resolvedDynamicDeclarations.isEmpty else {
+            throw ImpactError("Missing helper or caller state evidence at " + node.id)
+        }
+        var declarations = Set<String>(), modeled = Set<String>()
+        for call in calls.sorted() {
+            guard helperCalls.contains(call) || ExternalHelperEffects.isElementOperation(call) else {
+                throw ImpactError("Unverified helper effect " + call + " in " + node.name)
+            }
+            let method = call.components(separatedBy: " : ")[0]
+            declarations.insert(String(method.dropFirst("objc_method ".count).prefix { $0 != "!" }))
+            modeled.insert("Dynamic dispatch: " + method)
+        }
+        if node.stateAccesses?.isEmpty == false {
+            modeled.formUnion(["Global state access", "Shared state access"])
+        }
+        guard node.dynamicDeclarations == declarations, node.uncertainties.isSubset(of: modeled) else {
+            throw ImpactError("Unverified helper dispatch or state in " + node.name)
         }
         return storage
     }
@@ -120,11 +162,12 @@ extension SwiftTestingReview {
         }
         var pending = roots.sorted(), seen = Set<String>(), storage = Set<String>()
         while let id = pending.popLast() {
-            guard seen.insert(id).inserted, let node = graph.functions[id] else { continue }
-            guard let accesses = sharedStorage(node) else {
-                throw ImpactError("Missing helper or caller state evidence at " + id)
+            guard seen.insert(id).inserted else { continue }
+            guard let node = graph.functions[id] else {
+                guard helperSDK.contains(id) else { throw ImpactError("Unverified external helper effect " + id) }
+                continue
             }
-            storage.formUnion(accesses)
+            storage.formUnion(try helperStorage(node))
             pending.append(contentsOf: node.dependencies.sorted())
         }
         guard !storage.isEmpty else { return [:] }

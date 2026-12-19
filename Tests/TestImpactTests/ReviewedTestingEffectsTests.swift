@@ -143,6 +143,101 @@ private func consumerNode(_ id: String, refs: Set<String> = [], state: Set<Strin
     #expect(throws: ImpactError.self) { try conflicts() }
 }
 
+@Test func helperPasteboardWritesReachReadersInsideAssertions() throws {
+    var setter = consumerNode("setter")
+    setter.dynamicDeclarations = ["UIPasteboard.general", "UIPasteboard.string"]
+    setter.dynamicCallSignatures = [
+        "objc_method UIPasteboard.general!getter.foreign : (UIPasteboard.Type) -> () -> UIPasteboard",
+        "objc_method UIPasteboard.string!setter.foreign : (UIPasteboard) -> (String?) -> ()",
+    ]
+    var reader = consumerNode("reader")
+    reader.dynamicDeclarations = ["UIPasteboard.items"]
+    reader.dynamicCallSignatures = ["objc_method UIPasteboard.items!getter.foreign : (UIPasteboard) -> () -> [[String : Any]]"]
+    let nodes = [setter, reader, consumerNode("caller", refs: ["setter"]), consumerNode("assert", refs: ["reader"]),
+                 consumerNode("independent")]
+    let graph = DependencyGraph(functions: Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) }),
+                                tests: ["observer": ["assert"], "other": ["independent"]])
+    let conflicts = try SwiftTestingReview.sharedStateConflicts(from: ["caller"], excluding: Set(graph.tests.keys),
+                                                               graph: graph, index: DependencyIndex(graph))
+    #expect(Set(conflicts.keys) == ["observer"])
+    #expect(conflicts["observer"]?.contains("UIPasteboard") == true)
+}
+
+@Test func helperCannotIgnoreUnmodeledEffectsWhenSwiftStorageIsEmpty() throws {
+    let caller = consumerNode("caller", refs: ["helper"])
+    let helper = consumerNode("helper")
+    var graph = DependencyGraph(functions: ["caller": caller, "helper": helper, "other": consumerNode("other")],
+                                tests: ["other": ["other"]])
+    func verify() throws {
+        _ = try SwiftTestingReview.sharedStateConflicts(from: ["caller"], excluding: ["other"],
+                                                       graph: graph, index: DependencyIndex(graph))
+    }
+    try verify()
+    graph.functions["helper"] = consumerNode("helper", refs: ["setenv"])
+    #expect(throws: ImpactError.self) { try verify() }
+    graph.functions["helper"] = helper
+    graph.functions["helper"]?.dynamicDeclarations = ["FileManager.createFile"]
+    graph.functions["helper"]?.dynamicCallSignatures = [
+        "objc_method FileManager.createFile!foreign : (FileManager) -> (String, Data?, [FileAttributeKey : Any]?) -> Bool"
+    ]
+    #expect(throws: ImpactError.self) { try verify() }
+    graph.functions["helper"] = helper
+    graph.functions["caller"]?.uncertainties = ["Indirect function invocation"]
+    #expect(throws: ImpactError.self) { try verify() }
+}
+
+@Test func reviewedScopeRequiresItsOwnDefaultProvider() throws {
+    let sdk = SwiftTestingRuntimeProof.suiteScopeProvider
+    func provider(_ trait: String, implementation: String) -> FunctionNode {
+        var node = consumerNode(trait, refs: [implementation])
+        node.name = "protocol witness for Trait.scopeProvider(for:testCase:) in conformance " + trait
+        node.swiftTestingRuntimeBody = .init(trivialResult: false)
+        node.mayDestroyValue = false
+        return node
+    }
+    let witnesses = ["Store": false, "Other": false]
+    var graph = DependencyGraph(functions: ["Store": provider("Store", implementation: sdk),
+                                            "Other": provider("Other", implementation: sdk)])
+    func verify() throws {
+        try SwiftTestingScopeBindings(graph: graph).provider(for: "Store", in: "Tests", witnesses: witnesses)
+    }
+    try verify()
+    var custom = consumerNode("returnsNil")
+    custom.swiftTestingRuntimeBody = .init(trivialResult: false)
+    custom.mayDestroyValue = false
+    graph.functions[custom.id] = custom
+    graph.functions["Store"] = provider("Store", implementation: custom.id)
+    #expect(SwiftTestingRuntimeProof.bounded(["Store"], in: graph))
+    #expect(throws: ImpactError.self) { try verify() }
+    graph.functions["Store"] = nil
+    #expect(throws: ImpactError.self) { try verify() }
+    graph.functions["Store"] = provider("Store", implementation: sdk)
+    graph.functions[sdk] = consumerNode(sdk)
+    graph.functions[sdk]?.regions = [.init(path: "Override.swift", startLine: 1, endLine: 1)]
+    #expect(throws: ImpactError.self) { try verify() }
+}
+
+@Test func retainedUIOwnersMustFinishBeforeCleanupAndReuse() throws {
+    let entry = consumerNode("owner", refs: ["ownerClosure"])
+    var closure = consumerNode("ownerClosure")
+    closure.name = "closure #1 in owner"
+    closure.dynamicDeclarations = ["XCUIElement.exists"]
+    closure.dynamicCallSignatures = ["objc_method XCUIElement.exists!getter.foreign : (XCUIElement) -> () -> Bool"]
+    closure.uncertainties = ["Dynamic dispatch: objc_method XCUIElement.exists!getter.foreign"]
+    var graph = DependencyGraph(functions: [closure.id: closure])
+    try SwiftTestingScopeBindings(graph: graph).observer(entry)
+    let late = consumerNode("owner", refs: ["ownerClosure", "scheduleRotation"])
+    #expect(throws: ImpactError.self) { try SwiftTestingScopeBindings(graph: graph).observer(late) }
+    graph.functions[closure.id]?.compilerReferences = ["scheduleRotation"]
+    graph.functions[closure.id]?.dependencies = ["scheduleRotation"]
+    #expect(throws: ImpactError.self) { try SwiftTestingScopeBindings(graph: graph).observer(entry) }
+    graph.functions[closure.id] = closure
+    graph.functions[closure.id]?.dynamicCallSignatures = [
+        "objc_method XCUIDevice.orientation!setter.foreign : (XCUIDevice) -> (UIDeviceOrientation) -> ()"
+    ]
+    #expect(throws: ImpactError.self) { try SwiftTestingScopeBindings(graph: graph).observer(entry) }
+}
+
 @Test func storageIdentityRequiresFoundationConstructionAndAccessors() {
     let uuid = "$s10Foundation4UUIDVACycfC"
     let string = "$s10Foundation4UUIDV10uuidStringSSvg"

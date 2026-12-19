@@ -1,10 +1,10 @@
 {
-  "artifact": "FF227195-9363-4E7C-AB4E-BDED52726087",
+  "artifact": "7F0F2EDC-74D3-4B1D-9BE7-FD50E5A032EA",
   "baseBuilds": 0,
   "capturedModules": 3,
   "comparisons": {
     "helper": {
-      "base": "2626e759950a30b466836c706107d5d799b3fa4d",
+      "base": "8400920f186fda094c74f1a51f1b3abbb078733f",
       "paths": [
         "CheckoutUITests/CheckoutUITests.swift"
       ],
@@ -27,12 +27,9 @@
           {
             "effect": "applicationSession",
             "excludedFromFallback": [],
-            "reason": "A failed stop check quarantines the worker. Only the listed journeys read the app session.",
-            "retainedObservers": [
-              "CheckoutUITests/Journeys/observer()",
-              "CheckoutUITests/Journeys/owner()"
-            ],
-            "status": "applied",
+            "reason": "Unverified UI observer CheckoutUITests/Journeys/observer(): Unverified compiler reference static UIDeviceOrientation.== infix(_:_:) in Journeys.observer()",
+            "retainedObservers": [],
+            "status": "unproven",
             "target": "CheckoutUITests",
             "tests": [
               "CheckoutUITests/Journeys/independent()",
@@ -118,8 +115,6 @@
         ],
         "observers": [
           "CheckoutUITests/Journeys/independent()",
-          "CheckoutUITests/Journeys/observer()",
-          "CheckoutUITests/Journeys/owner()",
           "CheckoutUITests/Other/testUnrelated()"
         ],
         "reasons": {
@@ -223,7 +218,7 @@
       }
     },
     "ui": {
-      "base": "7553336f6b7ce55e852c7b17a8152ab18ead936a",
+      "base": "4e8a36e2a1cbd8ba93fb0049700d90b4430ddf03",
       "paths": [
         "CheckoutUITests/CheckoutUITests.swift"
       ],
@@ -246,12 +241,9 @@
           {
             "effect": "applicationSession",
             "excludedFromFallback": [],
-            "reason": "A failed stop check quarantines the worker. Only the listed journeys read the app session.",
-            "retainedObservers": [
-              "CheckoutUITests/Journeys/observer()",
-              "CheckoutUITests/Journeys/owner()"
-            ],
-            "status": "applied",
+            "reason": "Unverified UI observer CheckoutUITests/Journeys/observer(): Unverified compiler reference static UIDeviceOrientation.== infix(_:_:) in Journeys.observer()",
+            "retainedObservers": [],
+            "status": "unproven",
             "target": "CheckoutUITests",
             "tests": [
               "CheckoutUITests/Journeys/independent()",
@@ -295,10 +287,7 @@
           "CheckoutUITests/Journeys/owner()"
         ],
         "helpers": [],
-        "observers": [
-          "CheckoutUITests/Journeys/observer()",
-          "CheckoutUITests/Journeys/owner()"
-        ],
+        "observers": [],
         "reasons": {
           "head_only_unresolved_test": [
             "CheckoutUITests/Inherited/direct()",
@@ -372,7 +361,7 @@
     }
   },
   "compilerReplays": 0,
-  "head": "fb720538c418a836ffcd575d8adb92f9a43e5952",
+  "head": "49e2fcc4a6e136f32b580d5f33d6c5f0237cbb05",
   "headBuilds": 1,
   "verifiedSelection": [
     "CheckoutUITests/Inherited/direct()",

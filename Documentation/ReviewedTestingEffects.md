@@ -65,6 +65,11 @@ bindings. It reruns the normal trait and argument checks with only the verified
 scope callbacks accounted for. Both traits on a suite must pass before their
 combined callback uncertainty can clear.
 
+The compiler must bind each trait's `scopeProvider(for:testCase:)` witness
+to Swift Testing's `SuiteTrait` default. A project implementation can return
+`nil` and skip `provideScope` entirely, even if the provider has no side
+effects. A missing, ambiguous or custom witness keeps the callback fallback.
+
 * [Case storage](../Fixtures/ReviewedEffects/Storage.swift) requires a hostless
   target, a per-case UUID directory, a captured suite factory, the same
   TaskLocal key and checked deferred teardown. The [consumers](../Fixtures/ReviewedEffects/StorageTests.swift)
@@ -92,6 +97,10 @@ combined callback uncertainty can clear.
   generated assertion closures. A project-defined operator in a literal
   expression keeps the callback fallback. A reset-before-read claim needs a pinned
   source, a checked reset at entry, and only supported subsequent observations.
+  The selector also checks owners and observers that stay selected. Their
+  supported observations are synchronous checks of app existence and device
+  orientation. If one can enqueue work that outlives cleanup, a later reader's
+  reset cannot establish isolation. Unverified calls keep the affected fallback.
   Unknown termination, asynchronous predicates, later callbacks and changed
   runner inputs retain fallback. The session review checks launch, foreground
   wait, deferred termination and stop verification. Portrait checks the device
@@ -109,9 +118,11 @@ paths and source references through wrappers and inherited support methods.
 If a candidate reaches a global or stored field also reached from the helper
 or its callers, the report identifies that storage in `retainedByRuntime`.
 The selector treats `UserDefaults` access as potentially shared across
-different methods, keys and suites because the graph cannot prove those
-domains are disjoint.
-The test stays selected even if the mapping calls it independent.
+methods, keys and suites. It likewise treats `UIPasteboard` access as shared
+across getters, setters and boards. The test stays selected even if the
+mapping calls it independent. A helper or caller with an unmodeled external
+call, dynamic operation or indirect invocation retains runtime uncertainty
+even when its compiled Swift storage set is empty.
 Escaped or dynamic references, use in registration or teardown, extra historical
 callers, and stale fixture pins prevent exclusion. Only the named exclusions can
 lose `head_only_runtime_uncertainty`. The existing declaration and callee
@@ -175,11 +186,25 @@ This variant also skips execution. The mappings and pinned files stay unchanged.
 * A project getter returns the same UUID string for both cases. Both storage
   tests keep their callback diagnostic, preserving all eight selections.
 * A custom orientation equality operator schedules another rotation and
-  returns true. The session rule still passes, but the portrait rule keeps
-  the independent journey's callback diagnostic.
+  returns true. The portrait rule rejects that operator in cleanup. The
+  session rule independently rejects it in the observer's assertion.
 * The helper writes a preference that an XCTest assertion reads through a
   different SDK method. The report names `UserDefaults` as the conflict and
   keeps all ten selections.
+
+Use `--runtime-conflicts` in a fresh directory for the
+[provider, pasteboard and delayed work comparisons](ReviewedTestingEffectsRuntimeConflicts.json).
+This variant adds a reset reader and skips execution. The UI message edit
+keeps all nine baseline selections. The threshold edit keeps all eleven.
+
+* An extension returns `nil` from `IsolatedStore.scopeProvider`. Both recovery
+  cases keep their callback diagnostic even though discovery passes.
+* The helper writes the comparison result to the general pasteboard.
+  `Other/testUnrelated()` reads it inside an XCTest assertion. The report
+  names `UIPasteboard` and keeps the reader's runtime fallback.
+* The owner schedules a delayed rotation. The pinned reset in
+  `ResetReader/reset()` cannot rule out a later write. The reset reader
+  keeps its callback diagnostic as well as its separate discovery reason.
 
 ## ChainOfCustody replay
 

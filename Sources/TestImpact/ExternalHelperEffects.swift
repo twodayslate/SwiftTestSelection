@@ -249,6 +249,13 @@ struct ExternalHelperEffects {
                 "objc_method XCUICoordinate.withOffset!foreign : (XCUICoordinate) -> (CGVector) -> XCUICoordinate"
     ]
 
+    /// Synchronous element operations only. Predicate evaluation and deferred
+    /// XCTest work need separate callback evidence.
+    static func isElementOperation(_ call: String) -> Bool {
+        (call.hasPrefix("objc_method XCUIElement.") || call.hasPrefix("objc_method XCUIElementQuery.")) &&
+            !call.contains("NSPredicate") && sdkDynamicSignatures.contains(call)
+    }
+
     private static let sdkDynamicSignatures: Set<String> = {
         var calls: Set<String> = [
             "XCUIElement.frame!getter.foreign : (XCUIElement) -> () -> CGRect",
@@ -325,7 +332,7 @@ struct ExternalHelperEffects {
 
     // Concrete value operations used to calculate a scrolling viewport. These
     // are effect contracts, independently enumerated from receiver-origin trust.
-    private static let geometryEffects: Set<String> = [
+    static let geometryEffects: Set<String> = [
         "$sSo6CGRectV12CoreGraphicsE4minXAC7CGFloatVvg",
         "$sSo6CGRectV12CoreGraphicsE4maxYAC7CGFloatVvg",
         "$sSo6CGRectV12CoreGraphicsE4midXAC7CGFloatVvg",
