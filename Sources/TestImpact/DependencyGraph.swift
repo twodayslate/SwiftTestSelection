@@ -38,6 +38,9 @@ public struct FunctionNode: Codable, Sendable, Equatable {
     /// callbacks), before broad dispatch candidates are added. Nil means legacy
     /// or unknown edge provenance.
     public var compilerReferences: Set<String>? = nil
+    /// Complete uses of direct generic references and witness receivers before
+    /// dispatch expansion. Missing/conflicting evidence retains broad edges.
+    var genericDispatch: SILGenericDispatch.Body? = nil
     /// Direct references with URL, URL request, or C string parameters. Nil means the
     /// signatures were not audited for every contributing body.
     var fileOperandCallees: Set<String>? = nil
@@ -129,6 +132,7 @@ public struct FunctionNode: Codable, Sendable, Equatable {
             return lhs.union(rhs)
         }
         compilerReferences = union(compilerReferences, other.compilerReferences)
+        if genericDispatch != other.genericDispatch { genericDispatch = nil }
         fileOperandCallees = union(fileOperandCallees, other.fileOperandCallees)
         swiftTestingExistentialTypes = union(swiftTestingExistentialTypes, other.swiftTestingExistentialTypes)
         swiftTestingTraitProducers = union(swiftTestingTraitProducers, other.swiftTestingTraitProducers)

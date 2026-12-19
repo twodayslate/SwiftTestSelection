@@ -64,6 +64,7 @@ enum SILOwnership {
                 guard adapters[symbol] != nil || !node.dependencies.isDisjoint(with: adapterSymbols)
                     || node.compilerReferences.map({ !$0.isDisjoint(with: adapterSymbols) }) == true else { continue }
                 node.dependencies = renamed(node.dependencies)
+                node.genericDispatch = nil
                 node.compilerReferences = node.compilerReferences.map(renamed)
                 node.fileOperandCallees = node.fileOperandCallees.map(renamed)
                 node.swiftTestingDiscoveryReferences = node.swiftTestingDiscoveryReferences.map(renamed)

@@ -538,7 +538,8 @@ public enum XcodeFineSelector {
                     fallback("unverified_source_location", "Compiled code reachable from \(test) carries an unverified source location in \(revision): \(node.module).\(node.name)", tests: [test])
                 }
                 if let path = affectedPaths.path(from: graph.tests[test] ?? []) {
-                    let reason = path.last.map(SwiftTestingDiscoveryRoots.isDiscoveryRoot) == true ? "Swift Testing discovery inputs changed before test filtering" : "Compiled dependency reaches a changed declaration"
+                    let reason = path.last.map(SwiftTestingDiscoveryRoots.isDiscoveryRoot) == true ? "Swift Testing discovery inputs changed before test filtering" :
+                        SILGenericDispatch.hasUnresolvedDispatch(on: path, in: graph) ? "Possible compiled dependency through unresolved generic dispatch" : "Compiled dependency reaches a changed declaration"
                     include([test], kind: "dependency", reason: reason, revision: revision,
                             path: path.map { graph.functions[$0].map { $0.module + "." + $0.name } ?? $0 })
                 }
@@ -625,13 +626,13 @@ public enum XcodeFineSelector {
             }
             guard !uiTests.isEmpty else { continue }
             let registrationPaths = revision == "base" ? registrations.baseMappingPaths : registrations.headMappingPaths
-            var featurePaths = snapshot.mappings?.registrationSourceMatches(registrationPaths, targets: snapshot.targets) ?? [:]
-            guard !productionUnits.isEmpty || !featurePaths.isEmpty else { continue }
+            var featureMatches = UIFeatureMatches(paths: snapshot.mappings?.registrationSourceMatches(registrationPaths, targets: snapshot.targets) ?? [:])
+            guard !productionUnits.isEmpty || !featureMatches.paths.isEmpty else { continue }
             guard let mappings = snapshot.mappings else {
                 fallback("missing_ui_mappings", "\(revision): production changes have no explicit UI feature mappings.", tests: uiTests)
                 continue
             }
-            var uncertainFeaturePaths: [String: [String]] = [:]
+            var uncertainFeatureMatches = UIFeatureMatches()
             lazy var uncertainProductionPaths = unverifiedProductionCopies == unverifiedCopies
                 ? uncertainCopies : index.paths(to: unverifiedProductionCopies)
             var coveredChanges = Set<String>()
@@ -658,7 +659,7 @@ public enum XcodeFineSelector {
                 let roots = featureRoots[feature.name]!
                 if feature.when == nil, !unverifiedProductionCopies.isEmpty,
                    let path = uncertainProductionPaths?.path(from: roots) {
-                    uncertainFeaturePaths[feature.name] = path.map { graph.functions[$0].map { $0.module + "." + $0.name } ?? $0 }
+                    uncertainFeatureMatches.record(feature.name, path: path.map { graph.functions[$0].map { $0.module + "." + $0.name } ?? $0 })
                 }
                 if !productionUnits.isEmpty && !declaredUIRuntime && opaquePaths.path(from: roots) != nil {
                     fallback("unresolved_feature_dependency", "\(revision): feature \(feature.name) reaches opaque runtime dependencies.", tests: tests)
@@ -674,7 +675,9 @@ public enum XcodeFineSelector {
                     let conditionalSource = conditionSourceCoverage[revision + ":" + feature.name]?.contains(unit.key) == true
                     if directlyMapped || chain != nil || conditionalSource {
                         if feature.when == nil {
-                            featurePaths[feature.name] = (chain ?? []).map { graph.functions[$0].map { $0.module + "." + $0.name } ?? $0 } + [unit.region.path]
+                            let unresolved = !directlyMapped && chain.map { SILGenericDispatch.hasUnresolvedDispatch(on: $0, in: graph) } == true
+                            featureMatches.record(feature.name,
+                                path: (chain ?? []).map { graph.functions[$0].map { $0.module + "." + $0.name } ?? $0 } + [unit.region.path], unresolved: unresolved)
                         }
                         coveredChanges.insert(unit.key)
                     }
@@ -682,26 +685,16 @@ public enum XcodeFineSelector {
             }
             // Either kind of evidence can travel through the same declared
             // feature dependencies. Preserve its kind when explaining the selection.
-            func propagateDependencies(_ paths: inout [String: [String]]) {
-                guard !paths.isEmpty else { return }
-                var count: Int
-                repeat {
-                    count = paths.count
-                    for feature in mappings.features where paths[feature.name] == nil {
-                        let reached = (feature.dependsOn ?? []).filter { paths[$0] != nil }
-                        if !reached.isEmpty { paths[feature.name] = reached.sorted() }
-                    }
-                } while paths.count != count
-            }
-            propagateDependencies(&featurePaths)
-            propagateDependencies(&uncertainFeaturePaths)
-            for feature in mappings.features where featurePaths[feature.name] != nil || uncertainFeaturePaths[feature.name] != nil {
+            featureMatches.propagateDependencies(mappings.features)
+            uncertainFeatureMatches.propagateDependencies(mappings.features)
+            for feature in mappings.features where featureMatches.paths[feature.name] != nil || uncertainFeatureMatches.paths[feature.name] != nil {
                 let tests = mappingIndex.tests[feature.name] ?? []
-                if let path = featurePaths[feature.name] {
+                if let path = featureMatches.paths[feature.name] {
                     let selectors = mappings.selectors(for: feature)
-                    include(tests, kind: "explicitMapping", reason: "Affected UI feature: \(feature.name)", revision: revision, path: [feature.name] + path + selectors)
+                    let reason = featureMatches.unresolved.contains(feature.name) ? "Possibly affected UI feature through unresolved generic dispatch: \(feature.name)" : "Affected UI feature: \(feature.name)"
+                    include(tests, kind: "explicitMapping", reason: reason, revision: revision, path: [feature.name] + path + selectors)
                 }
-                if let path = uncertainFeaturePaths[feature.name] {
+                if let path = uncertainFeatureMatches.paths[feature.name] {
                     fallback("unverified_source_location", "\(revision): UI feature \(feature.name) reaches an unverified compiler location via " + path.joined(separator: ", "), tests: tests)
                 }
                 if tests.isEmpty {

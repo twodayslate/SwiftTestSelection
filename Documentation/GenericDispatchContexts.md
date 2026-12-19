@@ -1,0 +1,111 @@
+# Concrete generic dispatch (#133)
+
+Previously, the single graph vertex for `send<R: Feature>` combined every captured
+`Feature.reduce` witness. Consequently, `send(Sharing())` could reach Notes through
+its witness, and the shared default `reduce` implementation could again cross from
+Sharing into Notes' `value` getter. Both unit dependency explanations and source
+based UI mapping matches inherited these paths.
+
+The parser now records ordered generic binders, witness receivers, and the complete
+uses of each direct `function_ref`. Before dispatch expansion, supported concrete
+calls receive separate graph vertices. Substitutions flow through generic helpers,
+recursive calls, witness thunks and default protocol implementations. Each copy
+retains the original source locations, so editing the generic implementation still
+affects every concrete caller. Literal compiler references remain unchanged.
+Ordinary graph traversal, the dependency index, and UI mappings use the same
+contextual edges; no selector has a separate pruning rule.
+
+## Evidence and conservative limits
+
+A callee edge can be replaced only when every reference to that callee is consumed
+by an immediate `apply`, `try_apply` or `begin_apply` with supported substitutions.
+Unused references, conversions, captures, storage, callbacks and other escapes keep
+the entire edge broad, including when another reference is directly applied.
+
+Supported substitutions are atomic nominal names or bound generic parameters.
+Because SIL can print local and imported types with the same unqualified name,
+a new concrete binding also needs an authenticated nominal identity. The initial
+supported origins are direct constructor results, including stack stores/loads,
+and the self operand of a single-input protocol witness. The compiler demangler
+must identify the constructor's returned nominal or the witness's conforming type.
+Ordinary concrete input parameters without this evidence remain broad. Bound
+generic parameters can then flow through helpers without introducing a new type
+identity. Formal argument positions split only at top-level commas, so nested
+generic types do not shift constructor provenance to another operand. Indirect
+results and unsupported or malformed argument layouts retain broad edges.
+Associated types, constructed generic types, packs and opened existentials are not
+guessed. Narrowing a witness requires one captured implementation in both its
+emitter-scoped and ordinary concrete table. Ambiguous type names, conflicting
+fragments, multiple emitters, absent implementations or missing/version-mismatched
+evidence preserve broad dispatch. Context creation is limited to eight parameters,
+32 substitutions per body and 4,096 vertices overall; exhausting a budget retains
+the ordinary broad body. Unsupported SDK dispatch remains conservative.
+
+The unbound generic body remains available for unknown and escaped calls. Paths
+through a recorded generic witness that remains broad, including a concrete
+context whose witness lookup failed, are described as possible dependencies
+through unresolved generic dispatch in unit explanations and UI mapping reasons.
+Dispatch binding records the candidate edges supplied by those broad witnesses.
+Only paths traversing one of those edges receive that wording: unrelated direct
+calls, contextual direct calls, concrete witnesses and paths ending at the generic
+body keep their ordinary dependency explanations. An independent known edge to the
+same target also takes precedence over a broad witness candidate.
+UI feature dependencies preserve that uncertainty transitively, including through
+cycles. An independent confirmed match takes precedence and supplies its own
+explanation path, regardless of feature order.
+Missing older evidence cannot always identify the uncertainty more precisely.
+JSON and compact archives preserve the optional evidence. Earlier proof versions
+disable narrowing, and compiler-fragment and revision cache identities advance.
+
+## Validation
+
+`compiledGenericDispatchPreservesConcreteContexts` compiles real Swift Testing
+sources using both supplementary capture SIL and replay SIL. It checks ordinary
+graph paths, dense-index paths, unit `dependency` explanations and UI
+`explicitMapping` matches, including JSON and compact archive round trips.
+Controls cover separate conformances, direct property access, a genuine Notes
+call, both concrete calls in one body, generic relays, recursion, existential and
+escaped calls, mixed direct/escaped references, independent direct and contextual
+calls inside unbound generic bodies, and missing, conflicting,
+ambiguous or differently owned evidence. A separately compiled module with its own
+`Sharing` type verifies that an imported receiver cannot be mistaken for the local
+conformance when its witness table is absent, including when a dictionary with
+nested type arguments precedes the receiver and a local namesake follows it.
+Missing and ambiguous witness controls verify uncertainty wording after archive
+round trips. Dependency controls cover possible-only chains and cycles, mixed
+confirmed/possible matches, and both feature orders in both selector modes.
+Generic-helper edits verify that stopping at an unbound body introduces no
+dispatch uncertainty. Candidate binding controls cover independent concrete edges
+and overlapping direct/concrete targets for both table and source fallback binding.
+Repeated dispatch resolution and source binding preserve the graph.
+
+The native reproduction uses app-hosted Swift Testing unit tests and two separate
+`@MainActor` Swift Testing UI suites which launch and terminate the app. Only
+`notesValue()` changes from `1` to `2` in `App/Notes.swift`. Each variant starts
+with fresh DerivedData, strict source mappings, `diagnosticLineColumn`, declared
+runtime policy, disabled coverage and a retained head-only capture:
+
+```sh
+python3 Scripts/xcode_generic_dispatch_test.py \
+  --tool /path/to/swift-test-impact \
+  --destination 'platform=iOS Simulator,id=SIMULATOR_UUID' \
+  --output /tmp/generic-dispatch-controls.json
+```
+
+| Sharing body | Positive unit dependencies | Positive UI mappings |
+| --- | --- | --- |
+| `send(Sharing())` | Notes | NotesUI |
+| `Sharing().value` | Notes | NotesUI |
+| `send(Notes())` | Notes, Sharing | NotesUI, SharingUI |
+| `unknown(Sharing())` through `any Feature` | Notes, Sharing (possible) | NotesUI, SharingUI (possible) |
+
+The retained controls use Xcode 27.3, Swift 6.4.4 and iOS Simulator 26.2.
+The [native ledger](GenericDispatchIntegration.json) records the exact IDs,
+explanation paths, diagnostics, graph/tool hashes and retained build paths. Each
+variant requires one head build, three consumed capture modules, no base compiler
+build or compiler replay, and a successful `verify-build`.
+
+All four tests remain selected in every native variant due to the independent
+`head_only_runtime_uncertainty`, `head_only_test_host` and
+`swift_testing_discovery_effects` fallbacks. The improved paths and mapping matches
+do not establish test execution, consumer adoption, runtime savings or CI savings.
