@@ -45,6 +45,9 @@ The unbound generic body remains available for unknown and escaped calls. Paths
 through a recorded generic witness that remains broad, including a concrete
 context whose witness lookup failed, are described as possible dependencies
 through unresolved generic dispatch in unit explanations and UI mapping reasons.
+UI feature dependencies preserve that uncertainty transitively, including through
+cycles. An independent confirmed match takes precedence and supplies its own
+explanation path, regardless of feature order.
 Missing older evidence cannot always identify the uncertainty more precisely.
 JSON and compact archives preserve the optional evidence. Earlier proof versions
 disable narrowing, and compiler-fragment and revision cache identities advance.
@@ -63,7 +66,9 @@ ambiguous or differently owned evidence. A separately compiled module with its o
 conformance when its witness table is absent, including when a dictionary with
 nested type arguments precedes the receiver and a local namesake follows it.
 Missing and ambiguous witness controls verify uncertainty wording after archive
-round trips. Repeated dispatch resolution preserves the graph.
+round trips. Dependency controls cover possible-only chains and cycles, mixed
+confirmed/possible matches, and both feature orders in both selector modes.
+Repeated dispatch resolution preserves the graph.
 
 The native reproduction uses app-hosted Swift Testing unit tests and two separate
 `@MainActor` Swift Testing UI suites which launch and terminate the app. Only

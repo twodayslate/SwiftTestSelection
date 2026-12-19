@@ -786,11 +786,10 @@ enum XcodeHeadOnlySelector {
                 }
             }
             // Removing an argument can leave only the historical registration input.
-            var featurePaths = current.mappings?.registrationSourceMatches(registrations.semanticPaths, targets: current.targets) ?? [:]
-            var unresolvedFeatures = Set<String>()
-            if !production.isEmpty || !featurePaths.isEmpty {
+            var featureMatches = UIFeatureMatches(paths: current.mappings?.registrationSourceMatches(registrations.semanticPaths, targets: current.targets) ?? [:])
+            if !production.isEmpty || !featureMatches.paths.isEmpty {
                 if let mappings = current.mappings, let mi = mappingIndex {
-                    var matched = Set(featurePaths.keys), mappedTests = Set<String>(), covered = Set<String>()
+                    var mappedTests = Set<String>(), covered = Set<String>()
                     for feature in mappings.features {
                         let tests = mi.tests[feature.name] ?? []
                         mappedTests.formUnion(tests)
@@ -804,25 +803,18 @@ enum XcodeHeadOnlySelector {
                             let chain = index.paths(to: ids).path(from: mi.roots[feature.name] ?? [])
                             let direct = (feature.sources ?? []).contains(where: { UIFeatureMappings.matches(unit.region.path, pattern: $0) })
                             if direct || chain != nil {
-                                matched.insert(feature.name); covered.insert(unit.key)
-                                featurePaths[feature.name] = (chain ?? []).map { graph.functions[$0].map { $0.module + "." + $0.name } ?? $0 } + [unit.region.path]
-                                unresolvedFeatures.remove(feature.name)
-                                if !direct, let chain, SILGenericDispatch.hasUnresolvedDispatch(on: chain, in: graph) { unresolvedFeatures.insert(feature.name) }
+                                covered.insert(unit.key)
+                                let unresolved = !direct && chain.map { SILGenericDispatch.hasUnresolvedDispatch(on: $0, in: graph) } == true
+                                featureMatches.record(feature.name,
+                                    path: (chain ?? []).map { graph.functions[$0].map { $0.module + "." + $0.name } ?? $0 } + [unit.region.path], unresolved: unresolved)
                             }
                         }
                     }
-                    var previous = Set<String>()
-                    while previous != matched {
-                        previous = matched
-                        for feature in mappings.features where !matched.contains(feature.name) && !Set(feature.dependsOn ?? []).isDisjoint(with: matched) {
-                            matched.insert(feature.name)
-                            featurePaths[feature.name] = (feature.dependsOn ?? []).filter { matched.contains($0) }.sorted()
-                        }
-                    }
-                    for feature in mappings.features where matched.contains(feature.name) {
+                    featureMatches.propagateDependencies(mappings.features)
+                    for feature in mappings.features where featureMatches.paths[feature.name] != nil {
                         let tests = mi.tests[feature.name] ?? []
-                        let reason = unresolvedFeatures.contains(feature.name) ? "Possible dependency through unresolved generic dispatch affects UI feature " : "Changed production source or dependency affects UI feature "
-                        include(tests, kind: "explicitMapping", reason: reason + feature.name, path: [feature.name] + (featurePaths[feature.name] ?? []))
+                        let reason = featureMatches.unresolved.contains(feature.name) ? "Possible dependency through unresolved generic dispatch affects UI feature " : "Changed production source or dependency affects UI feature "
+                        include(tests, kind: "explicitMapping", reason: reason + feature.name, path: [feature.name] + (featureMatches.paths[feature.name] ?? []))
                         if tests.isEmpty { fallback("head_only_unresolved_mapping", "Affected feature \(feature.name) has no tests", tests: uiTests) }
                     }
                     if !production.isEmpty {

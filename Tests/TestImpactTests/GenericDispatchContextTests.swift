@@ -140,6 +140,9 @@ func compiledGenericDispatchPreservesConcreteContexts(scenario: String) throws {
             } else if !crosses {
                 #expect(!report.explanations.contains { $0.reason.contains("unresolved generic dispatch") })
             }
+            if scenario == "unknown" {
+                verifyGenericUIFeatureDependencies(current: restored, previous: previous)
+            }
             if let reference { #expect(report.selectedTests == reference) }
             else { reference = report.selectedTests }
             if scenario == "separate" {
@@ -150,6 +153,46 @@ func compiledGenericDispatchPreservesConcreteContexts(scenario: String) throws {
                     changes: [.init(path: "Common.swift")], baseRevision: "base")
                 #expect(Set(helperEdit.explanations.filter { $0.kind == "dependency" && $0.test.hasPrefix("Unit/") }.map(\.test)) == Set(tests.prefix(2)))
                 #expect(Set(helperEdit.explanations.filter { $0.kind == "explicitMapping" }.map(\.test)) == Set(tests.suffix(2)))
+            }
+        }
+    }
+}
+
+private func verifyGenericUIFeatureDependencies(current: XcodeTestGraph, previous: XcodeTestGraph) {
+    let ui = ["UI/SharingUI"]
+    let features = current.mappings!.features + [
+        UIFeatureMappings.Feature(name: "transitive", tests: ui, dependsOn: ["dependent"]),
+        .init(name: "dependent", tests: ui, dependsOn: ["sharing", "possibleCycle"]),
+        .init(name: "possibleCycle", tests: ui, dependsOn: ["transitive"]),
+        .init(name: "mixedChild", tests: ui, dependsOn: ["mixed"]),
+        .init(name: "mixed", tests: ui, dependsOn: ["dependent", "confirmedRelay", "confirmedCycle"]),
+        .init(name: "confirmedCycle", tests: ui, dependsOn: ["mixed"]),
+        .init(name: "confirmedRelay", tests: ui, dependsOn: ["notes"]),
+        .init(name: "direct", sources: ["Notes.swift"], tests: ui, dependsOn: ["dependent"]),
+        .init(name: "owned", sources: ["Sharing.swift"], tests: ui, dependsOn: ["confirmedRelay"]),
+        .init(name: "isolatedA", tests: ui, dependsOn: ["isolatedB"]),
+        .init(name: "isolatedB", tests: ui, dependsOn: ["isolatedA"])
+    ]
+    for order in [features, Array(features.reversed())] {
+        var head = current, base = previous
+        head.mappings!.features = order; base.mappings = head.mappings
+        let reports = [
+            XcodeFineSelector.select(current: head, previous: base, changes: [.init(path: "Notes.swift")], baseRevision: "base"),
+            XcodeHeadOnlySelector.select(current: head, source: .init(base: base.sources, mappings: head.mappings),
+                changes: [.init(path: "Notes.swift")], baseRevision: "base")
+        ]
+        for report in reports {
+            let matches = report.explanations.filter { $0.kind == "explicitMapping" }
+            let possible: Set<String> = ["sharing", "dependent", "transitive", "possibleCycle"]
+            let confirmed: Set<String> = ["notes", "confirmedRelay", "mixed", "mixedChild", "confirmedCycle", "direct", "owned"]
+            #expect(Set(matches.compactMap { $0.path.first }) == possible.union(confirmed))
+            for match in matches {
+                #expect(match.reason.contains("unresolved generic dispatch") == possible.contains(match.path[0]), "\(match)")
+                // Upgrading an existing possible match must also replace its
+                // path with the independently confirmed dependency's evidence.
+                if ["mixed", "owned"].contains(match.path[0]) {
+                    #expect(match.path.dropFirst().first == "confirmedRelay", "\(match)")
+                }
             }
         }
     }
