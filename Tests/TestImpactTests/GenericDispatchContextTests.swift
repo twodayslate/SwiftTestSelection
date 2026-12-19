@@ -75,7 +75,7 @@ func compiledGenericDispatchPreservesConcreteContexts(scenario: String) throws {
         let send = try #require(graph.functions.values.first { $0.name.hasPrefix("send<") })
         switch scenario {
         case "missing": graph.functions[send.id]?.genericDispatch = nil
-        case "version": graph.functions[send.id]?.genericDispatch?.version = 0
+        case "version": graph.functions[send.id]?.genericDispatch?.version = 1
         case "origins": graph.functions[send.id]?.captureModules = ["Fixture", "Other"]
         case "missingOrigin":
             for id in graph.functions.keys where graph.functions[id]?.name == "sharingTitle()" {
@@ -125,9 +125,20 @@ func compiledGenericDispatchPreservesConcreteContexts(scenario: String) throws {
             let mapped = Set(report.explanations.filter { $0.kind == "explicitMapping" }.map(\.test))
             #expect(units == (crosses ? Set(tests.prefix(2)) : [tests[0]]), "\(report.explanations)")
             #expect(mapped == (crosses ? Set(tests.suffix(2)) : [tests[2]]), "\(report.explanations)")
-            if ["unknown", "escaped", "mixedEscape"].contains(scenario) {
-                #expect(report.explanations.contains { $0.test == tests[1] && $0.kind == "dependency" && $0.reason.contains("unbound generic receiver") })
-                #expect(report.explanations.contains { $0.test == tests[3] && $0.kind == "explicitMapping" && $0.reason.contains("unbound generic receiver") })
+            if ["unknown", "escaped", "mixedEscape", "witness", "ambiguous", "collision"].contains(scenario) {
+                let headOnly = XcodeHeadOnlySelector.select(current: restored,
+                    source: .init(base: previous.sources, mappings: restored.mappings), changes: [.init(path: "Notes.swift")], baseRevision: "base")
+                for selection in [report, headOnly] {
+                    #expect(selection.explanations.contains { $0.test == tests[1] && $0.kind == "dependency" && $0.reason.contains("unresolved generic dispatch") })
+                    #expect(selection.explanations.contains { $0.test == tests[3] && $0.kind == "explicitMapping" && $0.reason.contains("unresolved generic dispatch") })
+                }
+                let restoredGraph = try #require(restored.dependencies)
+                let regions = restoredGraph.functions.values.filter { $0.name == "notesValue()" }.flatMap(\.regions)
+                let staticReport = StaticSelector.select(current: restoredGraph, previous: restoredGraph,
+                    changes: [.init(path: "Notes.swift", oldRegions: regions, newRegions: regions)], baseRevision: "base")
+                #expect(staticReport.explanations.contains { $0.test == tests[1] && $0.kind == "dependency" && $0.reason.contains("unresolved generic dispatch") })
+            } else if !crosses {
+                #expect(!report.explanations.contains { $0.reason.contains("unresolved generic dispatch") })
             }
             if let reference { #expect(report.selectedTests == reference) }
             else { reference = report.selectedTests }
@@ -144,7 +155,8 @@ func compiledGenericDispatchPreservesConcreteContexts(scenario: String) throws {
     }
 }
 
-@Test func sameNamedImportedGenericReceiverCannotUseLocalWitnessIdentity() throws {
+@Test(arguments: ["value", "dictionary", "nestedDictionary"])
+func sameNamedImportedGenericReceiverCannotUseLocalWitnessIdentity(layout: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("generic-identity-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -158,14 +170,17 @@ func compiledGenericDispatchPreservesConcreteContexts(scenario: String) throws {
     _ = try CommandRunner.run("xcrun", ["swiftc", "-emit-module", "-module-name", "Foreign", foreign.path,
         "-emit-module-path", root.appendingPathComponent("Foreign.swiftmodule").path], at: root)
     let source = root.appendingPathComponent("App.swift"), sil = root.appendingPathComponent("App.sil")
+    let dictionary = layout == "nestedDictionary" ? "Dictionary<Int, Dictionary<Int, Int>>" : "Dictionary<Int, Int>"
+    let parameters = layout == "value" ? "_ value: R" : "_ dictionary: \(dictionary), _ value: R, _ decoy: Sharing"
+    func arguments(_ value: String) -> String { layout == "value" ? value : "[:], \(value), Sharing()" }
     try """
     import Foreign
     struct Notes: Feature { func reduce() -> Int { notesValue() } }
     struct Sharing: Feature { func reduce() -> Int { 7 } }
     func notesValue() -> Int { 2 }
-    func send<R: Feature>(_ value: R) -> Int { value.reduce() }
-    func local() -> Int { send(Sharing()) }
-    func imported() -> Int { send(Foreign.Sharing()) }
+    func send<R: Feature>(\(parameters)) -> Int { value.reduce() }
+    func local() -> Int { send(\(arguments("Sharing()"))) }
+    func imported() -> Int { send(\(arguments("Foreign.Sharing()"))) }
     """.write(to: source, atomically: true, encoding: .utf8)
     _ = try CommandRunner.run("xcrun", ["swiftc", "-emit-sil", "-whole-module-optimization", "-Onone", "-g",
         "-I", root.path, "-module-name", "App", source.path, "-o", sil.path], at: root)

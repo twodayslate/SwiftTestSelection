@@ -112,9 +112,9 @@ import XCTest
     assert sorted({e['test'] for e in evidence if e['kind'] == 'explicitMapping'}) == mapped, evidence
     if variant == 'unknown':
         sharing_evidence = [e for e in evidence if e['test'] in ['UnitTests/TitleTests/sharing()', 'CheckoutUITests/SharingUI/launch()']]
-        assert sharing_evidence and all('unbound generic receiver' in e['reason'] for e in sharing_evidence), sharing_evidence
+        assert sharing_evidence and all('unresolved generic dispatch' in e['reason'] for e in sharing_evidence), sharing_evidence
     else:
-        assert not any('unbound generic receiver' in e['reason'] for e in evidence), evidence
+        assert not any('unresolved generic dispatch' in e['reason'] for e in evidence), evidence
     events = report['analysisEvents']
     assert not any(e['phase'] == 'compilerReplay' for e in events), events
     assert all(e['revision'] == head for e in events if e['phase'] in ['build', 'captureConsumption']), events

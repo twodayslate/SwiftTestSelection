@@ -539,7 +539,7 @@ public enum XcodeFineSelector {
                 }
                 if let path = affectedPaths.path(from: graph.tests[test] ?? []) {
                     let reason = path.last.map(SwiftTestingDiscoveryRoots.isDiscoveryRoot) == true ? "Swift Testing discovery inputs changed before test filtering" :
-                        SILGenericDispatch.hasUnboundReceiver(on: path, in: graph) ? "Possible compiled dependency through an unbound generic receiver" : "Compiled dependency reaches a changed declaration"
+                        SILGenericDispatch.hasUnresolvedDispatch(on: path, in: graph) ? "Possible compiled dependency through unresolved generic dispatch" : "Compiled dependency reaches a changed declaration"
                     include([test], kind: "dependency", reason: reason, revision: revision,
                             path: path.map { graph.functions[$0].map { $0.module + "." + $0.name } ?? $0 })
                 }
@@ -627,7 +627,7 @@ public enum XcodeFineSelector {
             guard !uiTests.isEmpty else { continue }
             let registrationPaths = revision == "base" ? registrations.baseMappingPaths : registrations.headMappingPaths
             var featurePaths = snapshot.mappings?.registrationSourceMatches(registrationPaths, targets: snapshot.targets) ?? [:]
-            var unboundFeatures = Set<String>()
+            var unresolvedFeatures = Set<String>()
             guard !productionUnits.isEmpty || !featurePaths.isEmpty else { continue }
             guard let mappings = snapshot.mappings else {
                 fallback("missing_ui_mappings", "\(revision): production changes have no explicit UI feature mappings.", tests: uiTests)
@@ -677,8 +677,8 @@ public enum XcodeFineSelector {
                     if directlyMapped || chain != nil || conditionalSource {
                         if feature.when == nil {
                             featurePaths[feature.name] = (chain ?? []).map { graph.functions[$0].map { $0.module + "." + $0.name } ?? $0 } + [unit.region.path]
-                            unboundFeatures.remove(feature.name)
-                            if !directlyMapped, let chain, SILGenericDispatch.hasUnboundReceiver(on: chain, in: graph) { unboundFeatures.insert(feature.name) }
+                            unresolvedFeatures.remove(feature.name)
+                            if !directlyMapped, let chain, SILGenericDispatch.hasUnresolvedDispatch(on: chain, in: graph) { unresolvedFeatures.insert(feature.name) }
                         }
                         coveredChanges.insert(unit.key)
                     }
@@ -703,7 +703,7 @@ public enum XcodeFineSelector {
                 let tests = mappingIndex.tests[feature.name] ?? []
                 if let path = featurePaths[feature.name] {
                     let selectors = mappings.selectors(for: feature)
-                    let reason = unboundFeatures.contains(feature.name) ? "Possibly affected UI feature through an unbound generic receiver: \(feature.name)" : "Affected UI feature: \(feature.name)"
+                    let reason = unresolvedFeatures.contains(feature.name) ? "Possibly affected UI feature through unresolved generic dispatch: \(feature.name)" : "Affected UI feature: \(feature.name)"
                     include(tests, kind: "explicitMapping", reason: reason, revision: revision, path: [feature.name] + path + selectors)
                 }
                 if let path = uncertainFeaturePaths[feature.name] {

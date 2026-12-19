@@ -6,9 +6,10 @@ import Foundation
 /// body. The ordinary body remains available for unknown and escaped calls.
 enum SILGenericDispatch {
     static let witnessPrefix = "@generic-witness:"
+    static let proofVersion = 2
 
     struct Body: Codable, Equatable, Sendable {
-        var version = 1
+        var version = SILGenericDispatch.proofVersion
         var module: String
         var parameters: [String]
         var parameterOperands: [String: Int]
@@ -61,9 +62,10 @@ enum SILGenericDispatch {
             self.module = module
             hasWitnessSelf = SILGenericDispatch.witnessSelf.firstMatch(in: header, range: NSRange(header.startIndex..., in: header)) != nil
             parameters = header.contains("each ") ? nil : SILParser.genericParameterOrder(in: header)
-            if !header.contains("@out "), let fields = Pattern.groups(SILGenericDispatch.parameters, in: header) {
-                for (index, argument) in fields[0].components(separatedBy: ", ").enumerated() {
-                    let name = argument.split(separator: " ").last.map(String.init) ?? ""
+            if !header.contains("@out "), let fields = Pattern.groups(SILGenericDispatch.parameters, in: header),
+               let arguments = SILGenericDispatch.parameterArguments(fields[0]) {
+                for (index, argument) in arguments.enumerated() {
+                    let name = argument.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? ""
                     if parameters?.contains(name) == true { parameterOperands[name] = index }
                 }
             }
@@ -141,14 +143,36 @@ enum SILGenericDispatch {
         }
     }
 
+    /// Nested type arguments occupy one SIL operand. Malformed or unsupported
+    /// lists supply no positional proof rather than shifting another argument's origin.
+    private static func parameterArguments(_ input: String) -> [Substring]? {
+        guard !input.contains("\"") else { return nil }
+        var closers = [Character](), previous: Character?, balanced = true
+        let arguments = input.split(omittingEmptySubsequences: false) { character in
+            defer { previous = character }
+            switch character {
+            case "(": closers.append(")")
+            case "[": closers.append("]")
+            case "<": closers.append(">")
+            case ">" where previous == "-": break
+            case ")", "]", ">": if closers.popLast() != character { balanced = false }
+            default: break
+            }
+            return character == "," && closers.isEmpty
+        }
+        guard balanced, closers.isEmpty,
+              arguments.allSatisfy({ !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else { return nil }
+        return arguments
+    }
+
     private struct ReceiverType: Hashable {
         var name: String
         var module: String
     }
 
-    static func hasUnboundReceiver(on path: [String], in graph: DependencyGraph) -> Bool {
+    static func hasUnresolvedDispatch(on path: [String], in graph: DependencyGraph) -> Bool {
         path.contains { id in
-            guard let node = graph.functions[id], let body = node.genericDispatch, body.version == 1 else { return false }
+            guard let node = graph.functions[id], let body = node.genericDispatch, body.version == proofVersion else { return false }
             return body.witnesses.contains { declaration, receivers in
                 node.dynamicDeclarations.contains(declaration) && receivers.contains { receiver in
                     body.parameters.contains(String(receiver.prefix { $0 != "." }))
@@ -163,7 +187,7 @@ enum SILGenericDispatch {
     static func specialize(_ graph: inout DependencyGraph, tables: [String: Set<String>], compiler: String?) {
         let originals = graph.functions
         let bodies = originals.compactMapValues { node -> Body? in
-            guard let body = node.genericDispatch, body.version == 1,
+            guard let body = node.genericDispatch, body.version == proofVersion,
                   node.captureModules == [body.module], node.compilerReferences != nil,
                   node.resolvedDynamicDeclarations.isEmpty else { return nil }
             return body
@@ -238,7 +262,11 @@ enum SILGenericDispatch {
                         for key in exact { node.dynamicDeclarationModules?[key] = origins }
                     }
                 }
-                node.genericDispatch = nil
+                // A concrete binding can still lack a unique captured witness.
+                // Preserve its evidence so broad edges remain visibly uncertain.
+                if node.dynamicDeclarations.isDisjoint(with: body.witnesses.keys) {
+                    node.genericDispatch = nil
+                }
             }
             for (callee, substitutions) in body.calls.sorted(by: { $0.key < $1.key }) where node.compilerReferences?.contains(callee) == true && node.dependencies.contains(callee) {
                 var targets = Set<String>(), complete = true

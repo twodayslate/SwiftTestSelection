@@ -30,7 +30,9 @@ and the self operand of a single-input protocol witness. The compiler demangler
 must identify the constructor's returned nominal or the witness's conforming type.
 Ordinary concrete input parameters without this evidence remain broad. Bound
 generic parameters can then flow through helpers without introducing a new type
-identity. Indirect results and unsupported argument layouts retain broad edges.
+identity. Formal argument positions split only at top-level commas, so nested
+generic types do not shift constructor provenance to another operand. Indirect
+results and unsupported or malformed argument layouts retain broad edges.
 Associated types, constructed generic types, packs and opened existentials are not
 guessed. Narrowing a witness requires one captured implementation in both its
 emitter-scoped and ordinary concrete table. Ambiguous type names, conflicting
@@ -40,10 +42,12 @@ evidence preserve broad dispatch. Context creation is limited to eight parameter
 the ordinary broad body. Unsupported SDK dispatch remains conservative.
 
 The unbound generic body remains available for unknown and escaped calls. Paths
-through a recorded unbound generic witness are described as possible dependencies
-in unit explanations and UI mapping reasons. Missing older evidence cannot always
-identify the uncertainty more precisely. JSON and compact archives preserve the
-optional evidence, and compiler-fragment and revision cache identities advance.
+through a recorded generic witness that remains broad, including a concrete
+context whose witness lookup failed, are described as possible dependencies
+through unresolved generic dispatch in unit explanations and UI mapping reasons.
+Missing older evidence cannot always identify the uncertainty more precisely.
+JSON and compact archives preserve the optional evidence. Earlier proof versions
+disable narrowing, and compiler-fragment and revision cache identities advance.
 
 ## Validation
 
@@ -56,8 +60,10 @@ call, both concrete calls in one body, generic relays, recursion, existential an
 escaped calls, mixed direct/escaped references, and missing, conflicting,
 ambiguous or differently owned evidence. A separately compiled module with its own
 `Sharing` type verifies that an imported receiver cannot be mistaken for the local
-conformance when its witness table is absent. Repeated dispatch resolution
-preserves the graph.
+conformance when its witness table is absent, including when a dictionary with
+nested type arguments precedes the receiver and a local namesake follows it.
+Missing and ambiguous witness controls verify uncertainty wording after archive
+round trips. Repeated dispatch resolution preserves the graph.
 
 The native reproduction uses app-hosted Swift Testing unit tests and two separate
 `@MainActor` Swift Testing UI suites which launch and terminate the app. Only
