@@ -72,11 +72,17 @@ that receiver and module. A shared ancestor or a chain for a different
 conforming type is insufficient.
 
 A type can also conform independently to `Feature` and `Other`, with an
-extension on `Other` supplying `Feature.reduce()`. In this case the compiler's
-nominal or extension declarations must explicitly list both conformances.
-Each also needs a matching witness table for that receiver and module.
-Inherited conformances get their own witness tables, so the tables alone
-cannot replace a missing inheritance link.
+extension on `Other` supplying `Feature.reduce()`. The graph starts from
+protocols listed on the type or its extensions that have matching witness
+tables for the same receiver and module. Both protocols must be reachable
+from these declarations. For example, a type declaring only `Combined`
+needs both branches of `Combined: Feature, Other` in its `base_protocol`
+records. An inherited witness table alone cannot replace a missing link.
+
+SIL expands a composition alias to `Feature & Other`. The parser recognizes
+both protocols and ignores separators inside generic superclass arguments.
+It qualifies nested receiver names with the enclosing type or extension
+so `Namespace.Sharing` and a top-level `Sharing` keep distinct conformances.
 
 Associated types, constructed generic types, packs and opened existentials cannot
 establish a concrete receiver. Narrowing a witness requires one captured
@@ -101,7 +107,7 @@ cycles. An independent confirmed match takes precedence and supplies its own
 explanation path, regardless of feature order.
 Missing older evidence cannot always identify the uncertainty more precisely.
 JSON and compact archives preserve the optional evidence. Earlier proof versions
-disable narrowing. Proof versions 2 through 6 retain their recorded unresolved edges.
+disable narrowing. Proof versions 2 through 7 retain their recorded unresolved edges.
 Compiler-fragment and revision cache identities advance with the new proof.
 
 ## Validation
@@ -136,8 +142,10 @@ requirements, class receiver loads, parent and child defaults, multi-level
 refinement, missing conformance records and mismatched constraints.
 Ownership controls cover explicit borrowing and consuming methods, a borrowed
 reference passed to a consuming default, and missing or mismatched retains.
-The independent-protocol controls remove each direct conformance in turn and
-check ambiguous getters. Associated-type cases exercise optional results,
+The independent-protocol controls cover direct and inherited conformances,
+composition aliases, nested receivers and same-named types in different scopes.
+They remove each conformance or inheritance link in turn and check ambiguous
+getters. Associated-type cases exercise optional results,
 array and dictionary state, and conflicting substitutions inside generic wrappers.
 
 The native reproduction uses app-hosted Swift Testing unit tests and two separate

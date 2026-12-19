@@ -48,12 +48,31 @@ func genericDispatchThroughParentDefaultWitness(scenario: String) throws {
 
 @Test(.serialized, arguments: ["separate", "notes", "missingProvider", "missingRequirement", "ambiguousProvider"])
 func genericDispatchThroughIndependentProtocolDefault(scenario: String) throws {
+    try verifyIndependentDefault(scenario, conformances: "Feature, Other")
+}
+
+@Test(.serialized, arguments: ["separate", "notes", "missingProviderLink", "missingRequirementLink"])
+func genericDispatchThroughInheritedIndependentDefault(scenario: String) throws {
+    try verifyIndependentDefault(scenario, conformances: "Combined")
+}
+
+@Test(.serialized, arguments: ["Feature, Provider", "Both", "nested"], ["separate", "notes"])
+func genericDispatchThroughIndependentConformances(layout: String, scenario: String) throws {
+    let nested = layout == "nested"
+    try verifyIndependentDefault(scenario, conformances: nested ? "Feature, Other" : layout, nested: nested)
+}
+
+private func verifyIndependentDefault(_ scenario: String, conformances: String, nested: Bool = false) throws {
     try verifyCompiledGenericDispatch(scenario: scenario, common: """
     protocol Feature { func reduce() -> Int }
     protocol Other { var value: Int { get } }
+    protocol Provider: Other {}
+    protocol Combined: Feature, Provider {}
+    typealias Both = Feature & Other
+    enum Namespace {}
     extension Other { func reduce() -> Int { value } }
     func send<R: Feature>(_ feature: R) -> Int { feature.reduce() }
-    """, conformances: "Feature, Other")
+    """, conformances: conformances, nested: nested)
 }
 
 @Test(.serialized, arguments: ["AnyObject", "Base", "GenericBase<Int>"], ["separate", "notes"])
@@ -231,6 +250,47 @@ func genericDispatchThroughGenericState(state: String, scenario: String) throws 
     #expect(parsed.dispatchTargets[key] == ["Feature", "Other"])
 }
 
+@Test func genericDispatchKeepsConformancesInTheirDeclaringScope() {
+    let parsed = SILParser.parse("""
+    enum Namespace {
+      enum Inner {
+        struct Sharing : Feature & Other {
+        }
+      }
+    }
+    extension Namespace.Inner.Sharing : Extra {
+    }
+    enum Sibling {
+      struct Sharing : Other {
+      }
+    }
+    struct Sharing : Base<Int, Feature & Other, String>, Extra {
+    }
+    sil_witness_table hidden Namespace.Inner.Sharing: Feature module Fixture {
+    }
+    sil_witness_table hidden Namespace.Inner.Sharing: Other module Fixture {
+    }
+    sil_witness_table hidden Namespace.Inner.Sharing: Extra module Fixture {
+    }
+    sil_witness_table hidden Sibling.Sharing: Feature module Fixture {
+    }
+    sil_witness_table hidden Sibling.Sharing: Other module Fixture {
+    }
+    sil_witness_table hidden Sharing: Feature module Fixture {
+    }
+    sil_witness_table hidden Sharing: Other module Fixture {
+    }
+    sil_witness_table hidden Sharing: Extra module Fixture {
+    }
+    """, module: "Fixture", sourceRoot: FileManager.default.temporaryDirectory)
+    func direct(_ name: String) -> Set<String>? {
+        parsed.dispatchTargets[SILGenericDispatch.directProtocolKey(module: "Fixture", receiver: name)]
+    }
+    #expect(direct("Namespace.Inner.Sharing") == ["Feature", "Other", "Extra"])
+    #expect(direct("Sibling.Sharing") == ["Other"])
+    #expect(direct("Sharing") == ["Extra"])
+}
+
 @Test func genericDispatchBaseProtocolsRequireMatchingConformance() {
     let parsed = SILParser.parse("""
     sil_witness_table hidden Sharing: Child module Fixture {
@@ -353,14 +413,15 @@ func genericDispatchThroughGenericState(state: String, scenario: String) throws 
 }
 
 private func verifyCompiledGenericDispatch(scenario: String, common: String? = nil, conformances: String = "Feature",
-                                          isClass: Bool = false, valueType: String = "Int") throws {
+                                          isClass: Bool = false, valueType: String = "Int", nested: Bool = false) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("generic-dispatch-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
+    let qualifier = nested ? "Namespace." : ""
     let sharing: String
     switch scenario {
     case "direct": sharing = "Sharing().value"
-    case "notes": sharing = "send(Notes())"
+    case "notes": sharing = "send(\(qualifier)Notes())"
     case "both": sharing = "send(Sharing()) + send(Notes())"
     case "relay": sharing = "relay(Sharing())"
     case "recursive": sharing = "recursive(Sharing(), 2)"
@@ -368,13 +429,17 @@ private func verifyCompiledGenericDispatch(scenario: String, common: String? = n
     case "escaped": sharing = "escape(Sharing())()"
     case "mixedEscape": sharing = "let escaped = escape(Sharing()); return send(Sharing()) + escaped()"
     case "typedInput": sharing = "input(Sharing())"
-    default: sharing = "send(Sharing())"
+    default: sharing = "send(\(qualifier)Sharing())"
     }
     let independentCall = ["directEdge", "contextEdge"].contains(scenario)
     let sendBody = scenario == "directEdge" ? "feature.reduce() + notesValue()" :
         scenario == "contextEdge" ? "feature.reduce() + read(Notes())" : "feature.reduce()"
     let expectedSharing = scenario == "notes" ? 2 : scenario == "both" || independentCall ? 9 : scenario == "mixedEscape" ? 14 : 7
-    let declaration = isClass ? "final class" : "struct"
+    func declaration(_ name: String, value: String) -> String {
+        let kind = isClass ? "final class" : "struct"
+        let type = "\(kind) \(name): \(conformances) { var value: \(valueType) { \(value) } }"
+        return nested ? "extension Namespace { \(type) }" : type
+    }
     let files = ["Common.swift": common ?? """
     protocol Feature { var value: Int { get }; func reduce() -> Int }
     extension Feature { func reduce() -> Int { value } }
@@ -388,11 +453,11 @@ private func verifyCompiledGenericDispatch(scenario: String, common: String? = n
     func escape<R: Feature>(_ feature: R) -> () -> Int { { send(feature) } }
     func input(_ feature: Sharing) -> Int { send(feature) }
     """, "Notes.swift": """
-    \(declaration) Notes: \(conformances) { var value: \(valueType) { notesValue() } }
+    \(declaration("Notes", value: "notesValue()"))
     func notesValue() -> Int { 2 }
-    func notesTitle() -> Int { send(Notes()) }
+    func notesTitle() -> Int { send(\(qualifier)Notes()) }
     """, "Sharing.swift": """
-    \(declaration) Sharing: \(conformances) { var value: \(valueType) { 7 } }
+    \(declaration("Sharing", value: "7"))
     func sharingTitle() -> Int { \(sharing) }
     """, "Tests.swift": """
     import Testing
@@ -459,6 +524,11 @@ private func verifyCompiledGenericDispatch(scenario: String, common: String? = n
             let key = SILGenericDispatch.directProtocolKey(module: "Fixture", receiver: "Sharing")
             let missing = scenario == "missingProvider" ? "Other" : "Feature"
             #expect(tables[key]?.remove(missing) == missing)
+        case "missingProviderLink", "missingRequirementLink":
+            let provider = scenario == "missingProviderLink"
+            let key = SILGenericDispatch.baseProtocolKey(module: "Fixture", receiver: "Sharing", derived: provider ? "Provider" : "Combined")
+            let missing = provider ? "Other" : "Feature"
+            #expect(tables[key]?.remove(missing) == missing)
         case "ambiguousProvider":
             tables[SILGenericDispatch.witnessPrefix + "Fixture:Other.value@witness:Sharing"] = tables["Other.value"]
         case "differentMethod", "oldMethod", "differentConstraint":
@@ -511,7 +581,8 @@ private func verifyCompiledGenericDispatch(scenario: String, common: String? = n
             let possible = ["unknown", "escaped", "mixedEscape", "witness", "ambiguous", "collision",
                             "missingForwarder", "oldForwarder", "differentMethod", "oldMethod", "ambiguousGetter",
                             "missingRefinement", "missingBase", "differentConstraint",
-                            "missingProvider", "missingRequirement", "ambiguousProvider"].contains(scenario)
+                            "missingProvider", "missingRequirement", "ambiguousProvider",
+                            "missingProviderLink", "missingRequirementLink"].contains(scenario)
             for selection in [report, headOnly] {
                 let units = Set(selection.explanations.filter { $0.kind == "dependency" && $0.test.hasPrefix("Unit/") }.map(\.test))
                 let mapped = Set(selection.explanations.filter { $0.kind == "explicitMapping" }.map(\.test))

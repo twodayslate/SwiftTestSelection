@@ -6,7 +6,7 @@ import Foundation
 /// body. The ordinary body remains available for unknown and escaped calls.
 enum SILGenericDispatch {
     static let witnessPrefix = "@generic-witness:"
-    static let proofVersion = 7
+    static let proofVersion = 8
 
     static func baseProtocolKey(module: String, receiver: String, derived: String) -> String {
         "@generic-base:\(module):\(receiver):\(derived)"
@@ -17,8 +17,9 @@ enum SILGenericDispatch {
     }
 
     static func declaredProtocols(_ clause: String) -> [String] {
-        // A generic superclass may contain commas and protocol names of its own.
-        guard let inherited = parameterArguments(clause) else { return [] }
+        // SIL expands a composition alias to "A & B". Separators inside a
+        // generic superclass still belong to the superclass's arguments.
+        guard let inherited = parameterArguments(clause, splitCompositions: true) else { return [] }
         return inherited.map { $0.trimmingCharacters(in: .whitespaces) }.filter(nominal)
     }
 
@@ -381,7 +382,7 @@ enum SILGenericDispatch {
 
     /// Nested type arguments occupy one SIL operand. Malformed or unsupported
     /// lists supply no positional proof rather than shifting another argument's origin.
-    private static func parameterArguments(_ input: String) -> [Substring]? {
+    private static func parameterArguments(_ input: String, splitCompositions: Bool = false) -> [Substring]? {
         guard !input.contains("\"") else { return nil }
         var closers = [Character](), previous: Character?, balanced = true
         let arguments = input.split(omittingEmptySubsequences: false) { character in
@@ -394,7 +395,7 @@ enum SILGenericDispatch {
             case ")", "]", ">": if closers.popLast() != character { balanced = false }
             default: break
             }
-            return character == "," && closers.isEmpty
+            return (character == "," || (splitCompositions && character == "&")) && closers.isEmpty
         }
         guard balanced, closers.isEmpty,
               arguments.allSatisfy({ !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else { return nil }
@@ -420,11 +421,12 @@ enum SILGenericDispatch {
                 return false
             }
             if refines(protocols, anyOf: [requirement]) || refines([requirement], anyOf: protocols) { return true }
-            // An extension on a separate protocol can supply this witness.
-            // Require both direct conformances in addition to the exact call.
-            guard let direct = tables[directProtocolKey(module: module, receiver: name)],
-                  direct.contains(requirement) else { return false }
-            return !direct.isDisjoint(with: protocols)
+            // A separate protocol can supply this witness. Both protocols
+            // must be reachable from this receiver's declared conformances,
+            // possibly through different branches of a refining protocol.
+            guard let direct = tables[directProtocolKey(module: module, receiver: name)] else { return false }
+            let roots = Array(direct)
+            return refines(roots, anyOf: [requirement]) && refines(roots, anyOf: protocols)
         }
     }
 

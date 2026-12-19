@@ -135,7 +135,7 @@ public enum SILParser {
         static let witnessType = try! NSRegularExpression(pattern: #"\bwitness_method \$([\w.]+),"#)
         static let classTable = try! NSRegularExpression(pattern: #"^sil_vtable(?: \[[^\]]+\])* ([\w.]+) \{"#)
         static let witnessTable = try! NSRegularExpression(pattern: #"^sil_witness_table(?: [\w]+)* ([\w.]+): ([\w.]+) module ([\w]+) \{"#)
-        static let conformances = try! NSRegularExpression(pattern: #"^(?:(?:@[\w.]+|public|package|internal|fileprivate|private|open|final|nonisolated) )*(?:struct|class|enum|actor|extension) ([\w.]+) : (.+) \{$"#)
+        static let typeDeclaration = try! NSRegularExpression(pattern: #"^(?:(?:@[\w.]+|public|package|internal|fileprivate|private|open|final|nonisolated) )*(?:struct|class|enum|actor|extension) ([\w.]+)(?: : (.+))? \{$"#)
         static let baseProtocol = try! NSRegularExpression(pattern: #"^base_protocol ([\w.]+): ([\w.]+): \1 module (\w+)$"#)
         static let associatedScope = try! NSRegularExpression(pattern: #"^associated_conformance \(TestScopeProvider: TestScoping\): ([\w.]+): TestScoping module ([\w]+)$"#)
         static let externalWitness = try! NSRegularExpression(pattern: #"^sil_witness_table(?: [\w]+| \[[^\]]+\])* ([\w.]+): ([\w.]+) module ([\w]+)$"#)
@@ -216,6 +216,7 @@ public enum SILParser {
         var nilActorValues = Set<Substring>()
         var witnessType: String?
         var witnessProtocol: String?
+        var declarationScopes: [String] = []
         var declaredProtocols: [String: Set<String>] = [:]
         var scopeConformance: String?
         var associatedScope: String?
@@ -281,17 +282,26 @@ public enum SILParser {
                     tables[key] = []
                     if line.hasSuffix("= {") { testingRecord = key }
                 }
-                // Inherited protocols also get witness tables. Only a matching
-                // nominal or extension declaration proves direct conformance.
-                if !line.hasPrefix("sil"), line.hasSuffix(" {"), line.containsASCII(" : "),
-                   let fields = Pattern.groups(Expressions.conformances, in: line) {
-                    declaredProtocols[fields[0], default: []].formUnion(SILGenericDispatch.declaredProtocols(fields[1]))
+                // The declaration prints a nested type's local name but its
+                // witness tables use the full path. An unknown enclosing scope
+                // must never lend its nested declarations to a top-level type.
+                if !line.hasPrefix("sil"), line.hasSuffix(" {") {
+                    let fields = Pattern.groups(Expressions.typeDeclaration, in: line)
+                    declarationScopes.append(fields?.first ?? "")
+                    if let fields, !fields[1].isEmpty, !declarationScopes.contains("") {
+                        let name = declarationScopes.joined(separator: ".")
+                        declaredProtocols[name, default: []].formUnion(SILGenericDispatch.declaredProtocols(fields[1]))
+                    }
+                } else if line == "}" {
+                    _ = declarationScopes.popLast()
                 }
                 if line.hasPrefix("sil_witness_table") {
                     classTable = nil
                     let table = Pattern.groups(Expressions.witnessTable, in: line)
                     witnessType = table?.first
                     witnessProtocol = table.flatMap { $0[2] == module ? $0[1] : nil }
+                    // Inherited protocols also get witness tables. Only a
+                    // matching declaration proves direct conformance.
                     if let witnessType, let witnessProtocol, declaredProtocols[witnessType]?.contains(witnessProtocol) == true {
                         let key = SILGenericDispatch.directProtocolKey(module: module, receiver: witnessType)
                         tables[key, default: []].insert(witnessProtocol)
