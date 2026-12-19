@@ -6,7 +6,7 @@ import Foundation
 /// body. The ordinary body remains available for unknown and escaped calls.
 enum SILGenericDispatch {
     static let witnessPrefix = "@generic-witness:"
-    static let proofVersion = 8
+    static let proofVersion = 9
 
     static func baseProtocolKey(module: String, receiver: String, derived: String) -> String {
         "@generic-base:\(module):\(receiver):\(derived)"
@@ -14,13 +14,6 @@ enum SILGenericDispatch {
 
     static func directProtocolKey(module: String, receiver: String) -> String {
         "@generic-direct:\(module):\(receiver)"
-    }
-
-    static func declaredProtocols(_ clause: String) -> [String] {
-        // SIL expands a composition alias to "A & B". Separators inside a
-        // generic superclass still belong to the superclass's arguments.
-        guard let inherited = parameterArguments(clause, splitCompositions: true) else { return [] }
-        return inherited.map { $0.trimmingCharacters(in: .whitespaces) }.filter(nominal)
     }
 
     struct Body: Codable, Equatable, Sendable {
@@ -374,7 +367,7 @@ enum SILGenericDispatch {
         }
     }
 
-    private static func nominal(_ name: String) -> Bool {
+    static func nominal(_ name: String) -> Bool {
         !name.isEmpty && name.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { part in
             !part.isEmpty && part.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" }
         }
@@ -382,7 +375,7 @@ enum SILGenericDispatch {
 
     /// Nested type arguments occupy one SIL operand. Malformed or unsupported
     /// lists supply no positional proof rather than shifting another argument's origin.
-    private static func parameterArguments(_ input: String, splitCompositions: Bool = false) -> [Substring]? {
+    private static func parameterArguments(_ input: String) -> [Substring]? {
         guard !input.contains("\"") else { return nil }
         var closers = [Character](), previous: Character?, balanced = true
         let arguments = input.split(omittingEmptySubsequences: false) { character in
@@ -395,7 +388,7 @@ enum SILGenericDispatch {
             case ")", "]", ">": if closers.popLast() != character { balanced = false }
             default: break
             }
-            return (character == "," || (splitCompositions && character == "&")) && closers.isEmpty
+            return character == "," && closers.isEmpty
         }
         guard balanced, closers.isEmpty,
               arguments.allSatisfy({ !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else { return nil }
@@ -564,8 +557,10 @@ enum SILGenericDispatch {
                         if origin == "@witness-self" {
                             guard let forwarded = call.forwardedMethod, let method = bodies[callee],
                                   forwarded == method.defaultMethod, let protocols = method.receiverProtocols,
-                                  let required = body.receiverProtocols, required.count == 1,
-                                  type.satisfies(required[0], via: protocols, tables: tables) else { return nil }
+                                  let requirement = identities[item.original]?.witnessProtocol,
+                                  let printed = body.receiverProtocols, printed.count == 1,
+                                  printed[0] == requirement || printed[0] == SILConformances.label(requirement),
+                                  type.satisfies(requirement, via: protocols, tables: tables) else { return nil }
                         }
                         return type
                     }
@@ -583,18 +578,24 @@ enum SILGenericDispatch {
     private struct Identity {
         var constructor: ReceiverType?
         var witness: ReceiverType?
+        var witnessProtocol: String?
     }
 
     private static func receiverIdentities(_ symbols: Set<String>, compiler: String?) -> [String: Identity] {
         let constructor = try! NSRegularExpression(pattern: #"^([\w.]+)\.(?:__allocating_init|init)\([^()]*\) -> \1$"#)
-        let witness = try! NSRegularExpression(pattern: #"^protocol witness for .+ in conformance ([\w.]+) : [\w.]+ in \w+$"#)
+        let witness = try! NSRegularExpression(pattern: #"^protocol witness for .+ in conformance ([\w.]+) : ([\w.]+) in \w+$"#)
         func type(_ name: String) -> ReceiverType? {
             guard let separator = name.firstIndex(of: ".") else { return nil }
             return ReceiverType(name: String(name[name.index(after: separator)...]), module: String(name[..<separator]))
         }
         return SILOwnership.demangledNames(symbols.sorted(), compiler: compiler).compactMapValues { name in
             if let fields = Pattern.groups(constructor, in: name), let type = type(fields[0]) { return Identity(constructor: type) }
-            if let fields = Pattern.groups(witness, in: name), let type = type(fields[0]) { return Identity(witness: type) }
+            // The convention may say just "Feature". The symbol identifies
+            // the actual conformance, including any enclosing types.
+            if let fields = Pattern.groups(witness, in: name),
+               let receiver = type(fields[0]), let requirement = type(fields[1]) {
+                return Identity(witness: receiver, witnessProtocol: requirement.name)
+            }
             return nil
         }
     }

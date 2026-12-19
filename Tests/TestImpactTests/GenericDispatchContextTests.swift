@@ -62,7 +62,39 @@ func genericDispatchThroughIndependentConformances(layout: String, scenario: Str
     try verifyIndependentDefault(scenario, conformances: nested ? "Feature, Other" : layout, nested: nested)
 }
 
-private func verifyIndependentDefault(_ scenario: String, conformances: String, nested: Bool = false) throws {
+@Test(.serialized, arguments: ["direct", "argument", "independent", "inherited"], ["separate", "notes"])
+func genericDispatchThroughNestedProtocols(layout: String, scenario: String) throws {
+    let independent = layout == "independent" || layout == "inherited"
+    let argument = layout == "argument"
+    let conformances = layout == "inherited" ? "Group.Combined" : independent ? "Group.Feature, Group.Other" : "Group.Feature"
+    try verifyCompiledGenericDispatch(scenario: scenario, common: """
+    enum Group {
+        protocol Feature {
+            \(independent ? "" : "var value: Int { get }")
+            func reduce(\(argument ? "_ arg: Int" : "")) -> Int
+        }
+        protocol Other { var value: Int { get } }
+        protocol Combined: Feature, Other {}
+    }
+    extension Group.\(independent ? "Other" : "Feature") {
+        func reduce(\(argument ? "_ arg: Int" : "")) -> Int { value }
+    }
+    func send<R: Group.Feature>(_ feature: R) -> Int { feature.reduce(\(argument ? "0" : "")) }
+    """, conformances: conformances)
+}
+
+@Test(.serialized, arguments: ["@MainActor Feature, Other", "nonisolated Feature, nonisolated Other",
+                              "Feature, @preconcurrency Other"], ["separate", "notes"])
+func genericDispatchThroughAnnotatedConformances(conformances: String, scenario: String) throws {
+    try verifyIndependentDefault(scenario, conformances: conformances)
+}
+
+@Test(.serialized, arguments: ["indirect enum", "@_spi(Private) public struct"], ["separate", "notes"])
+func genericDispatchThroughModifiedDeclarations(kind: String, scenario: String) throws {
+    try verifyIndependentDefault(scenario, conformances: "Feature, Other", kind: kind)
+}
+
+private func verifyIndependentDefault(_ scenario: String, conformances: String, nested: Bool = false, kind: String = "struct") throws {
     try verifyCompiledGenericDispatch(scenario: scenario, common: """
     protocol Feature { func reduce() -> Int }
     protocol Other { var value: Int { get } }
@@ -72,7 +104,7 @@ private func verifyIndependentDefault(_ scenario: String, conformances: String, 
     enum Namespace {}
     extension Other { func reduce() -> Int { value } }
     func send<R: Feature>(_ feature: R) -> Int { feature.reduce() }
-    """, conformances: conformances, nested: nested)
+    """, conformances: conformances, kind: kind, nested: nested)
 }
 
 @Test(.serialized, arguments: ["AnyObject", "Base", "GenericBase<Int>"], ["separate", "notes"])
@@ -83,7 +115,7 @@ func genericDispatchThroughClassConstrainedWitness(constraint: String, scenario:
     protocol Feature { var value: Int { get }; func reduce() -> Int }
     extension Feature where Self: \(constraint) { func reduce() -> Int { value } }
     func send<R: Feature>(_ feature: R) -> Int { feature.reduce() }
-    """, conformances: constraint == "AnyObject" ? "Feature" : "\(constraint), Feature", isClass: true)
+    """, conformances: constraint == "AnyObject" ? "Feature" : "\(constraint), Feature", kind: "final class")
 }
 
 @Test(.serialized, arguments: ["separate", "notes"])
@@ -109,7 +141,7 @@ func genericDispatchThroughOwnershipWitness(layout: String, scenario: String) th
         \(implementation)func reduce() -> Int { value }
     }
     func send<R: Feature>(_ feature: R) -> Int { feature.reduce() }
-    """, isClass: layout != "borrowing")
+    """, kind: layout == "borrowing" ? "struct" : "final class")
 }
 
 @Test(.serialized, arguments: ["separate", "notes", "missingRefinement", "differentConstraint"])
@@ -307,6 +339,33 @@ func genericDispatchThroughGenericState(state: String, scenario: String) throws 
     #expect(parsed.dispatchTargets[key] == ["Feature"])
 }
 
+@Test func genericDispatchRejectsConflictingProtocolNames() {
+    let parsed = SILParser.parse("""
+    struct Sharing : A.Feature, Other {
+    }
+    struct Notes : A.Feature, B.Feature {
+    }
+    sil_witness_table hidden Sharing: Feature module Fixture {
+      method #B.Feature.reduce: (Self) -> () -> Int : @wrong
+    }
+    sil_witness_table hidden Sharing: Other module Fixture {
+      method #Other.value!getter: (Self) -> () -> Int : @other
+    }
+    sil_witness_table hidden Notes: Feature module Fixture {
+      method #A.Feature.reduce: (Self) -> () -> Int : @first
+    }
+    sil_witness_table hidden Notes: Feature module Fixture {
+      method #B.Feature.reduce: (Self) -> () -> Int : @second
+    }
+    """, module: "Fixture", sourceRoot: FileManager.default.temporaryDirectory)
+    let sharing = SILGenericDispatch.directProtocolKey(module: "Fixture", receiver: "Sharing")
+    let notes = SILGenericDispatch.directProtocolKey(module: "Fixture", receiver: "Notes")
+    #expect(parsed.dispatchTargets[sharing] == ["Other"])
+    #expect(parsed.dispatchTargets[notes] == nil)
+    #expect(parsed.dispatchTargets["A.Feature.reduce"] == ["first"])
+    #expect(parsed.dispatchTargets["B.Feature.reduce"] == ["wrong", "second"])
+}
+
 @Test func genericDispatchMatchesCompleteAssociatedTypes() {
     func forwarded(result: String) -> Bool {
         let input = "Dictionary<String, Array<Int>>"
@@ -413,11 +472,12 @@ func genericDispatchThroughGenericState(state: String, scenario: String) throws 
 }
 
 private func verifyCompiledGenericDispatch(scenario: String, common: String? = nil, conformances: String = "Feature",
-                                          isClass: Bool = false, valueType: String = "Int", nested: Bool = false) throws {
+                                          kind: String = "struct", valueType: String = "Int", nested: Bool = false) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("generic-dispatch-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let qualifier = nested ? "Namespace." : ""
+    let isolation = conformances.contains("@MainActor ") ? "@MainActor " : ""
     let sharing: String
     switch scenario {
     case "direct": sharing = "Sharing().value"
@@ -436,8 +496,8 @@ private func verifyCompiledGenericDispatch(scenario: String, common: String? = n
         scenario == "contextEdge" ? "feature.reduce() + read(Notes())" : "feature.reduce()"
     let expectedSharing = scenario == "notes" ? 2 : scenario == "both" || independentCall ? 9 : scenario == "mixedEscape" ? 14 : 7
     func declaration(_ name: String, value: String) -> String {
-        let kind = isClass ? "final class" : "struct"
-        let type = "\(kind) \(name): \(conformances) { var value: \(valueType) { \(value) } }"
+        let cases = kind == "indirect enum" ? "case instance; init() { self = .instance }; " : ""
+        let type = "\(kind) \(name): \(conformances) { \(cases)var value: \(valueType) { \(value) } }"
         return nested ? "extension Namespace { \(type) }" : type
     }
     let files = ["Common.swift": common ?? """
@@ -455,13 +515,13 @@ private func verifyCompiledGenericDispatch(scenario: String, common: String? = n
     """, "Notes.swift": """
     \(declaration("Notes", value: "notesValue()"))
     func notesValue() -> Int { 2 }
-    func notesTitle() -> Int { send(\(qualifier)Notes()) }
+    \(isolation)func notesTitle() -> Int { send(\(qualifier)Notes()) }
     """, "Sharing.swift": """
     \(declaration("Sharing", value: "7"))
-    func sharingTitle() -> Int { \(sharing) }
+    \(isolation)func sharingTitle() -> Int { \(sharing) }
     """, "Tests.swift": """
     import Testing
-    @Suite struct TitleTests {
+    \(isolation)@Suite struct TitleTests {
         @Test func notes() { #expect(notesTitle() == \(independentCall ? 4 : 2)) }
         @Test func sharing() { #expect(sharingTitle() == \(expectedSharing)) }
     }
