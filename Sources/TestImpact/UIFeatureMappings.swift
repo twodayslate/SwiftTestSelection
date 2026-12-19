@@ -59,8 +59,11 @@ public struct UIFeatureMappings: Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case version, sourceLocationPolicy, runtimeDependencyPolicy, ignoredDocumentation, helperBindingContracts
         case helperFormattingContracts, fixtureStates, testRuntimeBoundaries, fixtures, features
+        case swiftTestingDiscoveryRules, swiftTestingScopeRules
         case ownershipEntries = "helperOwnershipRules"
     }
+    public var swiftTestingDiscoveryRules: [SwiftTestingDiscoveryRule]? = nil
+    public var swiftTestingScopeRules: [SwiftTestingScopeRule]? = nil
     private var ownershipEntries: [HelperOwnershipRuleEntry]?
     public var helperOwnershipRules: [HelperOwnershipRule]? {
         get { ownershipEntries?.flatMap(\.rules) }
@@ -79,6 +82,7 @@ public struct UIFeatureMappings: Codable, Sendable {
 
     public func validate() throws {
         guard (1...3).contains(version) else { throw ImpactError("Unsupported UI mapping version: \(version)") }
+        try validateTestingEffects()
         for pattern in ignoredDocumentation ?? [] {
             guard !pattern.hasPrefix("/"), pattern.hasSuffix(".md"),
                   !pattern.split(separator: "/").contains("..") else {

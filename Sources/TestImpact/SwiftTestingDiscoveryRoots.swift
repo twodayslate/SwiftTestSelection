@@ -327,7 +327,8 @@ enum SwiftTestingDiscoveryRoots {
 
     /// Restore compiler inputs before binding. Older archives mixed entry and
     /// discovery roots in one set and could count an app host's static images as complete.
-    static func restore(modules: [String: String], sources: [String: SwiftSourceSnapshot], graph: inout DependencyGraph) {
+    static func restore(modules: [String: String], sources: [String: SwiftSourceSnapshot], graph: inout DependencyGraph,
+                        reviewedScopes: Set<String> = []) {
         guard !modules.values.contains("Testing") else { return }
         if graph.swiftTestingProcessInventoryVersion != LinkedTestingRecords.inventoryVersion {
             graph.swiftTestingCasesByTarget = nil
@@ -364,11 +365,11 @@ enum SwiftTestingDiscoveryRoots {
                 archived[test] = prior.intersection(testFactories)
             }
         }
-        bind(modules: modules, sources: sources, graph: &graph, archived: archived)
+        bind(modules: modules, sources: sources, graph: &graph, archived: archived, reviewedScopes: reviewedScopes)
     }
 
     static func bind(modules: [String: String], sources: [String: SwiftSourceSnapshot], graph: inout DependencyGraph,
-                     archived: [String: Set<String>] = [:]) {
+                     archived: [String: Set<String>] = [:], reviewedScopes: Set<String> = []) {
         guard !Set(modules.values).contains("Testing") else { return }
         let entries = graph.tests
         var compilerRoots: [String: Set<String>] = [:]
@@ -431,7 +432,7 @@ enum SwiftTestingDiscoveryRoots {
         // Never use a test provider's slot proof to waive argument iteration.
         func metadataSuite(_ id: String) -> Bool {
             guard let node = graph.functions[id] else { return false }
-            if node.swiftTestingFactoryType != nil, SwiftTestingRuntimeProof.traits(node, in: graph) { return true }
+            if node.swiftTestingFactoryType != nil, SwiftTestingRuntimeProof.traits(node, in: graph, reviewedScopes: reviewedScopes) { return true }
             if node.swiftTestingEmptyFactory == "suite" { return true }
             guard !callbackFactories.contains(id), node.swiftTestingFactoryType != nil,
                   node.hasModeledDiscoveryInstructions == true, node.swiftTestingExistentialTypes == ["Comment"],
@@ -555,7 +556,7 @@ enum SwiftTestingDiscoveryRoots {
             graph.testDiagnostics[test]?.removeAll {
                 $0 == parameterizedArguments
             }
-            let boundedTraits = factory.map { SwiftTestingRuntimeProof.traits($0, in: graph) } == true
+            let boundedTraits = factory.map { SwiftTestingRuntimeProof.traits($0, in: graph, reviewedScopes: reviewedScopes) } == true
             let boundedArguments = factory.map { SwiftTestingRuntimeProof.arguments($0, in: graph) } == true
             let argumentKind = boundedArguments && factory?.swiftTestingRuntimeArguments?.metadataCleanup == true &&
                 (factory?.swiftTestingExistentialTypes == [] || boundedTraits) ? factory?.swiftTestingRuntimeArguments?.kind : nil

@@ -1,0 +1,180 @@
+# Reviewed Swift Testing effects
+
+Head-only Xcode selection can use four separate reviews. A passing review removes
+only the corresponding fallback for the IDs in `excludedFromFallback`. A compiler
+path still selects the test. The head graph, including all original lifecycle
+edges, remains available for subsequent comparisons.
+
+[Example mapping](../Fixtures/ReviewedEffects/mappings.json) ·
+[Fixture results](ReviewedTestingEffectsIntegration.json) ·
+[Consumer comparison](ReviewedTestingEffectsConsumer.json.gz)
+
+## Reviewing a change
+
+Use mapping version 3. Capture the complete plan with `--head-only`,
+`--build-time-sil`, `--strict-mappings` and `--retain-build`. Check the products
+with `verify-build` using the same Xcode options, report and retained head graph.
+Run `swift-test-impact runtime-audit --graph <head-graph.json>` for the process
+inventory, witness paths and remaining uncertainty.
+
+Review the implementation and external assumptions before adding rules. Use
+`git rev-parse HEAD:<path>` for a file pin. Verify exact method IDs against the
+enumerated plan, including any parentheses. A rule must agree across both Git
+trees, including expanded fixture groups. The selector checks the complete Git
+comparison even when a selection scope lists fewer files. Support is limited to
+one surviving test-target function body in an unchanged source inventory.
+A different direct base requires a fresh comparison of the Git exports against
+the original untransformed head. This step does not compile the base.
+
+```sh
+swift-test-impact mapping-review --repository "$repo" --graph "$graph" \
+  --base "$base" --mappings proposal.json --selection-scopes scopes.json \
+  --output review.json
+```
+
+The preview overlays the proposal at both revisions. Actual selection uses the
+policies in Git. Compare `preview.before` and `preview.after`, including
+`selectionScopes[].report`. Read `swiftTestingReviewDecisions` for each process
+or trait and `helperOwnershipDecisions` for a matching helper. An applied
+contract can leave zero exclusions if another callback remains unresolved.
+An unproven decision includes the failing evidence. A missing contract grants
+no exclusion.
+
+### Before filtering
+
+Each `swiftTestingDiscoveryRules` entry names a target, exact hosts, loaded
+modules, linked factory symbols, eager dependencies, reviewed input paths and
+blobs, and a rationale. Start with `runtime-audit`'s `processes` entry. Review
+the full transitive closure, including initializer and lifetime effects.
+Only a complete hostless process independent of the edited module is eligible.
+An SDK metadata operation must resolve without a project override. A pinned
+single-`Int` suite trait can take a value from a bounded scalar producer.
+Unresolved observers, missing registrations, unknown destruction and source or
+environment reads retain `swift_testing_discovery_effects`. Pinning a file
+cannot prove what an opaque observer reads. Hosted and UI startup remain
+unproven. An eager edit keeps the positive registration edges.
+
+### After filtering
+
+Each `swiftTestingScopeRules` entry binds a trait to a target, source blob,
+concrete provider, recursive suite or method consumers and a named
+`fixtureStates` entry. The supported implementations are deliberately narrow.
+The selector matches complete Swift syntax subtrees and checks compiler
+bindings. It reruns the normal trait and argument checks with only the verified
+scope callbacks accounted for. Both traits on a suite must pass before their
+combined callback uncertainty can clear.
+
+* [Case storage](../Fixtures/ReviewedEffects/Storage.swift) requires a hostless
+  target, a per-case UUID directory, a captured suite factory, the same
+  TaskLocal key and checked deferred teardown. The [consumers](../Fixtures/ReviewedEffects/StorageTests.swift)
+  borrow the concrete handle synchronously, opening fresh preferences objects
+  in the same domain. The reviewed subset allows literal integer writes and
+  reads through that factory. Child-task inheritance is tested at runtime.
+  Detached work, SDK callbacks, escaping handles, arbitrary file paths, a
+  shared store fallback or a different cleanup implementation retain fallback.
+  A second target compiling the trait needs its own evidence.
+* [UI session and portrait](../Fixtures/ReviewedEffects/Session.swift) require
+  a bundle ID and a pinned [runner declaration](../Fixtures/ReviewedEffects/runner.json).
+  The operator must establish exclusive device use per worker, checks before
+  reuse including quarantine on failed cleanup, and no shared persistent data.
+  The selector verifies the declaration against Git. It cannot observe the
+  worker scheduler or guarantee the app has no persistent effects. Terminating
+  an app leaves its files and preferences intact. A test plan or a fresh
+  Simulator alone cannot establish these facts.
+* Declare actual owners and observers as readers. Declare a non-reader only
+  for a method with a closed body. A reset-before-read claim needs a pinned
+  source, a checked reset at entry, and only supported subsequent observations.
+  Unknown termination, asynchronous predicates, later callbacks and changed
+  runner inputs retain fallback. The session review checks launch, foreground
+  wait, deferred termination and stop verification. Portrait checks the device
+  orientation directly. It does not cover arbitrary geometry predicates.
+
+### UI helper edits
+
+Set `swiftTestingRuntime` to `true` on an exact `helperOwnershipRules` entry.
+List all direct and transitive Swift Testing callers, potential shared-state
+readers and exact exclusions. This contract covers a single numeric threshold in
+a synchronous comparison with an unchanged signature. It checks the compiler
+paths and source references through wrappers and inherited support methods.
+Escaped or dynamic references, use in registration or teardown, extra historical
+callers, and stale fixture pins prevent exclusion. Only the named exclusions can
+lose `head_only_runtime_uncertainty`. The existing declaration and callee
+ownership rules retain their own behavior.
+
+## Retained fixture
+
+```sh
+swift build
+python3 Scripts/xcode_reviewed_effects_test.py --tool .build/debug/swift-test-impact \
+  --destination "platform=iOS Simulator,id=$UDID" --output results.json
+```
+
+Use a fresh work directory for a new capture. The fixture uses a hostless
+bundle and a UI runner. Each comparison uses one path, no excluded entries
+and an identical `regression-support` scope. The script checks equality of
+IDs, diagnostics and decisions before recording a single copy. The UI-message
+capture is also compared with its saved-graph replay.
+
+| Edit | Without rules | Reviewed | Change |
+| --- | ---: | ---: | --- |
+| UI assertion message | 8 | 6 | Both `UnitTests/Recovery` methods leave selection |
+| UI helper threshold | 10 | 9 | `CheckoutUITests/Other/testUnrelated()` leaves selection |
+
+Discovery clears for the three unit registrations. The two storage cases
+also lose their callback diagnostic. The registered value-trait test retains
+separate runtime uncertainty. The independent UI journey loses callback
+uncertainty but retains UI discovery. The owner and observer stay selected.
+The threshold edit keeps both inherited callers, both readers and the
+unlisted XCTest method. Its two reviewed exclusions lose the runtime reason,
+and only the XCTest exclusion has no other reason left.
+
+The script runs the two storage cases and three UI journeys on the verified
+products with parallel testing enabled. A separate Swift package exercises
+throwing exits, cancellation, setup failure before continuation, shared child
+task handles, file recovery and cleanup. It uses real Foundation storage with
+a failure switch on directory creation and a deterministic XCUI double for
+event order and the intentional foreground wait failure. Those fault injections
+do not claim to measure worker reuse or simulate a device failure.
+
+## ChainOfCustody replay
+
+The [compressed ledger](ReviewedTestingEffectsConsumer.json.gz) records the
+policy overlay, exact diffs, decisions, compiler IDs, diagnostic memberships
+and selection deltas. Large lists use zero-based indices into `tests`.
+Each full comparison and its one-file `regression-support` report agreed,
+with no excluded entries. The overlay is a review probe. It grants no
+execution approval.
+
+The complete ChainOfCustody plan at `e6ce0c621ac109470bb17b6d7e51f26e7e7c0d62`
+was captured with `11e983dba920e820464b56e0e36c10958e0a310b`, Xcode 27.3
+and iOS Simulator 26.2. One strict head build supplied 51 module captures.
+The products verified against the original selection. All four direct Git
+comparisons used that graph with the existing policy and the combined
+proposal. No compiler replay or base build was needed.
+
+| Edit from synthetic base to head | Compiler dependencies | Existing policy | Combined proposal |
+| --- | ---: | ---: | ---: |
+| Whole-note assertion message | 1 | 2,919 | 2,919 |
+| Sync-progress assertion message | 1 | 3,195 | 3,195 |
+| Settled-control width from 0.6 to 0.5 | 16 | 3,195 | 3,195 |
+| Shared launch setting from 0 to 1 | 295 | 3,195 | 3,195 |
+
+The unit control retains 2,919 discovery IDs and 2,548 unresolved entries.
+The saved graph lacks a verified hostless linked registration inventory.
+It also lacks complete Xcode resource evidence, so the scope and helper
+contracts cannot apply. The existing hostless boundary still reports
+`CacheRecoveryTests.localCacheCloudRecoveryMarkerMergesAndClearsByRequestID()`
+with both lifecycle and discovery uncertainty. The consumer's file-backed
+preferences, optional shared fallback and predicate-based UI cleanup also lie
+outside the checked source subset.
+
+The UI message and width controls retain all 295 UI entries. Macro input
+uncertainty covers the full plan on both. The width control independently
+retains 3,195 runtime, 2,919 discovery and 2,548 unresolved IDs. Counts
+overlap. The proposal lists the 16 compiled callers, including Calendar and
+Session Proposal through `tapSettled`, keeps other UI methods as potential
+observers, and probes one exclusion for the compact-tab overflow journey.
+The shared launch control directly reaches every UI method and retains
+unsupported-body and macro fallbacks. No IDs or diagnostic memberships
+changed in the consumer replay. These are compiler selections. No consumer
+test tier was capped and no CI savings were measured.

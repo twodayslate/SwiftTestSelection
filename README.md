@@ -19,7 +19,10 @@ use [bounded compiler evidence](Documentation/SwiftTesting116.md) for pure
 construction and callbacks, guarded forwarding, cleanup and native scalar-array
 arguments. [Authenticated scalar TaskLocal scopes](Documentation/ScalarTaskLocalScopes.md)
 add a bounded contract for immutable `Int` payloads. `runtime-audit --graph FILE` explains callback effects independently
-of continuation control flow. Unsupported traits and argument iteration retain
+of continuation control flow. [Reviewed Swift Testing effects](Documentation/ReviewedTestingEffects.md)
+covers version 3 process registrations, case storage, UI session and orientation
+cleanup, and synchronous UI helper thresholds in head-only selection.
+Unsupported traits and argument iteration retain
 fallback. A plain test on a top-level value type can rule out an unrelated suite's
 traits when the SDK factory metatypes and the compiler's test-method owner agree.
 Switching test frameworks does not reveal cross-process app dependencies.

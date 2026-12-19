@@ -185,9 +185,11 @@ enum SwiftTestingRuntimeProof {
         }
     }
 
-    static func traits(_ node: FunctionNode, in graph: DependencyGraph) -> Bool {
+    static func traits(_ node: FunctionNode, in graph: DependencyGraph, reviewedScopes: Set<String> = []) -> Bool {
         guard construction(node, in: graph), let callbacks = node.swiftTestingRuntimeWitnesses, !callbacks.isEmpty,
               node.swiftTestingRuntimeTraits?.witnessCount == callbacks.count else { return false }
-        return callbacks.allSatisfy { bounded([$0.key], in: graph, scope: $0.value) }
+        return callbacks.allSatisfy { (id, scope) in
+            (scope && reviewedScopes.contains(id)) || bounded([id], in: graph, scope: scope)
+        }
     }
 }

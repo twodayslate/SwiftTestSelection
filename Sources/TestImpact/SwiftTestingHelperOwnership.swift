@@ -1,0 +1,201 @@
+// SPDX-FileCopyrightText: 2026 Zachary Gorak
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+import Foundation
+import SwiftSyntax
+
+extension SwiftTestingReview {
+    /// A body-only review may use the captured caller graph only when every
+    /// reference, declaration, import and lifecycle input survives unchanged.
+    /// The initial helper contract covers synchronous numeric comparisons.
+    func helper(_ rule: HelperOwnershipRule) -> HelperOwnershipDecision {
+        let code = "head_only_runtime_uncertainty"
+        do {
+            guard let head = current.mappings, let base = source.mappings,
+                  let old = base.helperOwnershipRules?.first(where: rule.sameDeclaration),
+                  let new = head.helperOwnershipRules?.first(where: rule.sameDeclaration),
+                  old.swiftTestingRuntime == true, new.swiftTestingRuntime == true,
+                  try base.expanded(old) == head.expanded(new) else {
+                throw ImpactError("Missing or changed Swift Testing helper ownership at base or head")
+            }
+            let policy = try head.expanded(new)
+            let files = try verifiedFiles()
+            let (owner, module) = try target(rule.target)
+            let unit = changed[0]
+            guard owner.isUITest, rule.hasUniqueUISource(in: current.targets),
+                  unit.ownershipDeclaration == policy.rule.declaration, unit.swiftTestingRole == nil,
+                  unit.headOnlyBodySupported == true, unit.region.path == rule.source,
+                  current.modulesWithPhysicalSourceLocations.contains(module),
+                  let name = unit.helperCallableName, !SDKTestHelperSyntax.lifecycle.contains(name),
+                  !["callAsFunction", "dynamicallyCall", "provideScope"].contains(name) else {
+                throw ImpactError("Expected a surviving synchronous UI support method with physical compiler locations")
+            }
+            for snapshots in [source.base, current.sources] {
+                let types = OwnershipTypeIndex(snapshots.filter { $0.key.hasPrefix(module + ":") }.map(\.value), module: module)
+                let result = types.declarations(named: policy.rule.declaration)
+                let baseTypes = types.sources.flatMap(\.units).filter { $0.kind == "type" && $0.scope == unit.scope }
+                guard baseTypes.count == 1, let support = baseTypes.first, support.helperInheritedTypes == [],
+                      let conformances = types.conformingTypes(), !conformances.contains(module + "." + unit.scope) else {
+                    throw ImpactError("Unverified hierarchy or protocol dispatch for " + unit.scope)
+                }
+                guard result.failure == nil, result.matches.count == 1, result.matches.first?.key == unit.key else {
+                    throw ImpactError(result.failure ?? "Missing or ambiguous reviewed member " + policy.rule.declaration)
+                }
+            }
+            try files.verifyComparisonEdit(unit)
+            let inventory = Set(current.tests)
+            let direct = try policy.rule.validatedCallers(in: inventory, graph: graph)
+            guard policy.rule.callers.allSatisfy(inventory.contains),
+                  direct.allSatisfy({ graph.swiftTestingEntryRoots?[$0]?.isEmpty == false }) else {
+                throw ImpactError("Expected exact Swift Testing callers")
+            }
+            let paths = index.paths(to: affected)
+            let consumers = inventory.filter { paths.path(from: graph.tests[$0] ?? []) != nil }
+            if let missing = consumers.subtracting(direct).min() { throw ImpactError("Unlisted compiled caller " + missing) }
+            if let missing = direct.subtracting(consumers).min() { throw ImpactError("Missing compiled caller " + missing) }
+            guard affected.contains(where: { graph.functions[$0]?.name.hasPrefix(policy.rule.declaration + "(") == true }) else {
+                throw ImpactError("Missing compiled helper " + policy.rule.declaration)
+            }
+            // A test factory also references its deferred entry. Only its
+            // eager operands, providers and witnesses run outside that entry.
+            var lifecycle = Set(graph.swiftTestingSuiteWitnesses?.values.flatMap { $0 } ?? [])
+            for node in graph.functions.values {
+                if SwiftTestingDiscoveryRoots.isDiscoveryRoot(node.id) { lifecycle.insert(node.id) }
+                guard node.module == module, node.compilerReferences?.contains(where: SwiftTestingFactoryProof.isFactory) == true else { continue }
+                guard let eager = node.swiftTestingDiscoveryReferences else { throw ImpactError("Incomplete discovery inputs for " + node.id) }
+                lifecycle.formUnion(eager)
+                lifecycle.formUnion(node.swiftTestingRuntimeArguments?.providers ?? [])
+                lifecycle.formUnion(node.swiftTestingRuntimeWitnesses?.keys.map { $0 } ?? [])
+            }
+            if let use = paths.path(from: lifecycle)?.first { throw ImpactError("Discovery or lifecycle use through " + use) }
+            try auditUses(of: name, in: owner, module: module, files: files, paths: paths, callers: direct)
+
+            var retained: [String: [String]] = [:]
+            for (key, state) in policy.states.sorted(by: { $0.key < $1.key }) {
+                try state.validateInventory(inventory)
+                for (path, blob) in state.resetSources.sorted(by: { $0.key < $1.key }) {
+                    _ = try files.pinned(path, blob: blob)
+                }
+                for test in policy.rule.excluding where !state.neverReads.contains(test) && !state.resetBeforeRead.contains(test) {
+                    retained[test, default: []].append(key)
+                }
+            }
+            return .init(rule: rule, fallbackCode: code, status: "applied", reason: rule.rationale,
+                         reviewedExclusions: policy.rule.excluding, retainedByFixtureState: retained.isEmpty ? nil : retained,
+                         excludedFromFallback: Set(policy.rule.excluding).subtracting(retained.keys).sorted())
+        } catch {
+            return .init(rule: rule, fallbackCode: code, status: "unproven", reason: String(describing: error), excludedFromFallback: [])
+        }
+    }
+
+    private func auditUses(of name: String, in target: XcodeTarget, module: String, files: TestingReviewFiles,
+                           paths: DependencyIndex.Paths, callers: Set<String>) throws {
+        var pending = [name], visited = Set<String>(), found = Set<String>()
+        var parsed: [String: SourceFileSyntax] = [:]
+        let sources = current.sources.filter { $0.key.hasPrefix(module + ":") }.sorted { $0.key < $1.key }
+        while let member = pending.popLast() {
+            guard visited.insert(member).inserted else { continue }
+            var references = 0
+            for (key, file) in sources {
+                guard let names = file.identifierNames else { throw ImpactError("Missing identifier inventory in " + key) }
+                guard names.contains(member) else { continue }
+                let path = String(key.dropFirst(module.count + 1))
+                guard target.sourceFiles.contains(path) else { throw ImpactError("Unowned source " + path) }
+                let tree = try parsed[path] ?? files.tree(path)
+                parsed[path] = tree
+                let locations = SourceLocationConverter(fileName: path, tree: tree)
+                for token in tree.tokens(viewMode: .sourceAccurate) where token.identifier?.name == member {
+                    if let declaration = token.parent?.as(FunctionDeclSyntax.self), declaration.name.id == token.id {
+                        guard Self.directMember(declaration), !declaration.modifiers.contains(where: { ["dynamic", "override", "open", "public", "package"].contains($0.name.text) }),
+                              declaration.attributes.allSatisfy({ $0.as(AttributeSyntax.self)?.attributeName.trimmedDescription == "MainActor" }) else {
+                            throw ImpactError("Dynamic or attributed helper " + member)
+                        }
+                        continue
+                    }
+                    let line = locations.location(for: token.positionAfterSkippingLeadingTrivia).line
+                    let location = path + ":" + String(line)
+                    guard let caller = Self.immediateCaller(token) else { throw ImpactError("Escaped, dynamic or deferred reference at " + location) }
+                    let units = file.units.filter { $0.kind == "function" && $0.region.startLine <= line && $0.region.endLine >= line }
+                    guard units.count == 1, let unit = units.first, unit.conditionalBranch == nil,
+                          let enclosing = unit.helperCallableName, enclosing == caller.name.identifier?.name,
+                          !SDKTestHelperSyntax.lifecycle.contains(enclosing),
+                          !["provideScope", "scopeProvider", "prepare", "callAsFunction", "dynamicallyCall"].contains(enclosing),
+                          let declaration = unit.ownershipDeclaration else { throw ImpactError("Unverified caller at " + location) }
+                    let symbols = (index.byFile[path] ?? []).filter { id in
+                        guard let node = graph.functions[id], node.module == module,
+                              node.name.hasPrefix(declaration + "(") else { return false }
+                        return unit.containsCompilerLocation(of: node, physicalModules: [module])
+                    }
+                    guard symbols.count == 1, paths.path(from: symbols) != nil else {
+                        throw ImpactError("No bound compiler path through " + declaration + " at " + location)
+                    }
+                    references += 1
+                    if unit.swiftTestingRole == "test" {
+                        let entries = callers.filter { !(graph.swiftTestingEntryRoots?[$0] ?? []).isDisjoint(with: symbols) }
+                        guard !entries.isEmpty else { throw ImpactError("Unlisted test caller " + declaration) }
+                        found.formUnion(entries)
+                    } else { pending.append(enclosing) }
+                }
+            }
+            guard references > 0 else { throw ImpactError("Missing direct calls to " + member) }
+        }
+        if let missing = callers.subtracting(found).min() { throw ImpactError("Missing source path for " + missing) }
+    }
+
+    static func directMember(_ declaration: FunctionDeclSyntax) -> Bool {
+        guard let owner = declaration.parent?.parent?.parent?.parent else { return false }
+        // Reject implicit protocol requirements, Objective-C exposure and
+        // member-generating attributes, even when a direct call also exists.
+        let attributes: AttributeListSyntax
+        if let type = owner.as(ClassDeclSyntax.self) {
+            attributes = type.attributes
+        } else if let ext = owner.as(ExtensionDeclSyntax.self) {
+            attributes = ext.attributes
+        } else { return false }
+        return attributes.allSatisfy { $0.as(AttributeSyntax.self)?.attributeName.trimmedDescription == "MainActor" }
+    }
+
+    static func immediateCaller(_ token: TokenSyntax) -> FunctionDeclSyntax? {
+        guard let ref = token.parent?.as(DeclReferenceExprSyntax.self), ref.argumentNames == nil else { return nil }
+        let callee = ref.parent?.as(MemberAccessExprSyntax.self).map(Syntax.init) ?? Syntax(ref)
+        guard let call = callee.parent?.as(FunctionCallExprSyntax.self), call.calledExpression.id == callee.id else { return nil }
+        var parent = call.parent
+        while let node = parent {
+            if let function = node.as(FunctionDeclSyntax.self) {
+                return function.parent?.is(MemberBlockItemSyntax.self) == true ? function : nil
+            }
+            if node.is(ClosureExprSyntax.self) || node.is(DeferStmtSyntax.self) || node.is(FunctionCallExprSyntax.self) || node.is(AttributeSyntax.self) ||
+                node.is(AccessorDeclSyntax.self) || node.is(InitializerDeclSyntax.self) || node.is(FunctionParameterSyntax.self) { return nil }
+            if let macro = node.as(MacroExpansionExprSyntax.self), !["expect", "require"].contains(macro.macroName.text) { return nil }
+            parent = node.parent
+        }
+        return nil
+    }
+}
+
+extension TestingReviewFiles {
+    func verifyComparisonEdit(_ unit: SourceUnit) throws {
+        let path = unit.region.path
+        let old = Array(try tree(path, historical: true).tokens(viewMode: .sourceAccurate))
+        let head = try tree(path)
+        let new = Array(head.tokens(viewMode: .sourceAccurate))
+        let edits = zip(old, new).filter { $0.tokenKind != $1.tokenKind }
+        guard old.count == new.count, edits.count == 1, let (a, b) = edits.first,
+              a.parent?.is(FloatLiteralExprSyntax.self) == true && b.parent?.is(FloatLiteralExprSyntax.self) == true ||
+              a.parent?.is(IntegerLiteralExprSyntax.self) == true && b.parent?.is(IntegerLiteralExprSyntax.self) == true,
+              let op = b.previousToken(viewMode: .sourceAccurate), ["<", ">", "<=", ">="].contains(op.text),
+              let sequence = b.parent?.parent?.as(ExprListSyntax.self), sequence.last?.id == b.parent?.id else {
+            throw ImpactError("Expected one numeric comparison threshold change and no other token edits")
+        }
+        let locations = SourceLocationConverter(fileName: path, tree: head)
+        var node = b.parent
+        while let ancestor = node {
+            if let function = ancestor.as(FunctionDeclSyntax.self), function.name.identifier?.name == unit.helperCallableName,
+               function.signature.effectSpecifiers == nil, let body = function.body,
+               body.position <= b.position, b.position < body.endPosition, !body.tokens(viewMode: .sourceAccurate).contains(where: { $0.text == "await" }),
+               locations.location(for: function.positionAfterSkippingLeadingTrivia).line == unit.region.startLine { return }
+            if ancestor.is(ClosureExprSyntax.self) || ancestor.is(DeferStmtSyntax.self) { break }
+            node = ancestor.parent
+        }
+        throw ImpactError("Comparison is outside the synchronous helper body")
+    }
+}

@@ -55,6 +55,8 @@ struct XcodeHeadOnlySources {
     /// Processes whose historical linkage cannot be inferred across edits outside this scope.
     var unverifiedScopedProcesses = Set<String>()
     /// Full Git comparison, never the filtered scope. Produced only by read().
+    var reviewFiles: TestingReviewFiles?
+    var reviewFailure: String?
     var runtimeBoundaryEvidence: HeadOnlyRuntimeSourceEvidence? = nil
 
     static func read(current: XcodeTestGraph, changes: [FileChange], base: String, root: URL, mappingPath: String, cache: XcodeBaseSourceCache? = nil,
@@ -86,7 +88,8 @@ struct XcodeHeadOnlySources {
         let hasBindingContracts = !(current.mappings?.helperBindingContracts?.isEmpty ?? true) || !(result.mappings?.helperBindingContracts?.isEmpty ?? true)
         let hasContracts = hasBindingContracts || !HelperFormattingContracts.declarations(current.sources, current.mappings).isEmpty || !(result.mappings?.helperFormattingContracts?.isEmpty ?? true)
         let hasOwnershipRules = [current.mappings, result.mappings].contains { $0?.helperOwnershipRules?.isEmpty == false }
-        var auditCallers = hasOwnershipRules || !callerModules.isEmpty || hasContracts || !(current.mappings?.testRuntimeBoundaries?.isEmpty ?? true)
+        let reviewsTesting = [current.mappings, result.mappings].contains { $0?.reviewsTestingEffects == true }
+        var auditCallers = reviewsTesting || hasOwnershipRules || !callerModules.isEmpty || hasContracts || !(current.mappings?.testRuntimeBoundaries?.isEmpty ?? true)
         if !auditCallers {
             // The selector groups declarations across all paths in the scope.
             // A removed, duplicated or moved callable needs actual base callers,
@@ -144,6 +147,10 @@ struct XcodeHeadOnlySources {
             // Only caller audits can reuse unchanged head syntax or validate a
             // runtime boundary. A scoped source read needs no full Git diff.
             if let artifact = current.buildArtifact {
+                if reviewsTesting {
+                    do { result.reviewFiles = try TestingReviewFiles(root: root, base: cache, artifact: artifact) }
+                    catch { result.reviewFailure = String(describing: error) }
+                }
                 result.runtimeBoundaryEvidence = try? hasOwnershipRules
                     ? cache.ownershipEvidence(headRevision: artifact.revision, capturedExport: artifact.headOnlyBuildEvidence?.gitExport)
                     : cache.runtimeEvidence(headRevision: artifact.revision)
@@ -396,11 +403,12 @@ enum XcodeHeadOnlySelector {
         }
         var comparison = HeadOnlySourceComparison(head: current.mappings, base: source.mappings)
         lazy var callerIndex = HeadOnlyDeclarationChange.CallerIndex(current)
+        var testingDecisions: [SwiftTestingReviewDecision] = []
         var ownershipDecisions: [HelperOwnershipDecision] = []
         let ownershipRules = (current.mappings?.helperOwnershipRules ?? []) + (source.mappings?.helperOwnershipRules ?? [])
         func reviewedFallback(_ code: String, _ reason: String) {
             guard !ownershipRules.isEmpty, let unit = fallbackUnits.first, let declaration = unit.ownershipDeclaration,
-                  let rule = ownershipRules.first(where: { current.modules[$0.target] == String(unit.key.prefix { $0 != ":" }) &&
+                  let rule = ownershipRules.first(where: { $0.swiftTestingRuntime != true && current.modules[$0.target] == String(unit.key.prefix { $0 != ":" }) &&
                       $0.source == unit.region.path && $0.canonicalDeclaration == declaration }),
                   fallbackUnits.allSatisfy({ $0.key == unit.key && $0.region.path == unit.region.path })
             else { fallback(code, reason); return }
@@ -701,7 +709,12 @@ enum XcodeHeadOnlySelector {
                 }
             }
             fallbackUnits = changed + excludedChanges
+            let testingReview = SwiftTestingReview(current: current, source: source, graph: graph, index: index,
+                baseRevision: baseRevision, buildFailure: buildEvidenceFailure, changed: changed, affected: affected)
             let affectedPaths = index.paths(to: affected)
+            let scopes = testingReview.scopes()
+            testingDecisions += scopes.decisions
+            include(scopes.observers, kind: "explicitMapping", reason: "Reviewed observer of Swift Testing UI cleanup")
             var uncertainDiscoveryTests = Set<String>()
             for test in inventory.sorted() {
                 if let path = affectedPaths.path(from: graph.tests[test] ?? []) {
@@ -727,6 +740,7 @@ enum XcodeHeadOnlySelector {
                     }
                     for message in graph.testDiagnostics[test] ?? [] {
                         if message == SwiftTestingDiscoveryRoots.unresolvedEffects { uncertainDiscoveryTests.insert(test) }
+                        else if scopes.cleared.contains(test) && SwiftTestingDiscoveryRoots.runtimeDiagnostics.contains(message) { continue }
                         else { fallback("head_only_unresolved_test", message, tests: [test]) }
                     }
                 }
@@ -739,11 +753,31 @@ enum XcodeHeadOnlySelector {
                 }
                 fallback("swift_testing_discovery_effects", "The base test process may have loaded registrations outside the verified head inventory.", tests: entries)
             }
+            let discovery = testingReview.discovery(uncertain: uncertainDiscoveryTests, unverified: processes)
+            testingDecisions += discovery
+            uncertainDiscoveryTests.subtract(discovery.flatMap(\.excludedFromFallback))
             if !uncertainDiscoveryTests.isEmpty {
                 fallback("swift_testing_discovery_effects", SwiftTestingDiscoveryRoots.unresolvedEffects, tests: uncertainDiscoveryTests)
             }
             let entriesOnly = !changed.isEmpty && changed.allSatisfy { isolatedHelpers.contains($0.key) || XcodeFineSelector.isTestEntry($0, in: current) }
             if !changed.isEmpty && !entriesOnly {
+                var reviewedExclusions = Set<String>()
+                if let unit = changed.first, let declaration = unit.ownershipDeclaration,
+                   let rule = ownershipRules.first(where: { $0.swiftTestingRuntime == true &&
+                       current.modules[$0.target] == String(unit.key.prefix { $0 != ":" }) &&
+                       $0.source == unit.region.path && $0.canonicalDeclaration == declaration }) {
+                    let decision = testingReview.helper(rule)
+                    ownershipDecisions.append(decision)
+                    reviewedExclusions = Set(decision.excludedFromFallback)
+                    if decision.status == "applied", let policy = try? current.mappings?.expanded(rule) {
+                        let observers = Set(policy.rule.sharedState.flatMap(\.observers))
+                            .union(policy.states.values.flatMap { $0.readers })
+                        if let readers = try? HelperOwnershipRule.matching(observers, in: inventory) {
+                            include(readers.subtracting(reviewedExclusions), kind: "explicitMapping",
+                                    reason: "Reviewed state observer of " + declaration)
+                        }
+                    }
+                }
                 let opaque = index.paths(to: Set(graph.functions.values.filter(\.hasOpaqueRuntimeDependency).map(\.id)))
                 var boundedTargets = Set<String>()
                 let changedModules = Set(changed.map { String($0.key.prefix { $0 != ":" }) })
@@ -768,7 +802,7 @@ enum XcodeHeadOnlySelector {
                 let declaredUI = current.mappings?.runtimeDependencyPolicy == .declared && source.mappings?.runtimeDependencyPolicy == .declared &&
                     changed.allSatisfy { productionKeys.contains($0.key) || isolatedHelpers.contains($0.key) || XcodeFineSelector.isTestEntry($0, in: current) }
                 for test in inventory.sorted() {
-                    if boundedTargets.contains(target(test)) { continue }
+                    if reviewedExclusions.contains(test) || boundedTargets.contains(target(test)) { continue }
                     if !production.isEmpty, uiTests.contains(test), declaredUI { continue }
                     if let path = opaque.path(from: graph.tests[test] ?? []) {
                         fallback("head_only_runtime_uncertainty", "Opaque head runtime dependency may reach the change; no base compiler evidence validates isolation for \(test)", tests: [test], path: path)
@@ -839,6 +873,7 @@ enum XcodeHeadOnlySelector {
                 "Tests are assumed independent. Non-UI runtime isolation is not inferred from base source imports; app-hosted and opaque runtime effects retain explicit fallbacks.",
                 "UI feature mappings are explicit dependency contracts, not measured coverage. Validate selections with full runs."])
         report.uiConditionDecisions = conditionDecisions.isEmpty ? nil : conditionDecisions
+        report.swiftTestingReviewDecisions = testingDecisions.isEmpty ? nil : testingDecisions
         report.helperOwnershipDecisions = ownershipDecisions.isEmpty ? nil : ownershipDecisions
         report.runtimeBoundaryDecisions = runtimeDecisions.isEmpty ? nil : runtimeDecisions.sorted { $0.target < $1.target }
         report.headOnlyDeclarationChanges = declarationChanges.isEmpty ? nil : declarationChanges

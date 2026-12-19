@@ -162,7 +162,8 @@ extension MappingMaintenance {
             }
             // The capture identifies head target members. New Swift files were absent at
             // base, but removed sources and changed build inputs can hide a base overload.
-            let evidence = try historicalMembership()
+            let evidence = try rule.swiftTestingRuntime == true
+                ? (replay.sources.reviewFiles?.evidence ?? historicalMembership()) : historicalMembership()
             let documentation = Set(artifact.headOnlyBuildEvidence?.documentation ?? []).filter { $0.hasSuffix(".md") }
             if let failure = evidence.ownershipValidationFailure(ignoringDocumentation: documentation, confirmedSources: confirmed,
                                                        allowingAdditions: evidence.addedOnlySourcePaths, mappingPath: mappings) {
@@ -180,7 +181,10 @@ extension MappingMaintenance {
         }
         let after = replay.report
         result.preview = Preview(before: before, after: after)
-        let candidates = try Set((proposed.helperOwnershipRules ?? []).flatMap { try proposed.expanded($0).rule.excluding })
+        var candidates = try Set((proposed.helperOwnershipRules ?? []).flatMap { try proposed.expanded($0).rule.excluding })
+        for decision in after.swiftTestingReviewDecisions ?? [] {
+            candidates.formUnion(decision.excludedFromFallback)
+        }
         result.runComparison = try .init(before: before, after: after, candidates: candidates, tiersBefore: tiersBefore,
                                          tiersAfter: tiersAfter, inventory: Set(graph.tests))
         result.previewLimitation = "Head-only replay overlays the proposed policy at both revisions for review. Execution tier counts use the consumer-supplied lists when present."
