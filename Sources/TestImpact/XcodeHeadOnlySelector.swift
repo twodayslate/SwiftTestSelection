@@ -714,6 +714,8 @@ enum XcodeHeadOnlySelector {
                         reason = "Head compiler dependencies reach a changed SDK test helper; source/compiler query and caller checks passed; consult helperContractDecisions for any reviewed formatting assumptions"
                     } else if path.last.map(isolatedSymbols.contains) == true {
                         reason = "Head compiler dependencies reach a changed body; private helper isolation passed source/compiler checks; consult helperContractDecisions for any reviewed formatting assumptions"
+                    } else if SILGenericDispatch.hasUnboundReceiver(on: path, in: graph) {
+                        reason = "Possible head compiler dependency through an unbound generic receiver"
                     } else {
                         reason = "Head compiler dependencies reach a surviving body with an unchanged declaration header"
                     }
@@ -785,6 +787,7 @@ enum XcodeHeadOnlySelector {
             }
             // Removing an argument can leave only the historical registration input.
             var featurePaths = current.mappings?.registrationSourceMatches(registrations.semanticPaths, targets: current.targets) ?? [:]
+            var unboundFeatures = Set<String>()
             if !production.isEmpty || !featurePaths.isEmpty {
                 if let mappings = current.mappings, let mi = mappingIndex {
                     var matched = Set(featurePaths.keys), mappedTests = Set<String>(), covered = Set<String>()
@@ -799,9 +802,12 @@ enum XcodeHeadOnlySelector {
                         for unit in production {
                             let ids = Set((index.byFile[unit.region.path] ?? []).filter { id in graph.functions[id]!.regions.contains { $0.intersects(unit.region) } }).intersection(affected)
                             let chain = index.paths(to: ids).path(from: mi.roots[feature.name] ?? [])
-                            if (feature.sources ?? []).contains(where: { UIFeatureMappings.matches(unit.region.path, pattern: $0) }) || chain != nil {
+                            let direct = (feature.sources ?? []).contains(where: { UIFeatureMappings.matches(unit.region.path, pattern: $0) })
+                            if direct || chain != nil {
                                 matched.insert(feature.name); covered.insert(unit.key)
                                 featurePaths[feature.name] = (chain ?? []).map { graph.functions[$0].map { $0.module + "." + $0.name } ?? $0 } + [unit.region.path]
+                                unboundFeatures.remove(feature.name)
+                                if !direct, let chain, SILGenericDispatch.hasUnboundReceiver(on: chain, in: graph) { unboundFeatures.insert(feature.name) }
                             }
                         }
                     }
@@ -815,7 +821,8 @@ enum XcodeHeadOnlySelector {
                     }
                     for feature in mappings.features where matched.contains(feature.name) {
                         let tests = mi.tests[feature.name] ?? []
-                        include(tests, kind: "explicitMapping", reason: "Changed production source or dependency affects UI feature " + feature.name, path: [feature.name] + (featurePaths[feature.name] ?? []))
+                        let reason = unboundFeatures.contains(feature.name) ? "Possible dependency through an unbound generic receiver affects UI feature " : "Changed production source or dependency affects UI feature "
+                        include(tests, kind: "explicitMapping", reason: reason + feature.name, path: [feature.name] + (featurePaths[feature.name] ?? []))
                         if tests.isEmpty { fallback("head_only_unresolved_mapping", "Affected feature \(feature.name) has no tests", tests: uiTests) }
                     }
                     if !production.isEmpty {

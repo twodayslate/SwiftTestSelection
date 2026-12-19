@@ -226,6 +226,7 @@ enum XcodeCompilerGraph {
     static func resolveDispatch(_ graph: inout DependencyGraph, tables: [String: Set<String>],
                                 externalWitnesses: [String: Set<String>] = [:], projectModules: Set<String>? = nil, compiler: String? = nil,
                                 linkedTestingRecords: [String: LinkedTestingRecords.Inventory]? = nil) {
+        SILGenericDispatch.specialize(&graph, tables: tables, compiler: compiler)
         for (key, symbols) in tables where key.hasPrefix(SILModule.testVTablePrefix) {
             if graph.testVTableEntries == nil { graph.testVTableEntries = [:] }
             graph.testVTableEntries?[String(key.dropFirst(SILModule.testVTablePrefix.count)), default: []].formUnion(symbols)

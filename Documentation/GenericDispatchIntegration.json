@@ -1,0 +1,896 @@
+{
+  "toolSHA256": "a4d783ccdd286078550e601040de8add1f9e7570a3408bb885792324a6ed67b1",
+  "destination": "platform=iOS Simulator,id=5F476294-742D-4B4E-B167-E03F3E1560B6",
+  "xcode": "Xcode 27.3\nBuild version 27C47",
+  "toolchain": "Apple Swift version 6.4.4 (swiftlang-6.4.4.3.6 clang-2100.5.3.3)\nTarget: arm64-apple-macosx27.3.0",
+  "variants": {
+    "separate": {
+      "base": "526648e88b91204f94fc138d3d2e684082a29d99",
+      "head": "c756598123c63832791e7d36b3596c5d37b26ca6",
+      "sharingBody": "send(Sharing())",
+      "retainedBundle": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-generic-dispatch-4vgke5yo/separate/head-build",
+      "selectedTests": [
+        "CheckoutUITests/NotesUI/launch()",
+        "CheckoutUITests/SharingUI/launch()",
+        "UnitTests/TitleTests/notes()",
+        "UnitTests/TitleTests/sharing()"
+      ],
+      "unitDependencies": [
+        "UnitTests/TitleTests/notes()"
+      ],
+      "explicitMappings": [
+        "CheckoutUITests/NotesUI/launch()"
+      ],
+      "explanations": [
+        {
+          "kind": "explicitMapping",
+          "path": [
+            "notes",
+            "ImpactDemo.notesValue()",
+            "App/Notes.swift"
+          ],
+          "reason": "Changed production source or dependency affects UI feature notes",
+          "revision": "head",
+          "test": "CheckoutUITests/NotesUI/launch()"
+        },
+        {
+          "kind": "dependency",
+          "path": [
+            "UnitTests.TitleTests.notes()",
+            "ImpactDemo.notesTitle()",
+            "ImpactDemo.send<A>(_:)",
+            "ImpactDemo.protocol witness for Feature.reduce() in conformance Notes",
+            "ImpactDemo.Feature.reduce()",
+            "ImpactDemo.protocol witness for Feature.value.getter in conformance Notes",
+            "ImpactDemo.Notes.value.getter",
+            "ImpactDemo.notesValue()"
+          ],
+          "reason": "Head compiler dependencies reach a surviving body with an unchanged declaration header",
+          "revision": "head",
+          "test": "UnitTests/TitleTests/notes()"
+        }
+      ],
+      "diagnostics": [
+        {
+          "code": "head_only_runtime_uncertainty",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "helperOrRuntimeEffect",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "App/Notes.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "ImpactDemo::functionDecl[attributeList[]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"notesValue\"):10:notesValue|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]|returnClause[arrow:2:->|identifierType[identifier(\"Int\"):3:Int]]]]"
+            ],
+            "firstBoundary": "Opaque head runtime dependency may reach the change; no base compiler evidence validates isolation for UnitTests/TitleTests/notes()",
+            "overlappingPositiveTests": [
+              "UnitTests/TitleTests/notes()"
+            ],
+            "path": [
+              "swift-testing:discovery:UnitTests"
+            ],
+            "requiredEvidence": "Resolve the first named producer/effect with complete compiler and historical source evidence. Formatting and supported source identity boundaries have separate scoped review declarations; neither grants general helper/runtime isolation.",
+            "resolution": "unsupported",
+            "scope": "diagnostic-tests",
+            "uncertaintyOnlyTests": [],
+            "validationFailures": []
+          },
+          "message": "Opaque head runtime dependency may reach the change; no base compiler evidence validates isolation for UnitTests/TitleTests/notes() Resolve the first named producer/effect with complete compiler and historical source evidence. Formatting and supported source identity boundaries have separate scoped review declarations; neither grants general helper/runtime isolation.",
+          "tests": [
+            "UnitTests/TitleTests/notes()"
+          ]
+        },
+        {
+          "code": "head_only_runtime_uncertainty",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "helperOrRuntimeEffect",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "App/Notes.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "ImpactDemo::functionDecl[attributeList[]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"notesValue\"):10:notesValue|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]|returnClause[arrow:2:->|identifierType[identifier(\"Int\"):3:Int]]]]"
+            ],
+            "firstBoundary": "Opaque head runtime dependency may reach the change; no base compiler evidence validates isolation for UnitTests/TitleTests/sharing()",
+            "overlappingPositiveTests": [],
+            "path": [
+              "swift-testing:discovery:UnitTests"
+            ],
+            "requiredEvidence": "Resolve the first named producer/effect with complete compiler and historical source evidence. Formatting and supported source identity boundaries have separate scoped review declarations; neither grants general helper/runtime isolation.",
+            "resolution": "unsupported",
+            "scope": "diagnostic-tests",
+            "uncertaintyOnlyTests": [
+              "UnitTests/TitleTests/sharing()"
+            ],
+            "validationFailures": []
+          },
+          "message": "Opaque head runtime dependency may reach the change; no base compiler evidence validates isolation for UnitTests/TitleTests/sharing() Resolve the first named producer/effect with complete compiler and historical source evidence. Formatting and supported source identity boundaries have separate scoped review declarations; neither grants general helper/runtime isolation.",
+          "tests": [
+            "UnitTests/TitleTests/sharing()"
+          ]
+        },
+        {
+          "code": "head_only_test_host",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "lifecycle",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "App/Notes.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "ImpactDemo::functionDecl[attributeList[]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"notesValue\"):10:notesValue|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]|returnClause[arrow:2:->|identifierType[identifier(\"Int\"):3:Int]]]]"
+            ],
+            "firstBoundary": "App-hosted or unresolved test runtime can execute changed production code outside explicit test roots: UnitTests",
+            "overlappingPositiveTests": [
+              "UnitTests/TitleTests/notes()"
+            ],
+            "path": [],
+            "requiredEvidence": "Resolve test host, setup/teardown and inherited lifecycle roots in the captured inventory. No supported helper formatting declaration overrides lifecycle effects.",
+            "resolution": "compilerEvidence",
+            "scope": "diagnostic-tests",
+            "uncertaintyOnlyTests": [
+              "UnitTests/TitleTests/sharing()"
+            ],
+            "validationFailures": []
+          },
+          "message": "App-hosted or unresolved test runtime can execute changed production code outside explicit test roots: UnitTests Resolve test host, setup/teardown and inherited lifecycle roots in the captured inventory. No supported helper formatting declaration overrides lifecycle effects.",
+          "tests": [
+            "UnitTests/TitleTests/notes()",
+            "UnitTests/TitleTests/sharing()"
+          ]
+        },
+        {
+          "code": "swift_testing_discovery_effects",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "discoveryEffects",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "App/Notes.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "ImpactDemo::functionDecl[attributeList[]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"notesValue\"):10:notesValue|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]|returnClause[arrow:2:->|identifierType[identifier(\"Int\"):3:Int]]]]"
+            ],
+            "firstBoundary": "Swift Testing discovery may execute unmodeled code before test filtering",
+            "overlappingPositiveTests": [
+              "CheckoutUITests/NotesUI/launch()",
+              "UnitTests/TitleTests/notes()"
+            ],
+            "path": [],
+            "requiredEvidence": "Establish the callees and cleanup effects of eager registration across the shared Swift Testing discovery scope.",
+            "resolution": "compilerEvidence",
+            "scope": "head-inventory",
+            "uncertaintyOnlyTests": [
+              "CheckoutUITests/SharingUI/launch()",
+              "UnitTests/TitleTests/sharing()"
+            ],
+            "validationFailures": []
+          },
+          "message": "Swift Testing discovery may execute unmodeled code before test filtering Establish the callees and cleanup effects of eager registration across the shared Swift Testing discovery scope.",
+          "tests": [
+            "CheckoutUITests/NotesUI/launch()",
+            "CheckoutUITests/SharingUI/launch()",
+            "UnitTests/TitleTests/notes()",
+            "UnitTests/TitleTests/sharing()"
+          ]
+        }
+      ],
+      "capturedHeadBuilds": 1,
+      "captureConsumptionModules": 3,
+      "baseCompilerBuilds": 0,
+      "compilerReplays": 0,
+      "verifyBuild": "{\n  \"buildArtifactID\" : \"1E2E22B3-2190-4F46-B2A3-E5046CE0B3BF\",\n  \"headRevision\" : \"c756598123c63832791e7d36b3596c5d37b26ca6\",\n  \"onlyTestingArguments\" : [\n    \"-only-testing:CheckoutUITests\\/NotesUI\\/launch()\",\n    \"-only-testing:CheckoutUITests\\/SharingUI\\/launch()\",\n    \"-only-testing:UnitTests\\/TitleTests\\/notes()\",\n    \"-only-testing:UnitTests\\/TitleTests\\/sharing()\"\n  ],\n  \"selectedTests\" : [\n    \"CheckoutUITests\\/NotesUI\\/launch()\",\n    \"CheckoutUITests\\/SharingUI\\/launch()\",\n    \"UnitTests\\/TitleTests\\/notes()\",\n    \"UnitTests\\/TitleTests\\/sharing()\"\n  ],\n  \"shouldRun\" : true,\n  \"xctestrun\" : \"\\/var\\/folders\\/1t\\/76_tgz5s4g912sj6w023t0wc0000gn\\/T\\/impact-generic-dispatch-4vgke5yo\\/separate\\/head-build\\/DerivedData\\/Build\\/Products\\/ImpactDemo_AllTests_iphonesimulator27.3-arm64.xctestrun\"\n}",
+      "graphSHA256": "a5aa022011beaeec554241a57e9a55e2bb5b7ba14b47f130c78cacc0d422df41"
+    },
+    "direct": {
+      "base": "52ecfd78e676383b3224bd8dbabb1973bc7af3be",
+      "head": "0b0baf706086bfea833bd9b35353ad6e36b7e9fa",
+      "sharingBody": "Sharing().value",
+      "retainedBundle": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-generic-dispatch-4vgke5yo/direct/head-build",
+      "selectedTests": [
+        "CheckoutUITests/NotesUI/launch()",
+        "CheckoutUITests/SharingUI/launch()",
+        "UnitTests/TitleTests/notes()",
+        "UnitTests/TitleTests/sharing()"
+      ],
+      "unitDependencies": [
+        "UnitTests/TitleTests/notes()"
+      ],
+      "explicitMappings": [
+        "CheckoutUITests/NotesUI/launch()"
+      ],
+      "explanations": [
+        {
+          "kind": "explicitMapping",
+          "path": [
+            "notes",
+            "ImpactDemo.notesValue()",
+            "App/Notes.swift"
+          ],
+          "reason": "Changed production source or dependency affects UI feature notes",
+          "revision": "head",
+          "test": "CheckoutUITests/NotesUI/launch()"
+        },
+        {
+          "kind": "dependency",
+          "path": [
+            "UnitTests.TitleTests.notes()",
+            "ImpactDemo.notesTitle()",
+            "ImpactDemo.send<A>(_:)",
+            "ImpactDemo.protocol witness for Feature.reduce() in conformance Notes",
+            "ImpactDemo.Feature.reduce()",
+            "ImpactDemo.protocol witness for Feature.value.getter in conformance Notes",
+            "ImpactDemo.Notes.value.getter",
+            "ImpactDemo.notesValue()"
+          ],
+          "reason": "Head compiler dependencies reach a surviving body with an unchanged declaration header",
+          "revision": "head",
+          "test": "UnitTests/TitleTests/notes()"
+        }
+      ],
+      "diagnostics": [
+        {
+          "code": "head_only_runtime_uncertainty",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "helperOrRuntimeEffect",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "App/Notes.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "ImpactDemo::functionDecl[attributeList[]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"notesValue\"):10:notesValue|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]|returnClause[arrow:2:->|identifierType[identifier(\"Int\"):3:Int]]]]"
+            ],
+            "firstBoundary": "Opaque head runtime dependency may reach the change; no base compiler evidence validates isolation for UnitTests/TitleTests/notes()",
+            "overlappingPositiveTests": [
+              "UnitTests/TitleTests/notes()"
+            ],
+            "path": [
+              "swift-testing:discovery:UnitTests"
+            ],
+            "requiredEvidence": "Resolve the first named producer/effect with complete compiler and historical source evidence. Formatting and supported source identity boundaries have separate scoped review declarations; neither grants general helper/runtime isolation.",
+            "resolution": "unsupported",
+            "scope": "diagnostic-tests",
+            "uncertaintyOnlyTests": [],
+            "validationFailures": []
+          },
+          "message": "Opaque head runtime dependency may reach the change; no base compiler evidence validates isolation for UnitTests/TitleTests/notes() Resolve the first named producer/effect with complete compiler and historical source evidence. Formatting and supported source identity boundaries have separate scoped review declarations; neither grants general helper/runtime isolation.",
+          "tests": [
+            "UnitTests/TitleTests/notes()"
+          ]
+        },
+        {
+          "code": "head_only_runtime_uncertainty",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "helperOrRuntimeEffect",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "App/Notes.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "ImpactDemo::functionDecl[attributeList[]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"notesValue\"):10:notesValue|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]|returnClause[arrow:2:->|identifierType[identifier(\"Int\"):3:Int]]]]"
+            ],
+            "firstBoundary": "Opaque head runtime dependency may reach the change; no base compiler evidence validates isolation for UnitTests/TitleTests/sharing()",
+            "overlappingPositiveTests": [],
+            "path": [
+              "swift-testing:discovery:UnitTests"
+            ],
+            "requiredEvidence": "Resolve the first named producer/effect with complete compiler and historical source evidence. Formatting and supported source identity boundaries have separate scoped review declarations; neither grants general helper/runtime isolation.",
+            "resolution": "unsupported",
+            "scope": "diagnostic-tests",
+            "uncertaintyOnlyTests": [
+              "UnitTests/TitleTests/sharing()"
+            ],
+            "validationFailures": []
+          },
+          "message": "Opaque head runtime dependency may reach the change; no base compiler evidence validates isolation for UnitTests/TitleTests/sharing() Resolve the first named producer/effect with complete compiler and historical source evidence. Formatting and supported source identity boundaries have separate scoped review declarations; neither grants general helper/runtime isolation.",
+          "tests": [
+            "UnitTests/TitleTests/sharing()"
+          ]
+        },
+        {
+          "code": "head_only_test_host",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "lifecycle",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "App/Notes.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "ImpactDemo::functionDecl[attributeList[]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"notesValue\"):10:notesValue|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]|returnClause[arrow:2:->|identifierType[identifier(\"Int\"):3:Int]]]]"
+            ],
+            "firstBoundary": "App-hosted or unresolved test runtime can execute changed production code outside explicit test roots: UnitTests",
+            "overlappingPositiveTests": [
+              "UnitTests/TitleTests/notes()"
+            ],
+            "path": [],
+            "requiredEvidence": "Resolve test host, setup/teardown and inherited lifecycle roots in the captured inventory. No supported helper formatting declaration overrides lifecycle effects.",
+            "resolution": "compilerEvidence",
+            "scope": "diagnostic-tests",
+            "uncertaintyOnlyTests": [
+              "UnitTests/TitleTests/sharing()"
+            ],
+            "validationFailures": []
+          },
+          "message": "App-hosted or unresolved test runtime can execute changed production code outside explicit test roots: UnitTests Resolve test host, setup/teardown and inherited lifecycle roots in the captured inventory. No supported helper formatting declaration overrides lifecycle effects.",
+          "tests": [
+            "UnitTests/TitleTests/notes()",
+            "UnitTests/TitleTests/sharing()"
+          ]
+        },
+        {
+          "code": "swift_testing_discovery_effects",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "discoveryEffects",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "App/Notes.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "ImpactDemo::functionDecl[attributeList[]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"notesValue\"):10:notesValue|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]|returnClause[arrow:2:->|identifierType[identifier(\"Int\"):3:Int]]]]"
+            ],
+            "firstBoundary": "Swift Testing discovery may execute unmodeled code before test filtering",
+            "overlappingPositiveTests": [
+              "CheckoutUITests/NotesUI/launch()",
+              "UnitTests/TitleTests/notes()"
+            ],
+            "path": [],
+            "requiredEvidence": "Establish the callees and cleanup effects of eager registration across the shared Swift Testing discovery scope.",
+            "resolution": "compilerEvidence",
+            "scope": "head-inventory",
+            "uncertaintyOnlyTests": [
+              "CheckoutUITests/SharingUI/launch()",
+              "UnitTests/TitleTests/sharing()"
+            ],
+            "validationFailures": []
+          },
+          "message": "Swift Testing discovery may execute unmodeled code before test filtering Establish the callees and cleanup effects of eager registration across the shared Swift Testing discovery scope.",
+          "tests": [
+            "CheckoutUITests/NotesUI/launch()",
+            "CheckoutUITests/SharingUI/launch()",
+            "UnitTests/TitleTests/notes()",
+            "UnitTests/TitleTests/sharing()"
+          ]
+        }
+      ],
+      "capturedHeadBuilds": 1,
+      "captureConsumptionModules": 3,
+      "baseCompilerBuilds": 0,
+      "compilerReplays": 0,
+      "verifyBuild": "{\n  \"buildArtifactID\" : \"7B062DB5-9B93-4436-846C-58FC30DFDB22\",\n  \"headRevision\" : \"0b0baf706086bfea833bd9b35353ad6e36b7e9fa\",\n  \"onlyTestingArguments\" : [\n    \"-only-testing:CheckoutUITests\\/NotesUI\\/launch()\",\n    \"-only-testing:CheckoutUITests\\/SharingUI\\/launch()\",\n    \"-only-testing:UnitTests\\/TitleTests\\/notes()\",\n    \"-only-testing:UnitTests\\/TitleTests\\/sharing()\"\n  ],\n  \"selectedTests\" : [\n    \"CheckoutUITests\\/NotesUI\\/launch()\",\n    \"CheckoutUITests\\/SharingUI\\/launch()\",\n    \"UnitTests\\/TitleTests\\/notes()\",\n    \"UnitTests\\/TitleTests\\/sharing()\"\n  ],\n  \"shouldRun\" : true,\n  \"xctestrun\" : \"\\/var\\/folders\\/1t\\/76_tgz5s4g912sj6w023t0wc0000gn\\/T\\/impact-generic-dispatch-4vgke5yo\\/direct\\/head-build\\/DerivedData\\/Build\\/Products\\/ImpactDemo_AllTests_iphonesimulator27.3-arm64.xctestrun\"\n}",
+      "graphSHA256": "b01537836456779203370e9801b0fdd88cfdb667ecfa55497619bbfabe503afc"
+    },
+    "notes": {
+      "base": "3a6d61cb54c0a3415fab552d64cc9b5e8cf0a512",
+      "head": "582d33974c17f398f66e6b15dcf701ce06617b53",
+      "sharingBody": "send(Notes())",
+      "retainedBundle": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-generic-dispatch-4vgke5yo/notes/head-build",
+      "selectedTests": [
+        "CheckoutUITests/NotesUI/launch()",
+        "CheckoutUITests/SharingUI/launch()",
+        "UnitTests/TitleTests/notes()",
+        "UnitTests/TitleTests/sharing()"
+      ],
+      "unitDependencies": [
+        "UnitTests/TitleTests/notes()",
+        "UnitTests/TitleTests/sharing()"
+      ],
+      "explicitMappings": [
+        "CheckoutUITests/NotesUI/launch()",
+        "CheckoutUITests/SharingUI/launch()"
+      ],
+      "explanations": [
+        {
+          "kind": "explicitMapping",
+          "path": [
+            "notes",
+            "ImpactDemo.notesValue()",
+            "App/Notes.swift"
+          ],
+          "reason": "Changed production source or dependency affects UI feature notes",
+          "revision": "head",
+          "test": "CheckoutUITests/NotesUI/launch()"
+        },
+        {
+          "kind": "explicitMapping",
+          "path": [
+            "sharing",
+            "ImpactDemo.sharingTitle()",
+            "ImpactDemo.send<A>(_:)",
+            "ImpactDemo.protocol witness for Feature.reduce() in conformance Notes",
+            "ImpactDemo.Feature.reduce()",
+            "ImpactDemo.protocol witness for Feature.value.getter in conformance Notes",
+            "ImpactDemo.Notes.value.getter",
+            "ImpactDemo.notesValue()",
+            "App/Notes.swift"
+          ],
+          "reason": "Changed production source or dependency affects UI feature sharing",
+          "revision": "head",
+          "test": "CheckoutUITests/SharingUI/launch()"
+        },
+        {
+          "kind": "dependency",
+          "path": [
+            "UnitTests.TitleTests.notes()",
+            "ImpactDemo.notesTitle()",
+            "ImpactDemo.send<A>(_:)",
+            "ImpactDemo.protocol witness for Feature.reduce() in conformance Notes",
+            "ImpactDemo.Feature.reduce()",
+            "ImpactDemo.protocol witness for Feature.value.getter in conformance Notes",
+            "ImpactDemo.Notes.value.getter",
+            "ImpactDemo.notesValue()"
+          ],
+          "reason": "Head compiler dependencies reach a surviving body with an unchanged declaration header",
+          "revision": "head",
+          "test": "UnitTests/TitleTests/notes()"
+        },
+        {
+          "kind": "dependency",
+          "path": [
+            "UnitTests.TitleTests.sharing()",
+            "ImpactDemo.sharingTitle()",
+            "ImpactDemo.send<A>(_:)",
+            "ImpactDemo.protocol witness for Feature.reduce() in conformance Notes",
+            "ImpactDemo.Feature.reduce()",
+            "ImpactDemo.protocol witness for Feature.value.getter in conformance Notes",
+            "ImpactDemo.Notes.value.getter",
+            "ImpactDemo.notesValue()"
+          ],
+          "reason": "Head compiler dependencies reach a surviving body with an unchanged declaration header",
+          "revision": "head",
+          "test": "UnitTests/TitleTests/sharing()"
+        }
+      ],
+      "diagnostics": [
+        {
+          "code": "head_only_runtime_uncertainty",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "helperOrRuntimeEffect",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "App/Notes.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "ImpactDemo::functionDecl[attributeList[]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"notesValue\"):10:notesValue|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]|returnClause[arrow:2:->|identifierType[identifier(\"Int\"):3:Int]]]]"
+            ],
+            "firstBoundary": "Opaque head runtime dependency may reach the change; no base compiler evidence validates isolation for UnitTests/TitleTests/notes()",
+            "overlappingPositiveTests": [
+              "UnitTests/TitleTests/notes()"
+            ],
+            "path": [
+              "swift-testing:discovery:UnitTests"
+            ],
+            "requiredEvidence": "Resolve the first named producer/effect with complete compiler and historical source evidence. Formatting and supported source identity boundaries have separate scoped review declarations; neither grants general helper/runtime isolation.",
+            "resolution": "unsupported",
+            "scope": "diagnostic-tests",
+            "uncertaintyOnlyTests": [],
+            "validationFailures": []
+          },
+          "message": "Opaque head runtime dependency may reach the change; no base compiler evidence validates isolation for UnitTests/TitleTests/notes() Resolve the first named producer/effect with complete compiler and historical source evidence. Formatting and supported source identity boundaries have separate scoped review declarations; neither grants general helper/runtime isolation.",
+          "tests": [
+            "UnitTests/TitleTests/notes()"
+          ]
+        },
+        {
+          "code": "head_only_runtime_uncertainty",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "helperOrRuntimeEffect",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "App/Notes.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "ImpactDemo::functionDecl[attributeList[]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"notesValue\"):10:notesValue|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]|returnClause[arrow:2:->|identifierType[identifier(\"Int\"):3:Int]]]]"
+            ],
+            "firstBoundary": "Opaque head runtime dependency may reach the change; no base compiler evidence validates isolation for UnitTests/TitleTests/sharing()",
+            "overlappingPositiveTests": [
+              "UnitTests/TitleTests/sharing()"
+            ],
+            "path": [
+              "swift-testing:discovery:UnitTests"
+            ],
+            "requiredEvidence": "Resolve the first named producer/effect with complete compiler and historical source evidence. Formatting and supported source identity boundaries have separate scoped review declarations; neither grants general helper/runtime isolation.",
+            "resolution": "unsupported",
+            "scope": "diagnostic-tests",
+            "uncertaintyOnlyTests": [],
+            "validationFailures": []
+          },
+          "message": "Opaque head runtime dependency may reach the change; no base compiler evidence validates isolation for UnitTests/TitleTests/sharing() Resolve the first named producer/effect with complete compiler and historical source evidence. Formatting and supported source identity boundaries have separate scoped review declarations; neither grants general helper/runtime isolation.",
+          "tests": [
+            "UnitTests/TitleTests/sharing()"
+          ]
+        },
+        {
+          "code": "head_only_test_host",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "lifecycle",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "App/Notes.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "ImpactDemo::functionDecl[attributeList[]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"notesValue\"):10:notesValue|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]|returnClause[arrow:2:->|identifierType[identifier(\"Int\"):3:Int]]]]"
+            ],
+            "firstBoundary": "App-hosted or unresolved test runtime can execute changed production code outside explicit test roots: UnitTests",
+            "overlappingPositiveTests": [
+              "UnitTests/TitleTests/notes()",
+              "UnitTests/TitleTests/sharing()"
+            ],
+            "path": [],
+            "requiredEvidence": "Resolve test host, setup/teardown and inherited lifecycle roots in the captured inventory. No supported helper formatting declaration overrides lifecycle effects.",
+            "resolution": "compilerEvidence",
+            "scope": "diagnostic-tests",
+            "uncertaintyOnlyTests": [],
+            "validationFailures": []
+          },
+          "message": "App-hosted or unresolved test runtime can execute changed production code outside explicit test roots: UnitTests Resolve test host, setup/teardown and inherited lifecycle roots in the captured inventory. No supported helper formatting declaration overrides lifecycle effects.",
+          "tests": [
+            "UnitTests/TitleTests/notes()",
+            "UnitTests/TitleTests/sharing()"
+          ]
+        },
+        {
+          "code": "swift_testing_discovery_effects",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "discoveryEffects",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "App/Notes.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "ImpactDemo::functionDecl[attributeList[]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"notesValue\"):10:notesValue|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]|returnClause[arrow:2:->|identifierType[identifier(\"Int\"):3:Int]]]]"
+            ],
+            "firstBoundary": "Swift Testing discovery may execute unmodeled code before test filtering",
+            "overlappingPositiveTests": [
+              "CheckoutUITests/NotesUI/launch()",
+              "CheckoutUITests/SharingUI/launch()",
+              "UnitTests/TitleTests/notes()",
+              "UnitTests/TitleTests/sharing()"
+            ],
+            "path": [],
+            "requiredEvidence": "Establish the callees and cleanup effects of eager registration across the shared Swift Testing discovery scope.",
+            "resolution": "compilerEvidence",
+            "scope": "head-inventory",
+            "uncertaintyOnlyTests": [],
+            "validationFailures": []
+          },
+          "message": "Swift Testing discovery may execute unmodeled code before test filtering Establish the callees and cleanup effects of eager registration across the shared Swift Testing discovery scope.",
+          "tests": [
+            "CheckoutUITests/NotesUI/launch()",
+            "CheckoutUITests/SharingUI/launch()",
+            "UnitTests/TitleTests/notes()",
+            "UnitTests/TitleTests/sharing()"
+          ]
+        }
+      ],
+      "capturedHeadBuilds": 1,
+      "captureConsumptionModules": 3,
+      "baseCompilerBuilds": 0,
+      "compilerReplays": 0,
+      "verifyBuild": "{\n  \"buildArtifactID\" : \"9FCEC941-0B1A-4299-9D6A-CAE6CE6F20DA\",\n  \"headRevision\" : \"582d33974c17f398f66e6b15dcf701ce06617b53\",\n  \"onlyTestingArguments\" : [\n    \"-only-testing:CheckoutUITests\\/NotesUI\\/launch()\",\n    \"-only-testing:CheckoutUITests\\/SharingUI\\/launch()\",\n    \"-only-testing:UnitTests\\/TitleTests\\/notes()\",\n    \"-only-testing:UnitTests\\/TitleTests\\/sharing()\"\n  ],\n  \"selectedTests\" : [\n    \"CheckoutUITests\\/NotesUI\\/launch()\",\n    \"CheckoutUITests\\/SharingUI\\/launch()\",\n    \"UnitTests\\/TitleTests\\/notes()\",\n    \"UnitTests\\/TitleTests\\/sharing()\"\n  ],\n  \"shouldRun\" : true,\n  \"xctestrun\" : \"\\/var\\/folders\\/1t\\/76_tgz5s4g912sj6w023t0wc0000gn\\/T\\/impact-generic-dispatch-4vgke5yo\\/notes\\/head-build\\/DerivedData\\/Build\\/Products\\/ImpactDemo_AllTests_iphonesimulator27.3-arm64.xctestrun\"\n}",
+      "graphSHA256": "f09f5a71f82f9686cc3e7e798e00a39a03801aa6a3b3a2a694eebe9d6c2afc4c"
+    },
+    "unknown": {
+      "base": "7b4d01af3d8991deac73872a52c7103c6e0fb9dd",
+      "head": "3d21c11cec7438790a9aa30f0775ae371019e617",
+      "sharingBody": "unknown(Sharing())",
+      "retainedBundle": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-generic-dispatch-4vgke5yo/unknown/head-build",
+      "selectedTests": [
+        "CheckoutUITests/NotesUI/launch()",
+        "CheckoutUITests/SharingUI/launch()",
+        "UnitTests/TitleTests/notes()",
+        "UnitTests/TitleTests/sharing()"
+      ],
+      "unitDependencies": [
+        "UnitTests/TitleTests/notes()",
+        "UnitTests/TitleTests/sharing()"
+      ],
+      "explicitMappings": [
+        "CheckoutUITests/NotesUI/launch()",
+        "CheckoutUITests/SharingUI/launch()"
+      ],
+      "explanations": [
+        {
+          "kind": "explicitMapping",
+          "path": [
+            "notes",
+            "ImpactDemo.notesValue()",
+            "App/Notes.swift"
+          ],
+          "reason": "Changed production source or dependency affects UI feature notes",
+          "revision": "head",
+          "test": "CheckoutUITests/NotesUI/launch()"
+        },
+        {
+          "kind": "explicitMapping",
+          "path": [
+            "sharing",
+            "ImpactDemo.sharingTitle()",
+            "ImpactDemo.unknown(_:)",
+            "ImpactDemo.send<A>(_:)",
+            "ImpactDemo.protocol witness for Feature.reduce() in conformance Notes",
+            "ImpactDemo.Feature.reduce()",
+            "ImpactDemo.protocol witness for Feature.value.getter in conformance Notes",
+            "ImpactDemo.Notes.value.getter",
+            "ImpactDemo.notesValue()",
+            "App/Notes.swift"
+          ],
+          "reason": "Possible dependency through an unbound generic receiver affects UI feature sharing",
+          "revision": "head",
+          "test": "CheckoutUITests/SharingUI/launch()"
+        },
+        {
+          "kind": "dependency",
+          "path": [
+            "UnitTests.TitleTests.notes()",
+            "ImpactDemo.notesTitle()",
+            "ImpactDemo.send<A>(_:)",
+            "ImpactDemo.protocol witness for Feature.reduce() in conformance Notes",
+            "ImpactDemo.Feature.reduce()",
+            "ImpactDemo.protocol witness for Feature.value.getter in conformance Notes",
+            "ImpactDemo.Notes.value.getter",
+            "ImpactDemo.notesValue()"
+          ],
+          "reason": "Head compiler dependencies reach a surviving body with an unchanged declaration header",
+          "revision": "head",
+          "test": "UnitTests/TitleTests/notes()"
+        },
+        {
+          "kind": "dependency",
+          "path": [
+            "UnitTests.TitleTests.sharing()",
+            "ImpactDemo.sharingTitle()",
+            "ImpactDemo.unknown(_:)",
+            "ImpactDemo.send<A>(_:)",
+            "ImpactDemo.protocol witness for Feature.reduce() in conformance Notes",
+            "ImpactDemo.Feature.reduce()",
+            "ImpactDemo.protocol witness for Feature.value.getter in conformance Notes",
+            "ImpactDemo.Notes.value.getter",
+            "ImpactDemo.notesValue()"
+          ],
+          "reason": "Possible head compiler dependency through an unbound generic receiver",
+          "revision": "head",
+          "test": "UnitTests/TitleTests/sharing()"
+        }
+      ],
+      "diagnostics": [
+        {
+          "code": "head_only_runtime_uncertainty",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "helperOrRuntimeEffect",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "App/Notes.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "ImpactDemo::functionDecl[attributeList[]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"notesValue\"):10:notesValue|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]|returnClause[arrow:2:->|identifierType[identifier(\"Int\"):3:Int]]]]"
+            ],
+            "firstBoundary": "Opaque head runtime dependency may reach the change; no base compiler evidence validates isolation for UnitTests/TitleTests/notes()",
+            "overlappingPositiveTests": [
+              "UnitTests/TitleTests/notes()"
+            ],
+            "path": [
+              "swift-testing:discovery:UnitTests"
+            ],
+            "requiredEvidence": "Resolve the first named producer/effect with complete compiler and historical source evidence. Formatting and supported source identity boundaries have separate scoped review declarations; neither grants general helper/runtime isolation.",
+            "resolution": "unsupported",
+            "scope": "diagnostic-tests",
+            "uncertaintyOnlyTests": [],
+            "validationFailures": []
+          },
+          "message": "Opaque head runtime dependency may reach the change; no base compiler evidence validates isolation for UnitTests/TitleTests/notes() Resolve the first named producer/effect with complete compiler and historical source evidence. Formatting and supported source identity boundaries have separate scoped review declarations; neither grants general helper/runtime isolation.",
+          "tests": [
+            "UnitTests/TitleTests/notes()"
+          ]
+        },
+        {
+          "code": "head_only_runtime_uncertainty",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "helperOrRuntimeEffect",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "App/Notes.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "ImpactDemo::functionDecl[attributeList[]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"notesValue\"):10:notesValue|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]|returnClause[arrow:2:->|identifierType[identifier(\"Int\"):3:Int]]]]"
+            ],
+            "firstBoundary": "Opaque head runtime dependency may reach the change; no base compiler evidence validates isolation for UnitTests/TitleTests/sharing()",
+            "overlappingPositiveTests": [
+              "UnitTests/TitleTests/sharing()"
+            ],
+            "path": [
+              "swift-testing:discovery:UnitTests"
+            ],
+            "requiredEvidence": "Resolve the first named producer/effect with complete compiler and historical source evidence. Formatting and supported source identity boundaries have separate scoped review declarations; neither grants general helper/runtime isolation.",
+            "resolution": "unsupported",
+            "scope": "diagnostic-tests",
+            "uncertaintyOnlyTests": [],
+            "validationFailures": []
+          },
+          "message": "Opaque head runtime dependency may reach the change; no base compiler evidence validates isolation for UnitTests/TitleTests/sharing() Resolve the first named producer/effect with complete compiler and historical source evidence. Formatting and supported source identity boundaries have separate scoped review declarations; neither grants general helper/runtime isolation.",
+          "tests": [
+            "UnitTests/TitleTests/sharing()"
+          ]
+        },
+        {
+          "code": "head_only_test_host",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "lifecycle",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "App/Notes.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "ImpactDemo::functionDecl[attributeList[]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"notesValue\"):10:notesValue|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]|returnClause[arrow:2:->|identifierType[identifier(\"Int\"):3:Int]]]]"
+            ],
+            "firstBoundary": "App-hosted or unresolved test runtime can execute changed production code outside explicit test roots: UnitTests",
+            "overlappingPositiveTests": [
+              "UnitTests/TitleTests/notes()",
+              "UnitTests/TitleTests/sharing()"
+            ],
+            "path": [],
+            "requiredEvidence": "Resolve test host, setup/teardown and inherited lifecycle roots in the captured inventory. No supported helper formatting declaration overrides lifecycle effects.",
+            "resolution": "compilerEvidence",
+            "scope": "diagnostic-tests",
+            "uncertaintyOnlyTests": [],
+            "validationFailures": []
+          },
+          "message": "App-hosted or unresolved test runtime can execute changed production code outside explicit test roots: UnitTests Resolve test host, setup/teardown and inherited lifecycle roots in the captured inventory. No supported helper formatting declaration overrides lifecycle effects.",
+          "tests": [
+            "UnitTests/TitleTests/notes()",
+            "UnitTests/TitleTests/sharing()"
+          ]
+        },
+        {
+          "code": "swift_testing_discovery_effects",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "discoveryEffects",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "App/Notes.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "ImpactDemo::functionDecl[attributeList[]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"notesValue\"):10:notesValue|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]|returnClause[arrow:2:->|identifierType[identifier(\"Int\"):3:Int]]]]"
+            ],
+            "firstBoundary": "Swift Testing discovery may execute unmodeled code before test filtering",
+            "overlappingPositiveTests": [
+              "CheckoutUITests/NotesUI/launch()",
+              "CheckoutUITests/SharingUI/launch()",
+              "UnitTests/TitleTests/notes()",
+              "UnitTests/TitleTests/sharing()"
+            ],
+            "path": [],
+            "requiredEvidence": "Establish the callees and cleanup effects of eager registration across the shared Swift Testing discovery scope.",
+            "resolution": "compilerEvidence",
+            "scope": "head-inventory",
+            "uncertaintyOnlyTests": [],
+            "validationFailures": []
+          },
+          "message": "Swift Testing discovery may execute unmodeled code before test filtering Establish the callees and cleanup effects of eager registration across the shared Swift Testing discovery scope.",
+          "tests": [
+            "CheckoutUITests/NotesUI/launch()",
+            "CheckoutUITests/SharingUI/launch()",
+            "UnitTests/TitleTests/notes()",
+            "UnitTests/TitleTests/sharing()"
+          ]
+        }
+      ],
+      "capturedHeadBuilds": 1,
+      "captureConsumptionModules": 3,
+      "baseCompilerBuilds": 0,
+      "compilerReplays": 0,
+      "verifyBuild": "{\n  \"buildArtifactID\" : \"0C25FA33-8F51-4B66-8BC5-B571F4DD8D68\",\n  \"headRevision\" : \"3d21c11cec7438790a9aa30f0775ae371019e617\",\n  \"onlyTestingArguments\" : [\n    \"-only-testing:CheckoutUITests\\/NotesUI\\/launch()\",\n    \"-only-testing:CheckoutUITests\\/SharingUI\\/launch()\",\n    \"-only-testing:UnitTests\\/TitleTests\\/notes()\",\n    \"-only-testing:UnitTests\\/TitleTests\\/sharing()\"\n  ],\n  \"selectedTests\" : [\n    \"CheckoutUITests\\/NotesUI\\/launch()\",\n    \"CheckoutUITests\\/SharingUI\\/launch()\",\n    \"UnitTests\\/TitleTests\\/notes()\",\n    \"UnitTests\\/TitleTests\\/sharing()\"\n  ],\n  \"shouldRun\" : true,\n  \"xctestrun\" : \"\\/var\\/folders\\/1t\\/76_tgz5s4g912sj6w023t0wc0000gn\\/T\\/impact-generic-dispatch-4vgke5yo\\/unknown\\/head-build\\/DerivedData\\/Build\\/Products\\/ImpactDemo_AllTests_iphonesimulator27.3-arm64.xctestrun\"\n}",
+      "graphSHA256": "b8b4784c12a0ac1557e1996e13551b80129c7e000f6a7a61c5d391eaf158f002"
+    }
+  }
+}

@@ -54,9 +54,13 @@ public enum SILParser {
     /// parameters/results (Array<Element>) do not declare generic parameters.
     /// Unknown/truncated syntax disables concrete narrowing for this function.
     static func genericParameters(in header: String) -> Set<String>? {
+        genericParameterOrder(in: header).map(Set.init)
+    }
+
+    static func genericParameterOrder(in header: String) -> [String]? {
         guard let marker = header.range(of: ": $") else { return nil }
         var cursor = marker.upperBound
-        var names = Set<String>()
+        var names: [String] = []
         func skipWhitespace() {
             while cursor < header.endIndex, header[cursor].isWhitespace { cursor = header.index(after: cursor) }
         }
@@ -112,7 +116,8 @@ public enum SILParser {
                     if name.hasPrefix("each ") { name = String(name.dropFirst(5)) }
                     name = name.components(separatedBy: ":")[0].trimmingCharacters(in: .whitespaces)
                     guard !name.isEmpty, name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) else { return nil }
-                    names.insert(name)
+                    guard !names.contains(name) else { return nil }
+                    names.append(name)
                 }
             case "(": return names
             default: return nil
@@ -171,6 +176,7 @@ public enum SILParser {
             for (caller, allocations) in allocationsReleased {
                 for allocation in allocations {
                     if let ids = deallocators[allocation], ids.count == 1, let id = ids.first {
+                        bound[caller]?.genericDispatch = nil
                         bound[caller]?.dependencies.insert(id)
                         bound[caller]?.swiftTestingDiscoveryReferences?.insert(id)
                     }
@@ -191,6 +197,7 @@ public enum SILParser {
         var testingFactoryLines: [String]?
         var taskLocalImmutableStorage = Set<String>()
         var testingRuntimeLines: [String]?
+        var genericDispatch: SILGenericDispatch.Builder?
         var pendingName = ""
         var pendingLocation: SourceRegion?
         var locations: [String: ClosedRange<Int>] = [:]
@@ -304,6 +311,7 @@ public enum SILParser {
                     current = FunctionNode(id: match[0], module: module, name: pendingName.isEmpty ? match[0] : pendingName)
                     testingFactoryLines = line.hasSuffix("-> @out Test {") ? [] : nil
                     testingRuntimeLines = [line]
+                    genericDispatch = SILGenericDispatch.Builder(header: line, module: module)
                     current!.captureModules = [module]
                     current!.fileOperandCallees = []
                     current!.dynamicCallSignatures = []
@@ -354,6 +362,7 @@ public enum SILParser {
                     }
                     if let witnessType {
                         tables[key + "@witness:" + witnessType, default: []].insert(match[1])
+                        tables[SILGenericDispatch.witnessPrefix + module + ":" + key + "@witness:" + witnessType, default: []].insert(match[1])
                         if key == "Trait.scopeProvider", let associatedScope {
                             tables[SILModule.scopeProviderPrefix + match[1], default: []].insert(associatedScope)
                         }
@@ -381,6 +390,7 @@ public enum SILParser {
                     current!.swiftTestingFormattingRequirements = formattingRequirements
                 }
                 current!.compilerReferences = current!.dependencies
+                current!.genericDispatch = genericDispatch?.finish()
                 current!.swiftTestingTaskLocal = testingRuntimeLines.flatMap { SwiftTestingTaskLocalProof.analyze($0, immutable: taskLocalImmutableStorage) }
                 current!.swiftTestingScopeFlow = testingRuntimeLines.flatMap(SwiftTestingRuntimeProof.scopeFlow)
                 current!.swiftTestingRuntimeBody = testingRuntimeLines.flatMap(SwiftTestingRuntimeProof.analyze)
@@ -409,6 +419,7 @@ public enum SILParser {
             }
             if let found = location(line) { addLocation(found) }
             if line.hasPrefix("//") { return }
+            genericDispatch?.consume(line)
             if current!.hasModeledDiscoveryInstructions == true,
                !SwiftTestingDiscoveryEffects.models(line, directReferences: directReferences, nilActors: &nilActorValues) {
                 current!.hasModeledDiscoveryInstructions = nil

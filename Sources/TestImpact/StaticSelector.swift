@@ -108,7 +108,8 @@ public enum StaticSelector {
                     selected.insert(test)
                     reached.insert(path.last!)
                     explanations.append(TestExplanation(
-                        test: test, reason: "Depends on a changed function", revision: label,
+                        test: test, reason: SILGenericDispatch.hasUnboundReceiver(on: path, in: graph)
+                            ? "May depend on a changed function through an unbound generic receiver" : "Depends on a changed function", revision: label,
                         path: path.map { graph.functions[$0].map { $0.module + "." + $0.name } ?? $0 }
                     ))
                 }

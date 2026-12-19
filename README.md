@@ -1002,8 +1002,13 @@ invocation per module and supported Xcode SwiftDriver formats.
 
 Concrete witness dispatch keeps the receiver's conformance (for example,
 `UIApplication.State` equality), avoiding unrelated equality implementations.
-Generic, existential and unsupported receiver forms remain conservative. Missing
-concrete witness tables produce explicit unresolved-dependency handling.
+Direct generic calls with complete SIL use evidence preserve atomic concrete
+substitutions through project generic helpers and default protocol implementations.
+For example, `send(Sharing())` does not gain a Notes dependency merely because both
+types conform to the same protocol. Unknown, existential, escaped and unsupported
+receiver forms remain conservative. Missing concrete witness tables produce
+explicit unresolved-dependency handling. See [the generic dispatch controls and
+limits](Documentation/GenericDispatchContexts.md).
 
 Source snapshots distinguish project type declarations from extensions of imported
 types. An `extension XCTestCase` helper owns that member, not unrelated framework
