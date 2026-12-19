@@ -386,7 +386,7 @@ extension XcodeAnalysis {
             guard !decoded.isEmpty else { throw ImpactError("Cannot cache empty build settings.") }
             let normalized = try XcodeGraphCache.normalizedSettings(settings, workspace: workspace, aliases: keepBuild ? retained.map { [$0] } ?? [] : [])
             var identity = context
-            identity["schema"] = "xcode-analysis-cache-1/graph-10-generic-dispatch-6-inline-5-helper-contract-12-testing-records-42"
+            identity["schema"] = "xcode-analysis-cache-1/graph-11-generic-dispatch-7-inline-5-helper-contract-12-testing-records-42"
             identity["sourceParserVersion"] = String(SwiftSourceSnapshot.currentParserVersion)
             identity["repository"] = XcodeGraphCache.digest(Data(repository.utf8))
             identity["revision"] = revision

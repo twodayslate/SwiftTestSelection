@@ -6,7 +6,7 @@ import Foundation
 /// body. The ordinary body remains available for unknown and escaped calls.
 enum SILGenericDispatch {
     static let witnessPrefix = "@generic-witness:"
-    static let proofVersion = 5
+    static let proofVersion = 6
 
     static func baseProtocolKey(module: String, receiver: String, derived: String) -> String {
         "@generic-base:\(module):\(receiver):\(derived)"
@@ -27,7 +27,7 @@ enum SILGenericDispatch {
         /// Nil predates dispatch binding or edge provenance capture.
         var unresolvedTargets: Set<String>? = nil
 
-        /// Versions 2 through 4 recorded the same broad witness edges. They can still
+        /// Earlier versions from 2 onward recorded the same broad witness edges. They can still
         /// explain uncertainty, though only current evidence can narrow calls.
         var supportsDispatchEdges: Bool { (2...proofVersion).contains(version) }
     }
@@ -68,8 +68,7 @@ enum SILGenericDispatch {
         var origins: [String: String] = [:]
         private var layout: MethodLayout?
         private var entry: [String]?
-        private var awaitingReceiverLoad = false
-        private var loadedReceiver: String?
+        private var pendingReceiver: ReceiverOperand?
         private var references: [String: Reference] = [:]
         var opaqueSymbols = Set<String>()
         var witnesses: [String: Set<String>] = [:]
@@ -97,37 +96,28 @@ enum SILGenericDispatch {
             if let layout, line.hasPrefix("bb0(") {
                 guard entry == nil else { complete = false; return }
                 entry = layout.entryOperands(line)
-                if let binder = layout.binder, entry != nil { parameterOperands[binder] = layout.selfIndex }
-                awaitingReceiverLoad = layout.binder == nil && entry != nil
-                if entry == nil { self.layout = nil }
+                guard let entry else { self.layout = nil; return }
+                if let binder = layout.binder { parameterOperands[binder] = layout.selfIndex }
+                else { pendingReceiver = ReceiverOperand(value: entry[layout.selfIndex], convention: layout.receiverConvention) }
                 return
             }
             if line.hasPrefix("//") || line.hasPrefix("[") || line.hasPrefix("debug_value") { return }
-            if awaitingReceiverLoad {
-                awaitingReceiverLoad = false
-                // A class-constrained default takes the reference stored at the
-                // witness's self address. Only accept a direct entry-block load.
-                if let layout, let entry, let fields = Pattern.groups(load, in: line),
-                   fields[1] == entry[layout.selfIndex], !entry.contains(fields[0]) {
-                    let instruction = "\(fields[0]) = load \(fields[1])"
-                    let text = line.trimmingCharacters(in: .whitespaces)
-                    if text == instruction || text == instruction + " : $*" + layout.receiver {
-                        loadedReceiver = fields[0]
-                    }
-                }
-            }
-            if line.hasPrefix("bb") { return }
             if let fields = Pattern.groups(reference, in: line) {
                 var ref = Reference(symbol: fields[1])
                 if let layout, layout.binder == nil, let entry, let method = MethodLayout(declaration: line),
-                   let operands = method.forwardedOperands(from: layout, entry: entry, loadedReceiver: loadedReceiver),
+                   let operands = method.forwardedOperands(from: layout, entry: entry, receiver: pendingReceiver),
                    let canonical = method.canonicalType {
                     let apply = "apply \(fields[0])<\(layout.receiver)>(\(operands.joined(separator: ", "))) : $\(method.type)"
                     ref.forwarding = (apply, canonical)
                 }
+                pendingReceiver = nil
                 references[fields[0]] = ref
                 return
             }
+            if let receiver = pendingReceiver, let layout, let entry {
+                pendingReceiver = receiver.adapted(by: line, type: layout.receiver, entry: entry)
+            }
+            if line.hasPrefix("bb") { return }
             if let fields = Pattern.groups(resultCall, in: line), let callee = references[fields[1]]?.symbol {
                 origins[fields[0]] = callee
             } else if let fields = Pattern.groups(store, in: line) {
@@ -195,6 +185,31 @@ enum SILGenericDispatch {
         }
     }
 
+    /// Only a direct load of self and a retain of that same reference can
+    /// prepare a class receiver before the method reference. Any other
+    /// instruction ends this proof, without affecting ordinary origin tracking.
+    private struct ReceiverOperand {
+        let value: String
+        let convention: String
+
+        func adapted(by line: String, type: String, entry: [String]) -> Self? {
+            let instruction = line.trimmingCharacters(in: .whitespaces)
+            switch convention {
+            case "@in_guaranteed":
+                guard let fields = Pattern.groups(load, in: instruction), fields[1] == value,
+                      !entry.contains(fields[0]) else { return nil }
+                let expected = "\(fields[0]) = load \(value)"
+                guard instruction == expected || instruction == expected + " : $*" + type else { return nil }
+                return Self(value: fields[0], convention: "@guaranteed")
+            case "@guaranteed":
+                let expected = "strong_retain \(value)"
+                guard instruction == expected || instruction == expected + " : $" + type else { return nil }
+                return Self(value: value, convention: "@owned")
+            default: return nil
+            }
+        }
+    }
+
     /// A non-generic witness thunk and the single-Self method it forwards to.
     /// SIL lowers a single indirect result before the formal parameters. Only
     /// the final formal of these two conventions can supply the receiver.
@@ -203,7 +218,8 @@ enum SILGenericDispatch {
         private static let method = try! NSRegularExpression(pattern: #"^@convention\(method\) <(Self|τ_0_0) where (.+)> \(([^()]*)\) -> (.+)$"#)
         private static let constraint = try! NSRegularExpression(pattern: #"^(\w+)((?:\.\w+)*) (:|==) (\S.*)$"#)
         private static let emptyTypeArgument = try! NSRegularExpression(pattern: #"[<,(]\s*,|[<,]\s*[>)]"#)
-        private static let entryArgument = try! NSRegularExpression(pattern: #"^(%\w+) : \$(.+)$"#)
+        private static let bound = try! NSRegularExpression(pattern: #"^(?:~\w+|\w+(?:\.\w+)*(?:<.+>)?)$"#)
+        private static let entryArgument = try! NSRegularExpression(pattern: #"^(%\w+) : (?:@noImplicitCopy (?:@_eagerMove )?)?\$(.+)$"#)
         private static let operand = try! NSRegularExpression(pattern: #"^(?:(@\w+) )?(\w+(?:\.\w+)*)(?:<(\w+(?:\.\w+)*)>)?$"#)
 
         private struct Operand {
@@ -230,6 +246,7 @@ enum SILGenericDispatch {
         private let inputs: [Operand]
         private let result: Operand
         var receiver: String { inputs[inputs.count - 1].type }
+        var receiverConvention: String { inputs[inputs.count - 1].convention }
         var selfIndex: Int { inputs.count - 1 + (result.convention == "@out" ? 1 : 0) }
 
         // SIL references use canonical generic names even when the definition
@@ -255,14 +272,16 @@ enum SILGenericDispatch {
                 var protocols = [String]()
                 for clause in constraints {
                     guard let parts = Pattern.groups(Self.constraint, in: clause.trimmingCharacters(in: .whitespaces)),
-                          parts[0] == method[0] else { return nil }
+                          parts[0] == method[0], Pattern.groups(Self.emptyTypeArgument, in: parts[3]) == nil else { return nil }
                     if parts[2] == ":" {
-                        guard nominal(parts[3]) else { return nil }
-                        if parts[1].isEmpty { protocols.append(parts[3]) }
+                        // Superclass specializations and suppressed constraints
+                        // (e.g. ~Copyable) stay in the type but cannot prove a protocol.
+                        guard Pattern.groups(Self.bound, in: parts[3]) != nil else { return nil }
+                        if parts[1].isEmpty, nominal(parts[3]) { protocols.append(parts[3]) }
                     } else {
                         // The balanced right-hand side is opaque. Compare it verbatim
                         // in the canonical signature, including labels and nested types.
-                        guard !parts[1].isEmpty, Pattern.groups(Self.emptyTypeArgument, in: parts[3]) == nil else { return nil }
+                        guard !parts[1].isEmpty else { return nil }
                     }
                 }
                 guard !protocols.isEmpty else { return nil }
@@ -293,14 +312,15 @@ enum SILGenericDispatch {
             return Set(values).count == values.count ? values : nil
         }
 
-        func forwardedOperands(from thunk: MethodLayout, entry: [String], loadedReceiver: String?) -> [String]? {
-            guard let binder, inputs.count == thunk.inputs.count,
-                  let formalSelf = inputs.last, let actualSelf = thunk.inputs.last else { return nil }
+        func forwardedOperands(from thunk: MethodLayout, entry: [String], receiver: ReceiverOperand?) -> [String]? {
+            guard let binder, inputs.count == thunk.inputs.count else { return nil }
             var operands = entry
-            if formalSelf.convention != actualSelf.convention {
-                guard formalSelf.convention == "@guaranteed", actualSelf.convention == "@in_guaranteed",
-                      let loadedReceiver else { return nil }
-                operands[thunk.selfIndex] = loadedReceiver
+            if receiverConvention != thunk.receiverConvention {
+                // An owned reference may be borrowed directly. Passing a
+                // borrowed reference as owned requires the matching retain.
+                guard let receiver, receiver.convention == receiverConvention ||
+                    (receiver.convention == "@owned" && receiverConvention == "@guaranteed") else { return nil }
+                operands[thunk.selfIndex] = receiver.value
             }
             // Associated types may lower to a concrete type, but must keep the
             // same passing convention. They never supply a receiver identity.

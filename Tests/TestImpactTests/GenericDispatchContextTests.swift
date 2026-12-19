@@ -46,14 +46,41 @@ func genericDispatchThroughParentDefaultWitness(scenario: String) throws {
     """)
 }
 
-@Test(.serialized, arguments: ["AnyObject", "Base"], ["separate", "notes"])
+@Test(.serialized, arguments: ["AnyObject", "Base", "GenericBase<Int>"], ["separate", "notes"])
 func genericDispatchThroughClassConstrainedWitness(constraint: String, scenario: String) throws {
     try verifyCompiledGenericDispatch(scenario: scenario, common: """
     class Base {}
+    class GenericBase<T> {}
     protocol Feature { var value: Int { get }; func reduce() -> Int }
     extension Feature where Self: \(constraint) { func reduce() -> Int { value } }
     func send<R: Feature>(_ feature: R) -> Int { feature.reduce() }
-    """, conformances: constraint == "Base" ? "Base, Feature" : "Feature", isClass: true)
+    """, conformances: constraint == "AnyObject" ? "Feature" : "\(constraint), Feature", isClass: true)
+}
+
+@Test(.serialized, arguments: ["separate", "notes"])
+func genericDispatchThroughAdditionalBounds(scenario: String) throws {
+    try verifyCompiledGenericDispatch(scenario: scenario, common: """
+    class Base<T> {}
+    class Sub: Base<Int> {}
+    protocol Feature: ~Copyable { associatedtype Kind = Sub; var value: Int { get }; func reduce() -> Int }
+    extension Feature where Self: ~Copyable, Kind: Base<Int> { func reduce() -> Int { value } }
+    func send<R: Feature>(_ feature: R) -> Int { feature.reduce() }
+    """)
+}
+
+@Test(.serialized, arguments: ["borrowing", "consuming", "borrowOwned", "retainBorrowed", "loadAndRetain"],
+      ["separate", "notes"])
+func genericDispatchThroughOwnershipWitness(layout: String, scenario: String) throws {
+    let classBound = !["borrowing", "loadAndRetain"].contains(layout)
+    let requirement = ["consuming", "borrowOwned"].contains(layout) ? "consuming " : ""
+    let implementation = layout == "borrowing" ? "borrowing " : layout == "borrowOwned" ? "" : "consuming "
+    try verifyCompiledGenericDispatch(scenario: scenario, common: """
+    protocol Feature\(classBound ? ": AnyObject" : "") { var value: Int { get }; \(requirement)func reduce() -> Int }
+    extension Feature\(layout == "loadAndRetain" ? " where Self: AnyObject" : "") {
+        \(implementation)func reduce() -> Int { value }
+    }
+    func send<R: Feature>(_ feature: R) -> Int { feature.reduce() }
+    """, isClass: layout != "borrowing")
 }
 
 @Test(.serialized, arguments: ["separate", "notes", "missingRefinement", "differentConstraint"])
@@ -159,6 +186,32 @@ func genericDispatchThroughAssociatedReducerWitness(scenario: String) throws {
     """, module: "Fixture", sourceRoot: FileManager.default.temporaryDirectory)
     let key = SILGenericDispatch.baseProtocolKey(module: "Fixture", receiver: "Sharing", derived: "Child")
     #expect(parsed.dispatchTargets[key] == ["Feature"])
+}
+
+@Test func genericDispatchValidatesOwnershipEvidence() {
+    func forwarded(_ instructions: [String], receiver: String = "%7", annotation: String = "",
+                   constraint: String = "Self : Feature") -> Bool {
+        let header = "sil private [thunk] @witness : $@convention(witness_method: Feature) (Sharing, @guaranteed Sharing) -> Int {"
+        let method = "@convention(method) <Self where \(constraint)> (Sharing, @owned Self) -> Int"
+        var builder = SILGenericDispatch.Builder(header: header, module: "Fixture")
+        builder.consume("bb0(%4 : $Sharing, %7 : \(annotation)$Sharing):")
+        for line in instructions { builder.consume(line) }
+        builder.consume("%8 = function_ref @reduce : $\(method)")
+        builder.consume("%9 = apply %8<Sharing>(%4, \(receiver)) : $\(method)")
+        return builder.finish()?.calls["reduce"]?.first?.origins[1] == "@witness-self"
+    }
+    let retain = ["strong_retain %7"]
+    #expect(forwarded(retain))
+    #expect(forwarded(["strong_retain %7 : $Sharing"]))
+    #expect(!forwarded([]))
+    #expect(!forwarded(["strong_retain %4"]))
+    #expect(!forwarded(["strong_retain %7 : $Notes"]))
+    #expect(!forwarded(["strong_retain %7", "strong_release %7"]))
+    #expect(!forwarded(retain, receiver: "%4"))
+    #expect(!forwarded(retain, annotation: "@unknown "))
+    #expect(!forwarded(retain, constraint: "Self : ~Copyable"))
+    #expect(!forwarded(retain, constraint: "Self : Base<Int>"))
+    #expect(!forwarded(retain, constraint: "Self : Feature, Self : Base<>"))
 }
 
 @Test func genericDispatchAuthenticatesWitnessForwarding() throws {

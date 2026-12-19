@@ -40,10 +40,16 @@ single `@out` result adds a leading address to both the entry block and the
 address, state address, action and receiver in that order. The parser checks the
 typed entry arguments and requires the witness to forward those values in order
 to a direct method reference with the concrete receiver substitution.
+The SIL entry annotations `@noImplicitCopy` and `@noImplicitCopy @_eagerMove`
+preserve the operand's type and position.
+
 For a class-constrained default, Swift can load the reference from an
 `@in_guaranteed` receiver address and pass it as `@guaranteed` self. This requires
 a plain load as the first instruction in the entry block and the exact loaded
-value in the final operand slot. The load never establishes identity for other calls.
+value in the final operand slot. A default may borrow an `@owned` reference
+directly. A consuming default needs a `strong_retain` on the exact borrowed
+reference, including when the witness first loads it from the receiver address.
+These steps apply only to the following method reference.
 The reference, call and captured method definition must agree on the method type,
 including the passing conventions. Associated types can occupy argument and result
 slots without providing a receiver identity. Reordered arguments, multiple
@@ -51,7 +57,9 @@ indirect results and unsupported layouts keep the generic body reachable.
 
 A constrained default keeps all of its protocol and same-type requirements in
 the signature comparison. A comma inside a tuple or a nested type such as
-`Dictionary<String, Array<Int>>` stays within that requirement. Only direct
+`Dictionary<String, Array<Int>>` stays within that requirement. Generic
+superclass bounds such as `Self: Base<Int>` and suppressed constraints such as
+`Self: ~Copyable` participate in signature comparison. Only direct nominal
 constraints on `Self` can identify the receiver's protocol.
 
 If `Child` refines `Feature`, either protocol's extension can supply the default
@@ -83,7 +91,7 @@ cycles. An independent confirmed match takes precedence and supplies its own
 explanation path, regardless of feature order.
 Missing older evidence cannot always identify the uncertainty more precisely.
 JSON and compact archives preserve the optional evidence. Earlier proof versions
-disable narrowing. Proof versions 2 through 4 retain their recorded unresolved edges.
+disable narrowing. Proof versions 2 through 5 retain their recorded unresolved edges.
 Compiler-fragment and revision cache identities advance with the new proof.
 
 ## Validation
@@ -116,6 +124,8 @@ wrapper, swapped addresses, mismatched conventions and escaped method references
 The constrained and refining protocol controls also check nested same-type
 requirements, class receiver loads, parent and child defaults, multi-level
 refinement, missing conformance records and mismatched constraints.
+Ownership controls cover explicit borrowing and consuming methods, a borrowed
+reference passed to a consuming default, and missing or mismatched retains.
 
 The native reproduction uses app-hosted Swift Testing unit tests and two separate
 `@MainActor` Swift Testing UI suites which launch and terminate the app. Only
