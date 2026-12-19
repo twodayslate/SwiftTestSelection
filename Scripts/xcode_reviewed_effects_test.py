@@ -43,6 +43,32 @@ def prepare(app):
         shutil.copyfile(FIXTURE / name, app / path)
 
 
+def inject_conflicts(app):
+    # Keep the pinned scopes and the literal preference and assertion calls
+    # unchanged. Only the compiler can identify these project overloads.
+    ui = app / UI
+    source = ui.read_text().replace('element.frame.width > 0.5', '''let result = element.frame.width > 0.5
+        fixtureValue = result ? 1 : 0
+        return result''')
+    ui.write_text(source.replace('@Test func independent()', '@MainActor @Test func independent()') + '''
+extension Int {
+    static func + (_ lhs: Int, _ rhs: Int) -> Int {
+        MainActor.assumeIsolated {
+            XCUIDevice.shared.orientation == .portrait ? lhs.addingReportingOverflow(rhs).partialValue : 0
+        }
+    }
+}
+''')
+    storage = app / 'UnitTests/ProductionTests.swift'
+    storage.write_text(storage.read_text() + '''
+extension UserDefaults {
+    func set(_ value: Int, forKey key: String) {
+        UserDefaults.standard.set(NSNumber(value: value), forKey: key)
+    }
+}
+''')
+
+
 def lifecycle(work):
     package = work / 'lifecycle'
     tests = package / 'Tests/Lifecycle'
@@ -62,12 +88,15 @@ def main():
     parser.add_argument('--tool', type=Path, required=True)
     parser.add_argument('--destination', required=True)
     parser.add_argument('--work', type=Path)
+    parser.add_argument('--conflicts', action='store_true',
+                        help='Build and check selection for shared state and project overloads without executing unsafe tests')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     tool = args.tool.resolve(strict=True)
     work = (args.work or Path(tempfile.mkdtemp(prefix='reviewed-effects-'))).resolve()
     print('Retained products and reports in', work, flush=True)
-    lifecycle(work)
+    if not args.conflicts:
+        lifecycle(work)
     app = work / 'source'
     bundle = work / 'retained'
     graph = bundle / 'head-graph.json'
@@ -80,6 +109,8 @@ def main():
 
     if not graph.exists():
         prepare(app)
+        if args.conflicts:
+            inject_conflicts(app)
         run('git', 'init', '-q')
         variants = {
             'helper': (UI, '> 0.5', '> 0.6'),
@@ -92,6 +123,8 @@ def main():
             'head': (UI, '', '')
         }
         for name, (path, old, new) in variants.items():
+            if args.conflicts and name not in ('helper', 'ui', 'head'):
+                continue
             file = app / path
             original = file.read_text()
             changed = original.replace(old, new)
@@ -107,14 +140,18 @@ def main():
         run(tool, 'select', *options, '--base', (work / 'ui').read_text(), '--head', 'HEAD', '--head-only',
             '--build-time-sil', ROOT / 'Scripts/capture-build.py', '--retain-build', bundle,
             '--format', 'json', '--output', work / 'capture.json')
+    if args.conflicts != ('fixtureValue = result' in (app / UI).read_text()):
+        parser.error('Use a different --work directory for each fixture variant')
     verified = json.loads(run(tool, 'verify-build', *options, '--report', work / 'capture.json', '--head-graph', graph))
     (work / 'verified.json').write_text(json.dumps(verified))
-    subprocess.run(['xcodebuild', 'test-without-building', '-xctestrun', verified['xctestrun'],
-                    '-destination', args.destination, '-only-testing:UnitTests/Recovery',
-                    '-only-testing:CheckoutUITests/Journeys', '-parallel-testing-enabled', 'YES',
-                    '-parallel-testing-worker-count', '2'], cwd=app, check=True)
+    if not args.conflicts:
+        subprocess.run(['xcodebuild', 'test-without-building', '-xctestrun', verified['xctestrun'],
+                        '-destination', args.destination, '-only-testing:UnitTests/Recovery',
+                        '-only-testing:CheckoutUITests/Journeys', '-parallel-testing-enabled', 'YES',
+                        '-parallel-testing-worker-count', '2'], cwd=app, check=True)
     (work / 'audit.json').write_text(run(tool, 'runtime-audit', '--graph', graph))
-    check_replays(run, args.output, tool, options, work, graph, verified)
+    ledger = check_replays(run, tool, args.conflicts, work, graph, verified)
+    args.output.write_text(json.dumps(ledger, indent=2, sort_keys=True) + '\n')
 
 
 def compact(report):
@@ -129,7 +166,7 @@ def compact(report):
                 helpers=report.get('helperOwnershipDecisions', []))
 
 
-def check_replays(run, output, tool, options, work, graph, verified):
+def check_replays(run, tool, conflicts, work, graph, verified):
     capture = json.loads((work / 'capture.json').read_text())
     assert capture['selectedTests'] == verified['selectedTests']
     assert capture['buildArtifactID'] == verified['buildArtifactID']
@@ -154,7 +191,10 @@ def check_replays(run, output, tool, options, work, graph, verified):
     registered = 'UnitTests/Registered/check()'
     swift_ui = sorted(callers + readers + [independent])
     all_ids = sorted(swift_ui + cases + [other, unlisted, registered])
-    for case in ['ui', 'helper', 'historical', 'initializer', 'storage', 'cleanup', 'runner']:
+    comparisons = ['ui', 'helper']
+    if not conflicts:
+        comparisons.extend(['historical', 'initializer', 'storage', 'cleanup', 'runner'])
+    for case in comparisons:
         base = (work / case).read_text()
         paths = run('git', 'diff', '--name-only', base, 'HEAD').splitlines()
         assert len(paths) == 1
@@ -173,6 +213,30 @@ def check_replays(run, output, tool, options, work, graph, verified):
             assert primary == compact(report['selectionScopes'][0]['report'])
             row[label] = primary
         reviewed, baseline = row['reviewed'], row['withoutRules']
+        if conflicts:
+            decisions = {d['effect']: d for d in reviewed['decisions']}
+            assert decisions['discovery']['status'] == 'applied'
+            assert reviewed['reasons'][discovery] == swift_ui
+            assert reviewed['selected'] == baseline['selected']
+            assert set(cases + [independent]).issubset(reviewed['reasons'][unresolved])
+            for effect in ['portrait', 'applicationSession', 'caseStorage']:
+                decision = decisions[effect]
+                assert decision['status'] == 'unproven' and not decision['excludedFromFallback'], decision
+                if effect == 'caseStorage':
+                    assert 'SDK preference operation' in decision['reason'] and cases[0] in decision['reason'], decision
+                else:
+                    assert 'Unverified compiler reference' in decision['reason'] and independent in decision['reason'], decision
+            if case == 'ui':
+                assert compact(capture) == reviewed
+                assert reviewed['selected'] == sorted(swift_ui + cases + [registered])
+            else:
+                helper = reviewed['helpers'][0]
+                assert reviewed['selected'] == all_ids and reviewed['dependencies'] == callers
+                assert 'fixtureValue' in helper['retainedByRuntime'][other]
+                assert other in reviewed['reasons'][runtime] and other not in helper['excludedFromFallback']
+            ledger['comparisons'][case] = row
+            print(case, 'retained', len(reviewed['selected']), flush=True)
+            continue
         if case in ('ui', 'helper'):
             assert all(d['status'] == 'applied' for d in reviewed['decisions']), reviewed['decisions']
             assert reviewed['reasons'][discovery] == swift_ui
@@ -200,6 +264,8 @@ def check_replays(run, output, tool, options, work, graph, verified):
                 assert all(d['status'] == 'unproven' for d in reviewed['decisions'])
         ledger['comparisons'][case] = row
         print(case, len(baseline['selected']), 'to', len(reviewed['selected']), flush=True)
+    if conflicts:
+        return ledger
     # Reuse the same helper edit and captured graph for stale policy controls.
     ledger['controls'] = {}
     base = (work / 'helper').read_text()
@@ -247,7 +313,7 @@ def check_replays(run, output, tool, options, work, graph, verified):
             assert independent in row['reasons'][unresolved], case
         ledger['controls'][case] = row
         print('Retained fallback for', case, flush=True)
-    output.write_text(json.dumps(ledger, indent=2, sort_keys=True) + '\n')
+    return ledger
 
 
 if __name__ == '__main__':

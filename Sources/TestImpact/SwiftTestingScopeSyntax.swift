@@ -92,25 +92,27 @@ enum SwiftTestingScopeSyntax {
     /// Only borrow the concrete handle for synchronous, nonescaping calls.
     /// Reopening the same domain is allowed. Passing it to a callback, storing
     /// it or falling back to standard defaults is not part of this contract.
-    static func storageUser(_ body: CodeBlockSyntax, store: String) -> Bool {
+    static func storageOperations(_ body: CodeBlockSyntax, store: String) -> [PreferenceOperation]? {
         guard let binding = body.statements.first, body.statements.count > 1,
               let expected = Parser.parse(source: "let store = try #require(\(store).current)").statements.first,
-              same(Syntax(binding), Syntax(expected)) else { return false }
+              same(Syntax(binding), Syntax(expected)) else { return nil }
+        var result: [PreferenceOperation] = []
         for item in body.statements.dropFirst() {
             let tokens = item.tokens(viewMode: .sourceAccurate)
             let numbers = tokens.compactMap { $0.parent?.is(IntegerLiteralExprSyntax.self) == true ? $0.text : nil }
             let strings = tokens.compactMap { $0.parent?.is(StringSegmentSyntax.self) == true ? $0.text : nil }
             guard numbers.count == 1, strings.count == 1, let key = strings.first,
-                  !key.isEmpty, key.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) }) else { return false }
-            let operations = [
-                "store.makePreferences().set(\(numbers[0]), forKey: \"\(key)\")",
-                "#expect(store.makePreferences().integer(forKey: \"\(key)\") == \(numbers[0]))"
+                  !key.isEmpty, key.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) }) else { return nil }
+            let operations: [(PreferenceOperation, String)] = [
+                (.set, "store.makePreferences().set(\(numbers[0]), forKey: \"\(key)\")"),
+                (.integer, "#expect(store.makePreferences().integer(forKey: \"\(key)\") == \(numbers[0]))")
             ]
-            guard operations.contains(where: { operation in
-                Parser.parse(source: operation).statements.first.map { same(Syntax(item), Syntax($0)) } == true
-            }) else { return false }
+            guard let (operation, _) = operations.first(where: { _, pattern in
+                Parser.parse(source: pattern).statements.first.map { same(Syntax(item), Syntax($0)) } == true
+            }) else { return nil }
+            result.append(operation)
         }
-        return true
+        return result
     }
 
     /// An edited reader can change which state survives into the next case.

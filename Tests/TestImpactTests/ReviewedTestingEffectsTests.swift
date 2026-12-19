@@ -68,7 +68,7 @@ private func policy() throws -> UIFeatureMappings {
 @Test func caseStorageCannotCrossUnknownCallbacks() throws {
     func accepted(_ code: String) throws -> Bool {
         let function = try #require(Parser.parse(source: "func test() async throws {\n" + code + "\n}").statements.first?.item.as(FunctionDeclSyntax.self))
-        return SwiftTestingScopeSyntax.storageUser(try #require(function.body), store: "CaseStore")
+        return SwiftTestingScopeSyntax.storageOperations(try #require(function.body), store: "CaseStore") != nil
     }
     let binding = "let store = try #require(CaseStore.current)\n"
     let open = "store.makePreferences().set(42, forKey: \"value\")"
@@ -78,6 +78,87 @@ private func policy() throws -> UIFeatureMappings {
         #expect(try !accepted(binding + code))
     }
     #expect(try !accepted("let store = CaseStore.current ?? shared\n" + open))
+}
+
+private func consumerNode(_ id: String, refs: Set<String> = [], state: Set<String> = []) -> FunctionNode {
+    var node = FunctionNode(id: id, module: "Tests", name: id, dependencies: refs)
+    node.compilerReferences = refs
+    node.stateAccesses = state
+    node.dynamicCallSignatures = []
+    node.receiverIndirectErrorEffects = []
+    return node
+}
+
+@Test func helperStateConflictsFollowCallersAccessorsAndAssertionClosures() throws {
+    let nodes = [
+        consumerNode("caller", refs: ["helper", "setter"]),
+        consumerNode("helper", state: ["field:Support.counter"]),
+        consumerNode("setter", state: ["global:value"]),
+        consumerNode("assertion", refs: ["closure"]),
+        consumerNode("closure", refs: ["getter"]),
+        consumerNode("getter", state: ["global:value"]),
+        consumerNode("reader", state: ["field:Support.counter"]),
+        consumerNode("other", state: ["global:other"])
+    ]
+    var graph = DependencyGraph(functions: Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) }),
+                                tests: ["global": ["assertion"], "field": ["reader"], "separate": ["other"]])
+    func conflicts() throws -> [String: String] {
+        try SwiftTestingReview.sharedStateConflicts(from: ["caller"], excluding: Set(graph.tests.keys),
+                                                   graph: graph, index: DependencyIndex(graph))
+    }
+    let retained = try conflicts()
+    #expect(Set(retained.keys) == ["global", "field"])
+    #expect(retained["global"]?.contains("global:value") == true)
+    graph.functions["other"]?.uncertainties = ["Raw pointer operation"]
+    #expect(try conflicts()["separate"] != nil)
+    graph.functions["other"]?.uncertainties = []
+    graph.functions["other"]?.stateAccesses = nil
+    #expect(try conflicts()["separate"] != nil)
+    graph.functions["helper"]?.stateAccesses = nil
+    #expect(throws: ImpactError.self) { try conflicts() }
+}
+
+@Test func independentUIAssertionChecksCompiledOperatorsInsideClosures() throws {
+    let entry = consumerNode("independent", refs: ["independentClosure"])
+    var closure = consumerNode("independentClosure")
+    closure.name = "implicit closure #1 in independent"
+    var graph = DependencyGraph(functions: [entry.id: entry, closure.id: closure])
+    func verify() throws {
+        try SwiftTestingConsumerProof.verify(entry, test: "UI/Journeys/independent()", graph: graph)
+    }
+    try verify()
+    graph.functions[closure.id]?.compilerReferences = nil
+    #expect(throws: ImpactError.self) { try verify() }
+    closure.dependencies = ["projectPlus"]
+    closure.compilerReferences = closure.dependencies
+    graph.functions[closure.id] = closure
+    graph.functions["projectPlus"] = consumerNode("projectPlus")
+    #expect(throws: ImpactError.self) { try verify() }
+}
+
+@Test func storageConsumerRequiresTheExactSDKOverloadAndFactory() throws {
+    var entry = consumerNode("first", refs: ["current"])
+    entry.dynamicDeclarations = ["UserDefaults.set"]
+    entry.dynamicCallSignatures = ["objc_method UserDefaults.set!foreign : (UserDefaults) -> (Int, String) -> ()"]
+    entry.uncertainties = ["Dynamic dispatch: objc_method UserDefaults.set!foreign", "Indirect function invocation"]
+    entry.receiverIndirectErrorEffects = ["%2 = apply %1() : $@Sendable @callee_guaranteed () -> @owned UserDefaults"]
+    func verify(_ node: FunctionNode) throws {
+        try SwiftTestingConsumerProof.verify(node, test: "Unit/Recovery/first()", graph: DependencyGraph(),
+                                             getter: "current", operations: [.set])
+    }
+    try verify(entry)
+    for mode in ["missing", "wrongType", "overload", "factory", "wrongKey"] {
+        var changed = entry
+        switch mode {
+        case "missing": changed.dynamicCallSignatures = nil
+        case "wrongType": changed.dynamicCallSignatures = ["objc_method UserDefaults.set!foreign : (UserDefaults) -> (Double, String) -> ()"]
+        case "overload": changed.dependencies.insert("projectSet")
+        case "factory": changed.receiverIndirectErrorEffects = []
+        default: changed.dependencies.remove("current")
+        }
+        changed.compilerReferences = changed.dependencies
+        #expect(throws: ImpactError.self) { try verify(changed) }
+    }
 }
 
 @Test func discoveryAuditRequiresEveryEagerDependencyAndLinkedRecord() throws {

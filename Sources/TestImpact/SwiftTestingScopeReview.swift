@@ -74,13 +74,14 @@ extension SwiftTestingReview {
                     }
                     eligible = consumers.intersection(state.neverReads.union(state.resetBeforeRead))
                     for test in eligible.sorted() {
-                        let (body, path) = try consumerBody(test, module: module, files: files)
+                        let (body, path, entry) = try consumerBody(test, module: module, files: files)
                         if state.resetBeforeRead.contains(test) {
                             guard state.resetSources[path] != nil, SwiftTestingScopeSyntax.reset(body, for: rule) else {
                                 throw ImpactError("Missing verified reset before read for " + test)
                             }
                         } else {
                             guard SwiftTestingScopeSyntax.independent(body) else { throw ImpactError("Unverified UI state access in " + test) }
+                            try SwiftTestingConsumerProof.verify(entry, test: test, graph: graph)
                         }
                     }
                     let observers = readers.subtracting(eligible)
@@ -152,7 +153,7 @@ extension SwiftTestingReview {
         return (callback, implementation, consumers)
     }
 
-    private func consumerBody(_ test: String, module: String, files: TestingReviewFiles) throws -> (CodeBlockSyntax, String) {
+    private func consumerBody(_ test: String, module: String, files: TestingReviewFiles) throws -> (CodeBlockSyntax, String, FunctionNode) {
         let name = test.split(separator: "/").dropFirst().joined(separator: ".")
         let entries = (graph.swiftTestingEntryRoots?[test] ?? []).compactMap { graph.functions[$0] }.filter {
             $0.module == module && $0.name == name
@@ -179,7 +180,7 @@ extension SwiftTestingReview {
             guard let function = token.parent?.as(FunctionDeclSyntax.self),
                   locations.location(for: function.positionAfterSkippingLeadingTrivia).line == unit.region.startLine,
                   let body = function.body else { continue }
-            return (body, path)
+            return (body, path, entry)
         }
         throw ImpactError("Missing consumer body " + test)
     }
@@ -190,7 +191,7 @@ extension SwiftTestingReview {
         guard let store = rule.store, let symbols = implementation.compilerReferences,
               symbols.contains("$s10Foundation4UUIDVACycfC"),
               symbols.contains(where: { $0.hasPrefix("$ss9TaskLocalC30withValueNonisolatedNonsending") }),
-              refs.contains(where: { $0.module == module && $0.name == store + ".$current.unsafeMutableAddressor" }),
+              let address = refs.first(where: { $0.module == module && $0.name == store + ".$current.unsafeMutableAddressor" }),
               refs.contains(where: { $0.module == module && $0.name == store + ".init(directory:makePreferences:)" }),
               refs.contains(where: { $0.name.hasPrefix("closure #1 in ") && $0.compilerReferences == ["$sSo14NSUserDefaultsC9suiteNameABSgSSSg_tcfC",
                   "$ss17_assertionFailure__4file4line5flagss5NeverOs12StaticStringV_A2HSus6UInt32VtF"] }),
@@ -200,16 +201,20 @@ extension SwiftTestingReview {
             throw ImpactError("Unverified TaskLocal binding, factory or teardown in " + rule.trait)
         }
         let getters = Set(graph.functions.values.filter { $0.module == module && $0.name == "static " + store + ".current.getter" }.map(\.id))
-        guard getters.count == 1 else { throw ImpactError("Missing or ambiguous TaskLocal getter for " + store) }
+        guard getters.count == 1, let getter = getters.first,
+              graph.functions[getter]?.compilerReferences == [address.id, "$ss9TaskLocalC8get_aeicxyF"] else {
+            throw ImpactError("Missing or ambiguous TaskLocal getter for " + store)
+        }
         let paths = index.paths(to: getters)
         for test in current.tests.sorted() where test.hasPrefix(rule.target + "/") {
             let reads = paths.path(from: graph.swiftTestingEntryRoots?[test] ?? []) != nil
             guard rule.consumers.contains(test) == reads else { throw ImpactError("Unverified storage handle reader " + test) }
             if reads {
-                let (body, _) = try consumerBody(test, module: module, files: files)
-                guard SwiftTestingScopeSyntax.storageUser(body, store: store) else {
+                let (body, _, entry) = try consumerBody(test, module: module, files: files)
+                guard let operations = SwiftTestingScopeSyntax.storageOperations(body, store: store) else {
                     throw ImpactError("Escaped or unverified case storage in " + test)
                 }
+                try SwiftTestingConsumerProof.verify(entry, test: test, graph: graph, getter: getter, operations: operations)
             }
         }
     }

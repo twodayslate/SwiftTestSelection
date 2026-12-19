@@ -7,6 +7,7 @@ edges, remains available for subsequent comparisons.
 
 [Example mapping](../Fixtures/ReviewedEffects/mappings.json) ·
 [Fixture results](ReviewedTestingEffectsIntegration.json) ·
+[Conflicting compiler evidence](ReviewedTestingEffectsConflicts.json) ·
 [Consumer comparison](ReviewedTestingEffectsConsumer.json.gz)
 
 ## Reviewing a change
@@ -69,7 +70,10 @@ combined callback uncertainty can clear.
   TaskLocal key and checked deferred teardown. The [consumers](../Fixtures/ReviewedEffects/StorageTests.swift)
   borrow the concrete handle synchronously, opening fresh preferences objects
   in the same domain. The reviewed subset allows literal integer writes and
-  reads through that factory. Child-task inheritance is tested at runtime.
+  reads through that factory. Each operation must bind to the expected
+  Foundation method signature. A project overload can redirect a write to
+  shared preferences even when the source expression looks identical.
+  Child-task inheritance is tested at runtime.
   Detached work, SDK callbacks, escaping handles, arbitrary file paths, a
   shared store fallback or a different cleanup implementation retain fallback.
   A second target compiling the trait needs its own evidence.
@@ -81,8 +85,10 @@ combined callback uncertainty can clear.
   worker scheduler or guarantee the app has no persistent effects. Terminating
   an app leaves its files and preferences intact. A test plan or a fresh
   Simulator alone cannot establish these facts.
-* Declare actual owners and observers as readers. Declare a non-reader only
-  for a method with a closed body. A reset-before-read claim needs a pinned
+* Declare actual owners and observers as readers. A non-reader must have a
+  closed body. The selector checks compiled references in the method and
+  generated assertion closures. A project-defined operator in a literal
+  expression keeps the callback fallback. A reset-before-read claim needs a pinned
   source, a checked reset at entry, and only supported subsequent observations.
   Unknown termination, asynchronous predicates, later callbacks and changed
   runner inputs retain fallback. The session review checks launch, foreground
@@ -96,6 +102,9 @@ List all direct and transitive Swift Testing callers, potential shared-state
 readers and exact exclusions. This contract covers a single numeric threshold in
 a synchronous comparison with an unchanged signature. It checks the compiler
 paths and source references through wrappers and inherited support methods.
+If a candidate reaches a global or stored field also reached from the helper
+or its callers, the report identifies that storage in `retainedByRuntime`.
+The test stays selected even if the mapping calls it independent.
 Escaped or dynamic references, use in registration or teardown, extra historical
 callers, and stale fixture pins prevent exclusion. Only the named exclusions can
 lose `head_only_runtime_uncertainty`. The existing declaration and callee
@@ -135,6 +144,22 @@ task handles, file recovery and cleanup. It uses real Foundation storage with
 a failure switch on directory creation and a deterministic XCUI double for
 event order and the intentional foreground wait failure. Those fault injections
 do not claim to measure worker reuse or simulate a device failure.
+
+### Conflicting compiler evidence
+
+Run the script again with `--conflicts` and a fresh work directory to reproduce
+the [negative comparisons](ReviewedTestingEffectsConflicts.json). This variant
+builds and verifies the products and checks both selection reports. It skips
+execution because the deliberately unsafe preference overload writes to
+`UserDefaults.standard`.
+
+* A preference overload keeps both recovery methods selected for the UI
+  message edit. All eight baseline tests remain selected.
+* An overloaded addition operator reads device orientation. Both UI reviews
+  keep `head_only_unresolved_test` for the independent journey, which also
+  remains selected through discovery.
+* The helper writes a global that `Other/testUnrelated()` reads inside an
+  XCTest assertion. All ten baseline tests remain selected for the threshold edit.
 
 ## ChainOfCustody replay
 

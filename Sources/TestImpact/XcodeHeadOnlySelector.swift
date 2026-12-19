@@ -769,6 +769,11 @@ enum XcodeHeadOnlySelector {
                     let decision = testingReview.helper(rule)
                     ownershipDecisions.append(decision)
                     reviewedExclusions = Set(decision.excludedFromFallback)
+                    if let conflicts = decision.retainedByRuntime {
+                        for (test, reason) in conflicts.sorted(by: { $0.key < $1.key }) {
+                            include([test], kind: "explicitMapping", reason: reason)
+                        }
+                    }
                     if decision.status == "applied", let policy = try? current.mappings?.expanded(rule) {
                         let observers = Set(policy.rule.sharedState.flatMap(\.observers))
                             .union(policy.states.values.flatMap { $0.readers })

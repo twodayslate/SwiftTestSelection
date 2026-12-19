@@ -79,12 +79,58 @@ extension SwiftTestingReview {
                     retained[test, default: []].append(key)
                 }
             }
-            return .init(rule: rule, fallbackCode: code, status: "applied", reason: rule.rationale,
+            // A threshold can also guard a write in a caller. Include the
+            // entry bodies, without treating shared discovery as a caller.
+            let roots = direct.reduce(into: affected) { $0.formUnion(graph.swiftTestingEntryRoots?[$1] ?? []) }
+            let candidates = Set(policy.rule.excluding).subtracting(retained.keys)
+            let conflicts = try Self.sharedStateConflicts(from: roots, excluding: candidates, graph: graph, index: index)
+            let verified = candidates.subtracting(conflicts.keys)
+            let failure = verified.isEmpty ? conflicts.min(by: { $0.key < $1.key })?.value : nil
+            return .init(rule: rule, fallbackCode: code, status: failure == nil ? "applied" : "unproven",
+                         reason: failure ?? rule.rationale,
                          reviewedExclusions: policy.rule.excluding, retainedByFixtureState: retained.isEmpty ? nil : retained,
-                         excludedFromFallback: Set(policy.rule.excluding).subtracting(retained.keys).sorted())
+                         retainedByRuntime: conflicts.isEmpty ? nil : conflicts, excludedFromFallback: verified.sorted())
         } catch {
             return .init(rule: rule, fallbackCode: code, status: "unproven", reason: String(describing: error), excludedFromFallback: [])
         }
+    }
+
+    /// Accessors and captured closures can reference the same storage through
+    /// different functions. Compare their SIL storage identities.
+    static func sharedStateConflicts(from roots: Set<String>, excluding candidates: Set<String>,
+                                     graph: DependencyGraph, index: DependencyIndex) throws -> [String: String] {
+        guard !candidates.isEmpty else { return [:] }
+        guard !roots.isEmpty, roots.allSatisfy({ graph.functions[$0] != nil }) else {
+            throw ImpactError("Missing compiled helper or caller root")
+        }
+        var pending = roots.sorted(), seen = Set<String>(), storage = Set<String>()
+        while let id = pending.popLast() {
+            guard seen.insert(id).inserted, let node = graph.functions[id] else { continue }
+            guard let accesses = node.stateAccesses, !node.uncertainties.contains("Raw pointer operation") else {
+                throw ImpactError("Missing helper or caller state evidence at " + id)
+            }
+            storage.formUnion(accesses)
+            pending.append(contentsOf: node.dependencies.sorted())
+        }
+        guard !storage.isEmpty else { return [:] }
+        var blockers: [String: String] = [:]
+        for node in graph.functions.values where !SwiftTestingDiscoveryRoots.isDiscoveryRoot(node.id) {
+            guard let accesses = node.stateAccesses, !node.uncertainties.contains("Raw pointer operation") else {
+                blockers[node.id] = "Missing state evidence at " + node.id
+                continue
+            }
+            if let shared = accesses.intersection(storage).min() {
+                blockers[node.id] = "Compiled access to shared helper state " + shared
+            }
+        }
+        let paths = index.paths(to: Set(blockers.keys))
+        var conflicts: [String: String] = [:]
+        for test in candidates {
+            if let hit = paths.path(from: graph.tests[test] ?? [])?.last, let reason = blockers[hit] {
+                conflicts[test] = reason + " in " + test
+            }
+        }
+        return conflicts
     }
 
     private func auditUses(of name: String, in target: XcodeTarget, module: String, files: TestingReviewFiles,
