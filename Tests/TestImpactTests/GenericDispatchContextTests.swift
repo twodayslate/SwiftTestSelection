@@ -6,6 +6,114 @@ import Testing
 
 @Test(.serialized, arguments: ["separate", "direct", "notes", "both", "relay", "recursive", "unknown", "directEdge", "contextEdge", "escaped", "mixedEscape", "typedInput", "missing", "version", "origins", "missingOrigin", "witness", "conflicting", "ambiguous", "collision"])
 func compiledGenericDispatchPreservesConcreteContexts(scenario: String) throws {
+    try verifyCompiledGenericDispatch(scenario: scenario)
+}
+
+@Test(.serialized, arguments: ["argument", "inout", "indirect"], ["separate", "notes"])
+func genericDispatchThroughDefaultWitness(layout: String, scenario: String) throws {
+    let signature: String, implementation: String, call: String
+    switch layout {
+    case "argument":
+        signature = "reduce(_ arg: Int) -> Int"
+        implementation = "value + arg"
+        call = "feature.reduce(0)"
+    case "inout":
+        signature = "reduce(_ state: inout Int) -> Int"
+        implementation = "state += 1; return value"
+        call = "var state = 0; return feature.reduce(&state)"
+    default:
+        signature = "reduce() -> Result"
+        implementation = "value"
+        call = "feature.reduce()"
+    }
+    let indirect = layout == "indirect"
+    let value = indirect ? "associatedtype Result; var value: Result" : "var value: Int"
+    let constraint = indirect ? " where R.Result == Int" : ""
+    try verifyCompiledGenericDispatch(scenario: scenario, common: """
+    protocol Feature { \(value) { get }; func \(signature) }
+    extension Feature { func \(signature) { \(implementation) } }
+    func send<R: Feature>(_ feature: R) -> Int\(constraint) { \(call) }
+    """)
+}
+
+@Test(.serialized, arguments: ["separate", "notes", "unknown", "escaped", "missingForwarder", "oldForwarder",
+                              "differentMethod", "oldMethod", "ambiguousGetter"])
+func genericDispatchThroughCombinedDefaultWitness(scenario: String) throws {
+    try verifyCompiledGenericDispatch(scenario: scenario, common: """
+    protocol Feature<Result> {
+        associatedtype Result
+        var value: Result { get }
+        func reduce(_ state: inout Int, action: Int) -> Result
+    }
+    extension Feature {
+        func reduce(_ state: inout Int, action: Int) -> Result { state += action; return value }
+    }
+    func send<R: Feature>(_ feature: R) -> Int where R.Result == Int {
+        var state = 0
+        return feature.reduce(&state, action: 1)
+    }
+    func unknown(_ feature: any Feature<Int>) -> Int { send(feature) }
+    func escape<R: Feature>(_ feature: R) -> () -> Int where R.Result == Int { { send(feature) } }
+    """)
+}
+
+@Test(.serialized, arguments: ["separate", "notes"])
+func genericDispatchThroughAssociatedReducerWitness(scenario: String) throws {
+    try verifyCompiledGenericDispatch(scenario: scenario, common: """
+    struct Effect<Action> { let value: Int; let action: Action }
+    protocol Feature {
+        associatedtype State = Int
+        associatedtype Action = Int
+        var value: Int { get }
+        func reduce(_ state: inout State, action: Action) -> Effect<Action>
+    }
+    extension Feature {
+        func reduce(_ state: inout State, action: Action) -> Effect<Action> { Effect(value: value, action: action) }
+    }
+    func send<R: Feature>(_ feature: R) -> Int where R.State == Int, R.Action == Int {
+        var state = 0
+        return feature.reduce(&state, action: 1).value
+    }
+    """)
+}
+
+@Test func genericDispatchAuthenticatesWitnessForwarding() throws {
+    // Use non-positional SSA numbers. The state and result addresses are
+    // interchangeable by type alone, but only one is the result buffer.
+    let witness = "@convention(witness_method: Feature) (@inout Int, Int, @in_guaranteed Sharing) -> @out Int"
+    let entry = "bb0(%5 : $*Int, %8 : $*Int, %4 : $Int, %7 : $*Sharing):"
+    let method = "@convention(method) <τ_0_0 where τ_0_0 : Feature> (@inout Int, Int, @in_guaranteed τ_0_0) -> @out τ_0_0.Result"
+    let operands = "%5, %8, %4, %7"
+    func calls(header: String = witness, block: String = entry, reference: String = method,
+               applied: String = method, arguments: String = operands, substitution: String = "Sharing",
+               extra: String = "") -> Set<SILGenericDispatch.Call> {
+        var builder = SILGenericDispatch.Builder(header: "sil private [thunk] @witness : $\(header) {", module: "Fixture")
+        builder.consume(block)
+        builder.consume("%9 = function_ref @reduce : $\(reference)")
+        builder.consume("%10 = apply %9<\(substitution)>(\(arguments)) : $\(applied)")
+        if !extra.isEmpty { builder.consume(extra) }
+        return builder.finish()?.calls["reduce"] ?? []
+    }
+    let call = try #require(calls().first)
+    #expect(call.origins == [3: "@witness-self"])
+    #expect(call.forwardedMethod != nil)
+    let wrongConvention = method.replacingOccurrences(of: "@inout", with: "@in_guaranteed")
+    for invalid in [
+        calls(arguments: "%8, %5, %4, %7"), calls(arguments: "%5, %8, %4, %8"),
+        calls(arguments: "%5, %8, %7"), calls(arguments: operands + ", %7"),
+        calls(substitution: "Notes"), calls(block: entry.replacingOccurrences(of: "$*Sharing", with: "$Sharing")),
+        calls(block: entry.replacingOccurrences(of: "%8", with: "%5")),
+        calls(header: witness.replacingOccurrences(of: "@out Int", with: "(@out Int, @out Int)")),
+        calls(header: witness.replacingOccurrences(of: "@in_guaranteed", with: "@inout")),
+        calls(reference: wrongConvention), calls(applied: wrongConvention),
+        calls(reference: wrongConvention, applied: wrongConvention)
+    ] {
+        #expect(invalid.allSatisfy { $0.origins.isEmpty && $0.forwardedMethod == nil })
+    }
+    #expect(calls(extra: "%11 = partial_apply %9<Sharing>(%7) : $\(method)").isEmpty)
+}
+
+private func verifyCompiledGenericDispatch(scenario: String, common: String? = nil) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("generic-dispatch-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -26,7 +134,7 @@ func compiledGenericDispatchPreservesConcreteContexts(scenario: String) throws {
     let sendBody = scenario == "directEdge" ? "feature.reduce() + notesValue()" :
         scenario == "contextEdge" ? "feature.reduce() + read(Notes())" : "feature.reduce()"
     let expectedSharing = scenario == "notes" ? 2 : scenario == "both" || independentCall ? 9 : scenario == "mixedEscape" ? 14 : 7
-    let files = ["Common.swift": """
+    let files = ["Common.swift": common ?? """
     protocol Feature { var value: Int { get }; func reduce() -> Int }
     extension Feature { func reduce() -> Int { value } }
     func send<R: Feature>(_ feature: R) -> Int { \(sendBody) }
@@ -93,6 +201,17 @@ func compiledGenericDispatchPreservesConcreteContexts(scenario: String) throws {
             tables[SILGenericDispatch.witnessPrefix + "Fixture:Feature.reduce@witness:Sharing"] = tables["Feature.reduce"]
         case "collision":
             tables["Feature.reduce@witness:Sharing"] = tables["Feature.reduce"]
+        case "missingForwarder", "oldForwarder":
+            let id = try #require(tables["Feature.reduce@witness:Sharing"]?.first)
+            if scenario == "missingForwarder" { graph.functions[id]?.genericDispatch = nil }
+            else { graph.functions[id]?.genericDispatch?.version = 2 }
+        case "differentMethod", "oldMethod":
+            let method = try #require(graph.functions.values.first { $0.genericDispatch?.witnesses["Feature.value"] != nil })
+            try #require(method.genericDispatch?.defaultMethod != nil)
+            if scenario == "oldMethod" { graph.functions[method.id]?.genericDispatch?.version = 2 }
+            else { graph.functions[method.id]?.genericDispatch?.defaultMethod = "different convention" }
+        case "ambiguousGetter":
+            tables[SILGenericDispatch.witnessPrefix + "Fixture:Feature.value@witness:Sharing"] = tables["Feature.value"]
         default: break
         }
         XcodeCompilerGraph.resolveDispatch(&graph, tables: tables)
@@ -125,14 +244,20 @@ func compiledGenericDispatchPreservesConcreteContexts(scenario: String) throws {
             var previous = restored
             previous.sources["Fixture:Notes.swift"] = .parse(files["Notes.swift"]!.replacingOccurrences(of: "{ 2 }", with: "{ 1 }"), path: "Notes.swift", module: "Fixture")
             let report = XcodeFineSelector.select(current: restored, previous: previous, changes: [.init(path: "Notes.swift")], baseRevision: "base")
-            let units = Set(report.explanations.filter { $0.kind == "dependency" && $0.test.hasPrefix("Unit/") }.map(\.test))
-            let mapped = Set(report.explanations.filter { $0.kind == "explicitMapping" }.map(\.test))
-            #expect(units == (crosses ? Set(tests.prefix(2)) : [tests[0]]), "\(report.explanations)")
-            #expect(mapped == (crosses ? Set(tests.suffix(2)) : [tests[2]]), "\(report.explanations)")
-            let possible = ["unknown", "escaped", "mixedEscape", "witness", "ambiguous", "collision"].contains(scenario)
+            let headOnly = XcodeHeadOnlySelector.select(current: restored,
+                source: .init(base: previous.sources, mappings: restored.mappings), changes: [.init(path: "Notes.swift")], baseRevision: "base")
+            let possible = ["unknown", "escaped", "mixedEscape", "witness", "ambiguous", "collision",
+                            "missingForwarder", "oldForwarder", "differentMethod", "oldMethod", "ambiguousGetter"].contains(scenario)
+            for selection in [report, headOnly] {
+                let units = Set(selection.explanations.filter { $0.kind == "dependency" && $0.test.hasPrefix("Unit/") }.map(\.test))
+                let mapped = Set(selection.explanations.filter { $0.kind == "explicitMapping" }.map(\.test))
+                #expect(units == (crosses ? Set(tests.prefix(2)) : [tests[0]]), "\(selection.explanations)")
+                #expect(mapped == (crosses ? Set(tests.suffix(2)) : [tests[2]]), "\(selection.explanations)")
+                if !crosses || scenario == "notes" {
+                    #expect(!selection.explanations.contains { $0.reason.contains("unresolved generic dispatch") })
+                }
+            }
             if possible || independentCall {
-                let headOnly = XcodeHeadOnlySelector.select(current: restored,
-                    source: .init(base: previous.sources, mappings: restored.mappings), changes: [.init(path: "Notes.swift")], baseRevision: "base")
                 for selection in [report, headOnly] {
                     #expect(selection.explanations.contains { $0.test == tests[1] && $0.kind == "dependency" && $0.reason.contains("unresolved generic dispatch") == possible })
                     #expect(selection.explanations.contains { $0.test == tests[3] && $0.kind == "explicitMapping" && $0.reason.contains("unresolved generic dispatch") == possible })
@@ -154,15 +279,13 @@ func compiledGenericDispatchPreservesConcreteContexts(scenario: String) throws {
                         #expect(restoredGraph.functions[send.id]?.compilerReferences?.contains(path[sendIndex + 1]) == true)
                     }
                 }
-            } else if !crosses {
-                #expect(!report.explanations.contains { $0.reason.contains("unresolved generic dispatch") })
             }
             if scenario == "unknown" || independentCall {
                 verifyGenericUIFeatureDependencies(current: restored, previous: previous, possibleSharing: !independentCall)
             }
             if let reference { #expect(report.selectedTests == reference) }
             else { reference = report.selectedTests }
-            if ["separate", "unknown"].contains(scenario) {
+            if common == nil && ["separate", "unknown"].contains(scenario) {
                 var beforeHelperEdit = restored
                 beforeHelperEdit.sources["Fixture:Common.swift"] = .parse(files["Common.swift"]!.replacingOccurrences(
                     of: "{ feature.reduce() }", with: "{ feature.reduce() + 1 }"), path: "Common.swift", module: "Fixture")

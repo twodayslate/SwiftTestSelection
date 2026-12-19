@@ -6,7 +6,7 @@ import Foundation
 /// body. The ordinary body remains available for unknown and escaped calls.
 enum SILGenericDispatch {
     static let witnessPrefix = "@generic-witness:"
-    static let proofVersion = 2
+    static let proofVersion = 3
 
     struct Body: Codable, Equatable, Sendable {
         var version = SILGenericDispatch.proofVersion
@@ -15,17 +15,24 @@ enum SILGenericDispatch {
         var parameterOperands: [String: Int]
         var calls: [String: Set<Call>]
         var witnesses: [String: Set<String>]
+        /// The definition and the forwarding reference can come from different SIL fragments.
+        var defaultMethod: String? = nil
         /// Bound graph edges supplied only by a generic witness that stayed broad.
         /// Nil predates dispatch binding or edge provenance capture.
         var unresolvedTargets: Set<String>? = nil
+
+        /// Version 2 recorded the same broad witness edges. They can still
+        /// explain uncertainty, though only current evidence can narrow calls.
+        var supportsDispatchEdges: Bool { version == 2 || version == proofVersion }
     }
 
     struct Call: Codable, Hashable, Sendable {
         var substitutions: [String]
         var origins: [Int: String]
+        var forwardedMethod: String? = nil
         var orderKey: String {
             substitutions.joined(separator: "\t") + "\n" + origins.sorted { $0.key < $1.key }
-                .map { String($0.key) + ":" + $0.value }.joined(separator: "\t")
+                .map { String($0.key) + ":" + $0.value }.joined(separator: "\t") + "\n" + (forwardedMethod ?? "")
         }
     }
 
@@ -35,18 +42,17 @@ enum SILGenericDispatch {
     private static let apply = try! NSRegularExpression(pattern: #"^(?:apply|try_apply|begin_apply)(?: \[[^\]]*\])* (%\w+)<"#)
     private static let witness = try! NSRegularExpression(pattern: #"witness_method \$([\w.]+), #([^\s:]+)"#)
     private static let method = try! NSRegularExpression(pattern: #"\b\w+_method\b.*#([^\s:]+)"#)
-    private static let input = try! NSRegularExpression(pattern: #"(%\w+) : "#)
     private static let resultCall = try! NSRegularExpression(pattern: #"^(%\w+) = apply(?: \[[^\]]*\])* (%\w+)\("#)
     private static let store = try! NSRegularExpression(pattern: #"^store (%\w+) to(?: \[[^\]]*\])* (%\w+)(?:\s*:|\s*$)"#)
     private static let load = try! NSRegularExpression(pattern: #"^(%\w+) = load(?: \[[^\]]*\])* (%\w+)(?:\s*:|\s*$)"#)
     private static let parameters = try! NSRegularExpression(pattern: #"> \(([^()]*)\) -> "#)
-    private static let witnessSelf = try! NSRegularExpression(pattern: #"@convention\(witness_method: [\w.]+\) \((?:@in_guaranteed|@guaranteed|@owned) [\w.]+\) -> [\w.]+ \{$"#)
 
     /// Streaming use audit: conversions, captures, returns, storage and unused
     /// references keep that entire callee edge broad, even beside a direct call.
     struct Builder {
-        struct Reference {
+        private struct Reference {
             var symbol: String
+            var forwarding: (apply: String, method: String)?
             var calls = Set<Call>()
             var opaque = false
         }
@@ -54,8 +60,9 @@ enum SILGenericDispatch {
         var parameters: [String]?
         var parameterOperands: [String: Int] = [:]
         var origins: [String: String] = [:]
-        var hasWitnessSelf: Bool
-        var references: [String: Reference] = [:]
+        private var layout: MethodLayout?
+        private var entry: [String]?
+        private var references: [String: Reference] = [:]
         var opaqueSymbols = Set<String>()
         var witnesses: [String: Set<String>] = [:]
         var opaqueMethods = Set<String>()
@@ -63,9 +70,11 @@ enum SILGenericDispatch {
 
         init(header: String, module: String) {
             self.module = module
-            hasWitnessSelf = SILGenericDispatch.witnessSelf.firstMatch(in: header, range: NSRange(header.startIndex..., in: header)) != nil
             parameters = header.contains("each ") ? nil : SILParser.genericParameterOrder(in: header)
-            if !header.contains("@out "), let fields = Pattern.groups(SILGenericDispatch.parameters, in: header),
+            if header.contains(" : $@convention(witness_method: ") || header.contains(" : $@convention(method) <") {
+                layout = MethodLayout(declaration: String(header.dropLast(2)))
+            }
+            if layout == nil, !header.contains("@out "), let fields = Pattern.groups(SILGenericDispatch.parameters, in: header),
                let arguments = SILGenericDispatch.parameterArguments(fields[0]) {
                 for (index, argument) in arguments.enumerated() {
                     let name = argument.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? ""
@@ -77,12 +86,22 @@ enum SILGenericDispatch {
         mutating func consume(_ raw: String) {
             let line = raw.components(separatedBy: ", loc ")[0].components(separatedBy: ", scope ")[0]
                 .components(separatedBy: " // ")[0]
-            if hasWitnessSelf, line.hasPrefix("bb0("), let fields = Pattern.groups(input, in: line) {
-                origins[fields[0]] = "@witness-self"
+            if let layout, line.hasPrefix("bb0(") {
+                guard entry == nil else { complete = false; return }
+                entry = layout.entryOperands(line)
+                if let binder = layout.binder, entry != nil { parameterOperands[binder] = layout.selfIndex }
+                if entry == nil { self.layout = nil }
             }
             if line.hasPrefix("//") || line.hasPrefix("[") || line.hasPrefix("debug_value") || line.hasPrefix("bb") { return }
             if let fields = Pattern.groups(reference, in: line) {
-                references[fields[0]] = Reference(symbol: fields[1]); return
+                var ref = Reference(symbol: fields[1])
+                if let layout, layout.binder == nil, let entry, let method = MethodLayout(declaration: line),
+                   method.accepts(layout), let canonical = method.canonicalType {
+                    let apply = "apply \(fields[0])<\(layout.receiver)>(\(entry.joined(separator: ", "))) : $\(method.type)"
+                    ref.forwarding = (apply, canonical)
+                }
+                references[fields[0]] = ref
+                return
             }
             if let fields = Pattern.groups(resultCall, in: line), let callee = references[fields[1]]?.symbol {
                 origins[fields[0]] = callee
@@ -102,10 +121,19 @@ enum SILGenericDispatch {
                     let arguments = tail[..<end].components(separatedBy: ", ")
                     let operands = tail[tail.index(end, offsetBy: 2)...].prefix { $0 != ")" }.components(separatedBy: ", ")
                     if !arguments.isEmpty, arguments.allSatisfy(SILGenericDispatch.nominal) {
-                        let evidence = Dictionary(uniqueKeysWithValues: operands.enumerated().compactMap { index, operand in
+                        var evidence = Dictionary(uniqueKeysWithValues: operands.enumerated().compactMap { index, operand in
                             origins[operand].map { (index, $0) }
                         })
-                        references[value]!.calls.insert(Call(substitutions: arguments, origins: evidence)); applied = value
+                        // Witness identity is valid only for this exact forwarding apply.
+                        // Never propagate it through the ordinary store/load origin map.
+                        var forwarded: String?
+                        if let forwarding = references[value]?.forwarding, let layout,
+                           rhs.trimmingCharacters(in: .whitespaces) == forwarding.apply {
+                            evidence[layout.selfIndex] = "@witness-self"
+                            forwarded = forwarding.method
+                        }
+                        references[value]!.calls.insert(Call(substitutions: arguments, origins: evidence, forwardedMethod: forwarded))
+                        applied = value
                     }
                 }
             }
@@ -136,7 +164,104 @@ enum SILGenericDispatch {
             for symbol in opaque { calls.removeValue(forKey: symbol) }
             guard !calls.isEmpty || !witnesses.isEmpty else { return nil }
             return Body(module: module, parameters: parameters, parameterOperands: parameterOperands, calls: calls,
-                        witnesses: witnesses.filter { !opaqueMethods.contains($0.key) })
+                        witnesses: witnesses.filter { !opaqueMethods.contains($0.key) },
+                        defaultMethod: entry == nil ? nil : layout?.canonicalType)
+        }
+    }
+
+    /// A non-generic witness thunk and the single-Self method it forwards to.
+    /// SIL lowers a single indirect result before the formal parameters. Only
+    /// the final formal of these two conventions can supply the receiver.
+    private struct MethodLayout {
+        private static let witness = try! NSRegularExpression(pattern: #"^@convention\(witness_method: ([\w.]+)\) \(([^()]*)\) -> (.+)$"#)
+        private static let method = try! NSRegularExpression(pattern: #"^@convention\(method\) <(Self|τ_0_0) where \1 : ([\w.]+)> \(([^()]*)\) -> (.+)$"#)
+        private static let entryArgument = try! NSRegularExpression(pattern: #"^(%\w+) : \$(.+)$"#)
+        private static let operand = try! NSRegularExpression(pattern: #"^(?:(@\w+) )?(\w+(?:\.\w+)*)(?:<(\w+(?:\.\w+)*)>)?$"#)
+
+        private struct Operand {
+            let convention: String
+            let name: String
+            let argument: String
+            var type: String { argument.isEmpty ? name : "\(name)<\(argument)>" }
+
+            init?(_ text: String) {
+                guard let fields = Pattern.groups(MethodLayout.operand, in: text) else { return nil }
+                convention = fields[0]
+                name = fields[1]
+                argument = fields[2]
+            }
+
+            var entryType: String {
+                ["@out", "@in", "@inout", "@in_guaranteed"].contains(convention) ? "*" + type : type
+            }
+        }
+
+        let type: String
+        let binder: String?
+        private let requirement: String
+        private let inputs: [Operand]
+        private let result: Operand
+        var receiver: String { inputs[inputs.count - 1].type }
+        var selfIndex: Int { inputs.count - 1 + (result.convention == "@out" ? 1 : 0) }
+
+        // SIL references use canonical generic names even when the definition
+        // retains source names. Compare the entire method type across fragments.
+        var canonicalType: String? {
+            binder.map { _ in type.replacingOccurrences(of: #"\bτ_0_0\b"#, with: "Self", options: .regularExpression) }
+        }
+
+        init?(declaration: String) {
+            guard let marker = declaration.range(of: " : $") else { return nil }
+            type = String(declaration[marker.upperBound...]).trimmingCharacters(in: .whitespaces)
+            let fields: [String]
+            if let witness = Pattern.groups(Self.witness, in: type) {
+                binder = nil
+                fields = witness
+            } else if let method = Pattern.groups(Self.method, in: type) {
+                binder = method[0]
+                fields = Array(method.dropFirst())
+            } else { return nil }
+            requirement = fields[0]
+            guard let arguments = parameterArguments(fields[1]),
+                  let result = Operand(fields[2]), ["", "@out"].contains(result.convention) else { return nil }
+            self.result = result
+            inputs = arguments.compactMap { Operand($0.trimmingCharacters(in: .whitespaces)) }
+            guard inputs.count == arguments.count, let last = inputs.last,
+                  ["@in_guaranteed", "@guaranteed", "@owned"].contains(last.convention),
+                  last.argument.isEmpty, binder == nil || last.name == binder,
+                  inputs.dropLast().allSatisfy({ ["", "@inout", "@in", "@in_guaranteed", "@guaranteed", "@owned"].contains($0.convention) })
+            else { return nil }
+        }
+
+        func entryOperands(_ line: String) -> [String]? {
+            let operands = result.convention == "@out" ? [result] + inputs : inputs
+            guard line.hasSuffix("):"), let entries = parameterArguments(String(line.dropFirst(4).dropLast(2))),
+                  entries.count == operands.count else { return nil }
+            var values = [String]()
+            for (entry, operand) in zip(entries, operands) {
+                guard let fields = Pattern.groups(Self.entryArgument, in: entry.trimmingCharacters(in: .whitespaces)),
+                      fields[1] == operand.entryType else { return nil }
+                values.append(fields[0])
+            }
+            return Set(values).count == values.count ? values : nil
+        }
+
+        func accepts(_ thunk: MethodLayout) -> Bool {
+            guard let binder, requirement == thunk.requirement, inputs.count == thunk.inputs.count else { return false }
+            // Associated types may lower to a concrete type, but must keep the
+            // same passing convention. They never supply a receiver identity.
+            var substitutions = [binder: thunk.receiver]
+            func matches(_ formal: String, _ actual: String) -> Bool {
+                if let expected = substitutions[formal] { return actual == expected }
+                guard formal.hasPrefix(binder + ".") else { return formal == actual }
+                guard !actual.isEmpty else { return false }
+                substitutions[formal] = actual
+                return true
+            }
+            return zip(inputs + [result], thunk.inputs + [thunk.result]).allSatisfy { formal, actual in
+                formal.convention == actual.convention && matches(formal.name, actual.name) &&
+                    matches(formal.argument, actual.argument)
+            }
         }
     }
 
@@ -181,7 +306,7 @@ enum SILGenericDispatch {
         private var known: Set<String>
 
         init?(_ node: FunctionNode) {
-            guard let body = node.genericDispatch, body.version == proofVersion else { return nil }
+            guard let body = node.genericDispatch, body.supportsDispatchEdges else { return nil }
             declarations = Set(body.witnesses.compactMap { declaration, receivers in
                 node.dynamicDeclarations.contains(declaration) && receivers.contains { receiver in
                     body.parameters.contains(String(receiver.prefix { $0 != "." }))
@@ -204,7 +329,7 @@ enum SILGenericDispatch {
 
     static func hasUnresolvedDispatch(on path: [String], in graph: DependencyGraph) -> Bool {
         zip(path, path.dropFirst()).contains { caller, callee in
-            guard let body = graph.functions[caller]?.genericDispatch, body.version == proofVersion else { return false }
+            guard let body = graph.functions[caller]?.genericDispatch, body.supportsDispatchEdges else { return false }
             return body.unresolvedTargets?.contains(callee) == true
         }
     }
@@ -302,7 +427,11 @@ enum SILGenericDispatch {
                     let types = call.substitutions.enumerated().compactMap { index, name -> ReceiverType? in
                         let parameter = bodies[callee]?.parameters.indices.contains(index) == true ? bodies[callee]!.parameters[index] : ""
                         let operand = bodies[callee]?.parameterOperands[parameter]
-                        return resolve(name, origin: operand.flatMap { call.origins[$0] })
+                        let origin = operand.flatMap { call.origins[$0] }
+                        if origin == "@witness-self" {
+                            guard let forwarded = call.forwardedMethod, forwarded == bodies[callee]?.defaultMethod else { return nil }
+                        }
+                        return resolve(name, origin: origin)
                     }
                     guard types.count == call.substitutions.count, let target = instantiate(callee, arguments: types) else { complete = false; break }
                     targets.insert(target)

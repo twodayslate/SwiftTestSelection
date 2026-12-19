@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 Zachary Gorak
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-"""Issue #133: compare positive dependency paths and UI mappings in fresh captures."""
+"""Issues #133 and #135: compare dependency paths and UI mappings in fresh captures."""
 import argparse
 import hashlib
 import json
@@ -12,13 +12,48 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-BODIES = {'separate': 'send(Sharing())', 'direct': 'Sharing().value',
-          'notes': 'send(Notes())', 'unknown': 'unknown(Sharing())'}
+SIMPLE = '''protocol Feature { var value: Int { get }; func reduce() -> Int }
+extension Feature { func reduce() -> Int { value } }
+func send<R: Feature>(_ feature: R) -> Int { feature.reduce() }
+func unknown(_ feature: any Feature) -> Int { send(feature) }
+'''
+ARGUMENT = '''protocol Feature { var value: Int { get }; func reduce(_ arg: Int) -> Int }
+extension Feature { func reduce(_ arg: Int) -> Int { value + arg } }
+func send<R: Feature>(_ feature: R) -> Int { feature.reduce(0) }
+'''
+INOUT = '''protocol Feature { var value: Int { get }; func reduce(_ state: inout Int) -> Int }
+extension Feature { func reduce(_ state: inout Int) -> Int { state += 1; return value } }
+func send<R: Feature>(_ feature: R) -> Int { var state = 0; return feature.reduce(&state) }
+'''
+INDIRECT = '''protocol Feature { associatedtype Result; var value: Result { get }; func reduce() -> Result }
+extension Feature { func reduce() -> Result { value } }
+func send<R: Feature>(_ feature: R) -> Int where R.Result == Int { feature.reduce() }
+'''
+COMBINED = '''protocol Feature {
+    associatedtype Result
+    var value: Result { get }
+    func reduce(_ state: inout Int, action: Int) -> Result
+}
+extension Feature {
+    func reduce(_ state: inout Int, action: Int) -> Result { state += action; return value }
+}
+func send<R: Feature>(_ feature: R) -> Int where R.Result == Int {
+    var state = 0
+    return feature.reduce(&state, action: 1)
+}
+'''
+VARIANTS = {
+    'separate': (SIMPLE, 'send(Sharing())'), 'direct': (SIMPLE, 'Sharing().value'),
+    'notes': (SIMPLE, 'send(Notes())'), 'unknown': (SIMPLE, 'unknown(Sharing())'),
+    'argument': (ARGUMENT, 'send(Sharing())'), 'inout': (INOUT, 'send(Sharing())'),
+    'indirect': (INDIRECT, 'send(Sharing())'), 'combined': (COMBINED, 'send(Sharing())'),
+    'combinedNotes': (COMBINED, 'send(Notes())'),
+}
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--tool', required=True, type=Path)
 p.add_argument('--destination', required=True)
 p.add_argument('--output', required=True, type=Path)
-p.add_argument('--variants', nargs='+', choices=BODIES, default=list(BODIES))
+p.add_argument('--variants', nargs='+', choices=VARIANTS, default=list(VARIANTS))
 a = p.parse_args()
 tool = a.tool.resolve(strict=True)
 work = Path(tempfile.mkdtemp(prefix='impact-generic-dispatch-')).resolve()
@@ -34,11 +69,8 @@ for variant in a.variants:
     source = directory / 'source'
     shutil.copytree(ROOT / 'Fixtures/XcodeUITests', source)
     (source / '.gitignore').write_text('.build/\n')
-    (source / 'App/Common.swift').write_text('''protocol Feature { var value: Int { get }; func reduce() -> Int }
-extension Feature { func reduce() -> Int { value } }
-func send<R: Feature>(_ feature: R) -> Int { feature.reduce() }
-func unknown(_ feature: any Feature) -> Int { send(feature) }
-''')
+    common_source, sharing_body = VARIANTS[variant]
+    (source / 'App/Common.swift').write_text(common_source)
     notes = source / 'App/Notes.swift'
     notes.write_text('''struct Notes: Feature { var value: Int { notesValue() } }
 func notesValue() -> Int { 1 }
@@ -46,14 +78,14 @@ public func notesTitle() -> Int { send(Notes()) }
 ''')
     (source / 'App/Sharing.swift').write_text('''struct Sharing: Feature { var value: Int { 7 } }
 public func sharingTitle() -> Int { BODY }
-'''.replace('BODY', BODIES[variant]))
+'''.replace('BODY', sharing_body))
     (source / 'UnitTests/ProductionTests.swift').write_text('''import Testing
 import ImpactDemo
 @Suite struct TitleTests {
     @Test func notes() { #expect(notesTitle() == 2) }
     @Test func sharing() { #expect(sharingTitle() == EXPECTED_SHARING) }
 }
-'''.replace('EXPECTED_SHARING', '2' if variant == 'notes' else '7'))
+'''.replace('EXPECTED_SHARING', '2' if sharing_body == 'send(Notes())' else '7'))
     (source / 'CheckoutUITests/CheckoutUITests.swift').write_text('''import Testing
 import XCTest
 @MainActor @Suite struct NotesUI {
@@ -101,7 +133,7 @@ import XCTest
     print(variant, 'capturing head', flush=True)
     report = json.loads(run([tool, 'select', *common, '--base', base, '--head', head, '--merge-base', '--head-only', '--build-time-sil', ROOT / 'Scripts/capture-build.py', '--retain-build', bundle, '--format', 'json']))
     (directory / 'report.json').write_text(json.dumps(report, indent=2))
-    crosses = variant in ['notes', 'unknown']
+    crosses = sharing_body == 'send(Notes())' or variant == 'unknown'
     units = ['UnitTests/TitleTests/notes()']
     mapped = ['CheckoutUITests/NotesUI/launch()']
     if crosses:
@@ -129,7 +161,7 @@ import XCTest
     assert report['selectedTests'] == expected, report['selectedTests']
     graph = bundle / 'head-graph.json'
     verify = run([tool, 'verify-build', *common, '--report', directory / 'report.json', '--head-graph', graph])
-    ledger['variants'][variant] = dict(base=base, head=head, sharingBody=BODIES[variant], retainedBundle=str(bundle),
+    ledger['variants'][variant] = dict(base=base, head=head, sharingBody=sharing_body, retainedBundle=str(bundle),
         selectedTests=report['selectedTests'], unitDependencies=units, explicitMappings=mapped, explanations=evidence,
         diagnostics=report['diagnostics'], capturedHeadBuilds=1, captureConsumptionModules=3, baseCompilerBuilds=0,
         compilerReplays=0, verifyBuild=verify, graphSHA256=hashlib.sha256(graph.read_bytes()).hexdigest())
