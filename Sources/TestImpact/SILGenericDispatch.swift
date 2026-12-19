@@ -15,6 +15,9 @@ enum SILGenericDispatch {
         var parameterOperands: [String: Int]
         var calls: [String: Set<Call>]
         var witnesses: [String: Set<String>]
+        /// Bound graph edges supplied only by a generic witness that stayed broad.
+        /// Nil predates dispatch binding or edge provenance capture.
+        var unresolvedTargets: Set<String>? = nil
     }
 
     struct Call: Codable, Hashable, Sendable {
@@ -170,14 +173,39 @@ enum SILGenericDispatch {
         var module: String
     }
 
-    static func hasUnresolvedDispatch(on path: [String], in graph: DependencyGraph) -> Bool {
-        path.contains { id in
-            guard let node = graph.functions[id], let body = node.genericDispatch, body.version == proofVersion else { return false }
-            return body.witnesses.contains { declaration, receivers in
+    /// Track dispatch provenance while candidate edges are added. Independent
+    /// direct or concrete edges take precedence when they reach the same target.
+    struct DispatchEdges {
+        private var declarations: Set<String>
+        private var possible: Set<String>
+        private var known: Set<String>
+
+        init?(_ node: FunctionNode) {
+            guard let body = node.genericDispatch, body.version == proofVersion else { return nil }
+            declarations = Set(body.witnesses.compactMap { declaration, receivers in
                 node.dynamicDeclarations.contains(declaration) && receivers.contains { receiver in
                     body.parameters.contains(String(receiver.prefix { $0 != "." }))
-                }
-            }
+                } ? declaration : nil
+            })
+            guard !declarations.isEmpty else { return nil }
+            possible = body.unresolvedTargets ?? []
+            known = node.dependencies.subtracting(possible)
+        }
+
+        mutating func record(_ targets: Set<String>, for declaration: String) {
+            if declarations.contains(declaration) { possible.formUnion(targets) }
+            else { known.formUnion(targets) }
+        }
+
+        mutating func recordKnown(_ targets: Set<String>) { known.formUnion(targets) }
+
+        var unresolvedTargets: Set<String> { possible.subtracting(known) }
+    }
+
+    static func hasUnresolvedDispatch(on path: [String], in graph: DependencyGraph) -> Bool {
+        zip(path, path.dropFirst()).contains { caller, callee in
+            guard let body = graph.functions[caller]?.genericDispatch, body.version == proofVersion else { return false }
+            return body.unresolvedTargets?.contains(callee) == true
         }
     }
 

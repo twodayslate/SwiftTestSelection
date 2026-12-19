@@ -243,6 +243,7 @@ enum XcodeCompilerGraph {
         SwiftTestingDiscoveryRoots.bindTraitWitnesses(graph: &graph, tables: tables, compiler: compiler)
         let localModules = projectModules ?? Set(graph.functions.values.filter { !$0.regions.isEmpty }.map(\.module))
         for symbol in graph.functions.keys {
+            var genericEdges = SILGenericDispatch.DispatchEdges(graph.functions[symbol]!)
             // String(describing:) can call into the project from inside Swift.
             // Bind the same SIL witness-table slots as an explicit witness_method.
             for requirement in graph.functions[symbol]!.swiftTestingFormattingRequirements ?? [] {
@@ -252,11 +253,13 @@ enum XcodeCompilerGraph {
                     continue
                 }
                 graph.functions[symbol]!.dependencies.formUnion(witnesses)
+                genericEdges?.recordKnown(witnesses)
                 graph.functions[symbol]!.resolvedDynamicDeclarations.insert(requirement)
             }
             for declaration in graph.functions[symbol]!.dynamicDeclarations {
                 if let candidates = tables[declaration], !candidates.isEmpty {
                     graph.functions[symbol]!.dependencies.formUnion(candidates)
+                    genericEdges?.record(candidates, for: declaration)
                     graph.functions[symbol]!.resolvedDynamicDeclarations.insert(declaration)
                 } else if let separator = declaration.range(of: "@witness:") {
                     let general = String(declaration[..<separator.lowerBound])
@@ -278,12 +281,17 @@ enum XcodeCompilerGraph {
                         continue
                     }
                     // Never turn a missing concrete table into proof of no impact.
-                    graph.functions[symbol]!.dependencies.formUnion(tables[general] ?? [])
+                    let candidates = tables[general] ?? []
+                    graph.functions[symbol]!.dependencies.formUnion(candidates)
+                    genericEdges?.record(candidates, for: declaration)
                     graph.functions[symbol]!.uncertainties.insert("Unresolved project dispatch: " + declaration)
                     if !node.hasProjectRuntimeContext {
                         graph.functions[symbol]!.uncertainties.insert("Imported conformance: unresolved " + key)
                     }
                 }
+            }
+            if let genericEdges {
+                graph.functions[symbol]!.genericDispatch?.unresolvedTargets = genericEdges.unresolvedTargets
             }
         }
     }
@@ -388,6 +396,7 @@ enum XcodeCompilerGraph {
             }
         }
         for symbol in graph.functions.keys {
+            var genericEdges = SILGenericDispatch.DispatchEdges(graph.functions[symbol]!)
             for declaration in graph.functions[symbol]!.dynamicDeclarations {
                 // Super dispatch cannot target a descendant override, even when
                 // that descendant's ancestry is only partially known.
@@ -412,6 +421,7 @@ enum XcodeCompilerGraph {
                     }
                 }
                 graph.functions[symbol]!.dependencies.formUnion(overrideCandidates)
+                genericEdges?.record(overrideCandidates, for: declaration)
                 if !graph.functions[symbol]!.resolvedDynamicDeclarations.contains(declaration) {
                     // Objective-C entry points (including XCTest initializers)
                     // may have no Swift vtable slot. Include all matching
@@ -419,6 +429,7 @@ enum XcodeCompilerGraph {
                     let candidates = (implementations[declaration] ?? []).union(overrideCandidates)
                     if !candidates.isEmpty {
                         graph.functions[symbol]!.dependencies.formUnion(candidates)
+                        genericEdges?.record(candidates, for: declaration)
                         graph.functions[symbol]!.resolvedDynamicDeclarations.insert(declaration)
                         continue
                     }
@@ -427,6 +438,9 @@ enum XcodeCompilerGraph {
                         graph.functions[symbol]!.uncertainties.insert("Unresolved project dispatch: " + declaration)
                     }
                 }
+            }
+            if let genericEdges {
+                graph.functions[symbol]!.genericDispatch?.unresolvedTargets = genericEdges.unresolvedTargets
             }
         }
         // Preserve every matching symbol, including thunks and duplicate names.

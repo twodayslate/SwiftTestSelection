@@ -4,7 +4,7 @@ import Foundation
 import Testing
 @testable import TestImpact
 
-@Test(.serialized, arguments: ["separate", "direct", "notes", "both", "relay", "recursive", "unknown", "escaped", "mixedEscape", "typedInput", "missing", "version", "origins", "missingOrigin", "witness", "conflicting", "ambiguous", "collision"])
+@Test(.serialized, arguments: ["separate", "direct", "notes", "both", "relay", "recursive", "unknown", "directEdge", "contextEdge", "escaped", "mixedEscape", "typedInput", "missing", "version", "origins", "missingOrigin", "witness", "conflicting", "ambiguous", "collision"])
 func compiledGenericDispatchPreservesConcreteContexts(scenario: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("generic-dispatch-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -16,17 +16,21 @@ func compiledGenericDispatchPreservesConcreteContexts(scenario: String) throws {
     case "both": sharing = "send(Sharing()) + send(Notes())"
     case "relay": sharing = "relay(Sharing())"
     case "recursive": sharing = "recursive(Sharing(), 2)"
-    case "unknown": sharing = "unknown(Sharing())"
+    case "unknown", "directEdge", "contextEdge": sharing = "unknown(Sharing())"
     case "escaped": sharing = "escape(Sharing())()"
     case "mixedEscape": sharing = "let escaped = escape(Sharing()); return send(Sharing()) + escaped()"
     case "typedInput": sharing = "input(Sharing())"
     default: sharing = "send(Sharing())"
     }
-    let expectedSharing = scenario == "notes" ? 2 : scenario == "both" ? 9 : scenario == "mixedEscape" ? 14 : 7
+    let independentCall = ["directEdge", "contextEdge"].contains(scenario)
+    let sendBody = scenario == "directEdge" ? "feature.reduce() + notesValue()" :
+        scenario == "contextEdge" ? "feature.reduce() + read(Notes())" : "feature.reduce()"
+    let expectedSharing = scenario == "notes" ? 2 : scenario == "both" || independentCall ? 9 : scenario == "mixedEscape" ? 14 : 7
     let files = ["Common.swift": """
     protocol Feature { var value: Int { get }; func reduce() -> Int }
     extension Feature { func reduce() -> Int { value } }
-    func send<R: Feature>(_ feature: R) -> Int { feature.reduce() }
+    func send<R: Feature>(_ feature: R) -> Int { \(sendBody) }
+    func read<R: Feature>(_ feature: R) -> Int { feature.value }
     func relay<T: Feature>(_ feature: T) -> Int { send(feature) }
     func recursive<T: Feature>(_ feature: T, _ n: Int) -> Int {
         if n == 0 { return send(feature) }; return recursive(feature, n - 1)
@@ -44,7 +48,7 @@ func compiledGenericDispatchPreservesConcreteContexts(scenario: String) throws {
     """, "Tests.swift": """
     import Testing
     @Suite struct TitleTests {
-        @Test func notes() { #expect(notesTitle() == 2) }
+        @Test func notes() { #expect(notesTitle() == \(independentCall ? 4 : 2)) }
         @Test func sharing() { #expect(sharingTitle() == \(expectedSharing)) }
     }
     """, "UI.swift": """
@@ -125,40 +129,67 @@ func compiledGenericDispatchPreservesConcreteContexts(scenario: String) throws {
             let mapped = Set(report.explanations.filter { $0.kind == "explicitMapping" }.map(\.test))
             #expect(units == (crosses ? Set(tests.prefix(2)) : [tests[0]]), "\(report.explanations)")
             #expect(mapped == (crosses ? Set(tests.suffix(2)) : [tests[2]]), "\(report.explanations)")
-            if ["unknown", "escaped", "mixedEscape", "witness", "ambiguous", "collision"].contains(scenario) {
+            let possible = ["unknown", "escaped", "mixedEscape", "witness", "ambiguous", "collision"].contains(scenario)
+            if possible || independentCall {
                 let headOnly = XcodeHeadOnlySelector.select(current: restored,
                     source: .init(base: previous.sources, mappings: restored.mappings), changes: [.init(path: "Notes.swift")], baseRevision: "base")
                 for selection in [report, headOnly] {
-                    #expect(selection.explanations.contains { $0.test == tests[1] && $0.kind == "dependency" && $0.reason.contains("unresolved generic dispatch") })
-                    #expect(selection.explanations.contains { $0.test == tests[3] && $0.kind == "explicitMapping" && $0.reason.contains("unresolved generic dispatch") })
+                    #expect(selection.explanations.contains { $0.test == tests[1] && $0.kind == "dependency" && $0.reason.contains("unresolved generic dispatch") == possible })
+                    #expect(selection.explanations.contains { $0.test == tests[3] && $0.kind == "explicitMapping" && $0.reason.contains("unresolved generic dispatch") == possible })
                 }
                 let restoredGraph = try #require(restored.dependencies)
                 let regions = restoredGraph.functions.values.filter { $0.name == "notesValue()" }.flatMap(\.regions)
                 let staticReport = StaticSelector.select(current: restoredGraph, previous: restoredGraph,
                     changes: [.init(path: "Notes.swift", oldRegions: regions, newRegions: regions)], baseRevision: "base")
-                #expect(staticReport.explanations.contains { $0.test == tests[1] && $0.kind == "dependency" && $0.reason.contains("unresolved generic dispatch") })
+                #expect(staticReport.explanations.contains { $0.test == tests[1] && $0.kind == "dependency" && $0.reason.contains("unresolved generic dispatch") == possible })
+                if independentCall {
+                    let path = try #require(restoredGraph.dependencyPath(from: restoredGraph.tests[tests[1]] ?? [], to: leaves))
+                    let sendIndex = try #require(path.firstIndex(of: send.id))
+                    #expect(!SILGenericDispatch.hasUnresolvedDispatch(on: Array(path[...sendIndex]), in: restoredGraph))
+                    #expect(!SILGenericDispatch.hasUnresolvedDispatch(on: path, in: restoredGraph))
+                    if scenario == "contextEdge" {
+                        #expect(path[sendIndex + 1].contains("@generic:"))
+                        #expect(restoredGraph.functions[send.id]?.compilerReferences?.contains(path[sendIndex + 1]) == false)
+                    } else {
+                        #expect(restoredGraph.functions[send.id]?.compilerReferences?.contains(path[sendIndex + 1]) == true)
+                    }
+                }
             } else if !crosses {
                 #expect(!report.explanations.contains { $0.reason.contains("unresolved generic dispatch") })
             }
-            if scenario == "unknown" {
-                verifyGenericUIFeatureDependencies(current: restored, previous: previous)
+            if scenario == "unknown" || independentCall {
+                verifyGenericUIFeatureDependencies(current: restored, previous: previous, possibleSharing: !independentCall)
             }
             if let reference { #expect(report.selectedTests == reference) }
             else { reference = report.selectedTests }
-            if scenario == "separate" {
+            if ["separate", "unknown"].contains(scenario) {
                 var beforeHelperEdit = restored
                 beforeHelperEdit.sources["Fixture:Common.swift"] = .parse(files["Common.swift"]!.replacingOccurrences(
                     of: "{ feature.reduce() }", with: "{ feature.reduce() + 1 }"), path: "Common.swift", module: "Fixture")
-                let helperEdit = XcodeFineSelector.select(current: restored, previous: beforeHelperEdit,
-                    changes: [.init(path: "Common.swift")], baseRevision: "base")
-                #expect(Set(helperEdit.explanations.filter { $0.kind == "dependency" && $0.test.hasPrefix("Unit/") }.map(\.test)) == Set(tests.prefix(2)))
-                #expect(Set(helperEdit.explanations.filter { $0.kind == "explicitMapping" }.map(\.test)) == Set(tests.suffix(2)))
+                let restoredGraph = try #require(restored.dependencies)
+                let regions = try #require(restoredGraph.functions[send.id]).regions
+                let helperEdits = [
+                    XcodeFineSelector.select(current: restored, previous: beforeHelperEdit,
+                        changes: [.init(path: "Common.swift")], baseRevision: "base"),
+                    XcodeHeadOnlySelector.select(current: restored,
+                        source: .init(base: beforeHelperEdit.sources, mappings: restored.mappings),
+                        changes: [.init(path: "Common.swift")], baseRevision: "base")
+                ]
+                for helperEdit in helperEdits {
+                    #expect(Set(helperEdit.explanations.filter { $0.kind == "dependency" && $0.test.hasPrefix("Unit/") }.map(\.test)) == Set(tests.prefix(2)))
+                    #expect(Set(helperEdit.explanations.filter { $0.kind == "explicitMapping" }.map(\.test)) == Set(tests.suffix(2)))
+                    #expect(!helperEdit.explanations.contains { $0.reason.contains("unresolved generic dispatch") })
+                }
+                let staticEdit = StaticSelector.select(current: restoredGraph, previous: restoredGraph,
+                    changes: [.init(path: "Common.swift", oldRegions: regions, newRegions: regions)], baseRevision: "base")
+                #expect(Set(staticEdit.explanations.filter { $0.kind == "dependency" && $0.test.hasPrefix("Unit/") }.map(\.test)) == Set(tests.prefix(2)))
+                #expect(!staticEdit.explanations.contains { $0.reason.contains("unresolved generic dispatch") })
             }
         }
     }
 }
 
-private func verifyGenericUIFeatureDependencies(current: XcodeTestGraph, previous: XcodeTestGraph) {
+private func verifyGenericUIFeatureDependencies(current: XcodeTestGraph, previous: XcodeTestGraph, possibleSharing: Bool) {
     let ui = ["UI/SharingUI"]
     let features = current.mappings!.features + [
         UIFeatureMappings.Feature(name: "transitive", tests: ui, dependsOn: ["dependent"]),
@@ -183,18 +214,61 @@ private func verifyGenericUIFeatureDependencies(current: XcodeTestGraph, previou
         ]
         for report in reports {
             let matches = report.explanations.filter { $0.kind == "explicitMapping" }
-            let possible: Set<String> = ["sharing", "dependent", "transitive", "possibleCycle"]
-            let confirmed: Set<String> = ["notes", "confirmedRelay", "mixed", "mixedChild", "confirmedCycle", "direct", "owned"]
+            let sharing: Set<String> = ["sharing", "dependent", "transitive", "possibleCycle"]
+            let possible: Set<String> = possibleSharing ? sharing : []
+            let confirmed: Set<String> = Set(["notes", "confirmedRelay", "mixed", "mixedChild", "confirmedCycle", "direct", "owned"]).union(possibleSharing ? [] : sharing)
             #expect(Set(matches.compactMap { $0.path.first }) == possible.union(confirmed))
             for match in matches {
                 #expect(match.reason.contains("unresolved generic dispatch") == possible.contains(match.path[0]), "\(match)")
                 // Upgrading an existing possible match must also replace its
                 // path with the independently confirmed dependency's evidence.
-                if ["mixed", "owned"].contains(match.path[0]) {
+                if possibleSharing && ["mixed", "owned"].contains(match.path[0]) {
                     #expect(match.path.dropFirst().first == "confirmedRelay", "\(match)")
                 }
             }
         }
+    }
+}
+
+@Test(arguments: ["tables", "source"])
+func genericDispatchUncertaintyTracksOnlyCandidateEdges(binding: String) throws {
+    let region = SourceRegion(path: "Common.swift", startLine: 1, endLine: 1)
+    var root = FunctionNode(id: "root", module: "Fixture", name: "send<A>(_:)", regions: [region],
+        dependencies: ["direct", "directOverlap"],
+        dynamicDeclarations: ["Feature.reduce", "Other.value@witness:Notes"])
+    root.captureModules = ["Fixture"]
+    root.compilerReferences = root.dependencies
+    root.genericDispatch = .init(module: "Fixture", parameters: ["R"], parameterOperands: ["R": 0], calls: [:],
+        witnesses: ["Feature.reduce": ["R"], "Other.value": ["Notes"]])
+    let broad: Set<String> = ["broadOnly", "directOverlap", "concreteOverlap"]
+    let concrete: Set<String> = ["concreteOnly", "concreteOverlap"]
+    var functions = [root.id: root]
+    for id in broad.union(concrete).union(["direct"]) {
+        functions[id] = FunctionNode(id: id, module: "Fixture",
+            name: broad.contains(id) ? "Feature.reduce()" : "Other.value.getter", regions: [region])
+    }
+    var graph = DependencyGraph(functions: functions)
+    var tables = ["Other.value@witness:Notes": concrete]
+    if binding == "tables" { tables["Feature.reduce"] = broad }
+    XcodeCompilerGraph.resolveDispatch(&graph, tables: tables)
+    let resolved = graph.functions
+    XcodeCompilerGraph.resolveDispatch(&graph, tables: tables)
+    #expect(graph.functions == resolved)
+    XcodeCompilerGraph.bind(tests: [], modules: [:], sources: [:], graph: &graph)
+    let bound = graph.functions
+    XcodeCompilerGraph.bind(tests: [], modules: [:], sources: [:], graph: &graph)
+    #expect(graph.functions == bound)
+    #expect(graph.functions[root.id]?.dependencies == broad.union(concrete).union(["direct"]))
+    var snapshot = XcodeTestGraph(targets: [], tests: [])
+    snapshot.dependencies = graph
+    for data in [try GraphArchive.encode(snapshot), try JSONEncoder().encode(snapshot)] {
+        let restored = try #require(try GraphArchive.decode(data).dependencies)
+        #expect(SILGenericDispatch.hasUnresolvedDispatch(on: ["root", "broadOnly"], in: restored))
+        for target in ["direct", "directOverlap", "concreteOnly", "concreteOverlap"] {
+            #expect(!SILGenericDispatch.hasUnresolvedDispatch(on: ["root", target], in: restored))
+        }
+        #expect(!SILGenericDispatch.hasUnresolvedDispatch(on: [], in: restored))
+        #expect(!SILGenericDispatch.hasUnresolvedDispatch(on: ["root"], in: restored))
     }
 }
 

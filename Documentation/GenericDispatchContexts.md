@@ -45,6 +45,11 @@ The unbound generic body remains available for unknown and escaped calls. Paths
 through a recorded generic witness that remains broad, including a concrete
 context whose witness lookup failed, are described as possible dependencies
 through unresolved generic dispatch in unit explanations and UI mapping reasons.
+Dispatch binding records the candidate edges supplied by those broad witnesses.
+Only paths traversing one of those edges receive that wording: unrelated direct
+calls, contextual direct calls, concrete witnesses and paths ending at the generic
+body keep their ordinary dependency explanations. An independent known edge to the
+same target also takes precedence over a broad witness candidate.
 UI feature dependencies preserve that uncertainty transitively, including through
 cycles. An independent confirmed match takes precedence and supplies its own
 explanation path, regardless of feature order.
@@ -60,7 +65,8 @@ graph paths, dense-index paths, unit `dependency` explanations and UI
 `explicitMapping` matches, including JSON and compact archive round trips.
 Controls cover separate conformances, direct property access, a genuine Notes
 call, both concrete calls in one body, generic relays, recursion, existential and
-escaped calls, mixed direct/escaped references, and missing, conflicting,
+escaped calls, mixed direct/escaped references, independent direct and contextual
+calls inside unbound generic bodies, and missing, conflicting,
 ambiguous or differently owned evidence. A separately compiled module with its own
 `Sharing` type verifies that an imported receiver cannot be mistaken for the local
 conformance when its witness table is absent, including when a dictionary with
@@ -68,7 +74,10 @@ nested type arguments precedes the receiver and a local namesake follows it.
 Missing and ambiguous witness controls verify uncertainty wording after archive
 round trips. Dependency controls cover possible-only chains and cycles, mixed
 confirmed/possible matches, and both feature orders in both selector modes.
-Repeated dispatch resolution preserves the graph.
+Generic-helper edits verify that stopping at an unbound body introduces no
+dispatch uncertainty. Candidate binding controls cover independent concrete edges
+and overlapping direct/concrete targets for both table and source fallback binding.
+Repeated dispatch resolution and source binding preserve the graph.
 
 The native reproduction uses app-hosted Swift Testing unit tests and two separate
 `@MainActor` Swift Testing UI suites which launch and terminate the app. Only
