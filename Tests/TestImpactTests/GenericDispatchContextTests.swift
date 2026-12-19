@@ -9,6 +9,44 @@ func compiledGenericDispatchPreservesConcreteContexts(scenario: String) throws {
     try verifyCompiledGenericDispatch(scenario: scenario)
 }
 
+@Test(.serialized, arguments: ["marker", "sameType", "refined"], ["separate", "notes"])
+func genericDispatchThroughConstrainedDefaultWitness(layout: String, scenario: String) throws {
+    let implementation: String, conformances: String
+    switch layout {
+    case "marker": (implementation, conformances) = ("Feature where Self: Marker", "Feature, Marker")
+    case "sameType": (implementation, conformances) = ("Feature where Kind == Int", "Feature")
+    default: (implementation, conformances) = ("Child", "Child")
+    }
+    try verifyCompiledGenericDispatch(scenario: scenario, common: """
+    protocol Marker {}
+    protocol Feature { associatedtype Kind = Int; var value: Int { get }; func reduce() -> Int }
+    protocol Child: Feature {}
+    extension \(implementation) { func reduce() -> Int { value } }
+    func send<R: Feature>(_ feature: R) -> Int { feature.reduce() }
+    """, conformances: conformances)
+}
+
+@Test(.serialized, arguments: ["separate", "notes", "missingRefinement", "differentConstraint"])
+func genericDispatchThroughRefinedCombinedWitness(scenario: String) throws {
+    try verifyCompiledGenericDispatch(scenario: scenario, common: """
+    protocol Marker {}
+    protocol Feature {
+        associatedtype Result
+        var value: Result { get }
+        func reduce(_ state: inout Int, action: Int) -> Result
+    }
+    protocol Child: Feature {}
+    protocol Grandchild: Child {}
+    extension Grandchild where Self: Marker {
+        func reduce(_ state: inout Int, action: Int) -> Result { state += action; return value }
+    }
+    func send<R: Feature>(_ feature: R) -> Int where R.Result == Int {
+        var state = 0
+        return feature.reduce(&state, action: 1)
+    }
+    """, conformances: "Grandchild, Marker")
+}
+
 @Test(.serialized, arguments: ["argument", "inout", "indirect"], ["separate", "notes"])
 func genericDispatchThroughDefaultWitness(layout: String, scenario: String) throws {
     let signature: String, implementation: String, call: String
@@ -77,6 +115,22 @@ func genericDispatchThroughAssociatedReducerWitness(scenario: String) throws {
     """)
 }
 
+@Test func genericDispatchBaseProtocolsRequireMatchingConformance() {
+    let parsed = SILParser.parse("""
+    sil_witness_table hidden Sharing: Child module Fixture {
+      base_protocol Feature: Sharing: Feature module Fixture
+      base_protocol OtherReceiver: Notes: OtherReceiver module Fixture
+      base_protocol OtherModule: Sharing: OtherModule module Other
+      base_protocol Mismatch: Sharing: Different module Fixture
+    }
+    sil_witness_table hidden Sharing: Child module Other {
+      base_protocol OtherTable: Sharing: OtherTable module Fixture
+    }
+    """, module: "Fixture", sourceRoot: FileManager.default.temporaryDirectory)
+    let key = SILGenericDispatch.baseProtocolKey(module: "Fixture", receiver: "Sharing", derived: "Child")
+    #expect(parsed.dispatchTargets[key] == ["Feature"])
+}
+
 @Test func genericDispatchAuthenticatesWitnessForwarding() throws {
     // Use non-positional SSA numbers. The state and result addresses are
     // interchangeable by type alone, but only one is the result buffer.
@@ -98,6 +152,7 @@ func genericDispatchThroughAssociatedReducerWitness(scenario: String) throws {
     #expect(call.origins == [3: "@witness-self"])
     #expect(call.forwardedMethod != nil)
     let wrongConvention = method.replacingOccurrences(of: "@inout", with: "@in_guaranteed")
+    let otherBinder = method.replacingOccurrences(of: " : Feature>", with: " : Feature, T : Marker>")
     for invalid in [
         calls(arguments: "%8, %5, %4, %7"), calls(arguments: "%5, %8, %4, %8"),
         calls(arguments: "%5, %8, %7"), calls(arguments: operands + ", %7"),
@@ -106,6 +161,7 @@ func genericDispatchThroughAssociatedReducerWitness(scenario: String) throws {
         calls(header: witness.replacingOccurrences(of: "@out Int", with: "(@out Int, @out Int)")),
         calls(header: witness.replacingOccurrences(of: "@in_guaranteed", with: "@inout")),
         calls(reference: wrongConvention), calls(applied: wrongConvention),
+        calls(reference: otherBinder, applied: otherBinder),
         calls(reference: wrongConvention, applied: wrongConvention)
     ] {
         #expect(invalid.allSatisfy { $0.origins.isEmpty && $0.forwardedMethod == nil })
@@ -113,7 +169,7 @@ func genericDispatchThroughAssociatedReducerWitness(scenario: String) throws {
     #expect(calls(extra: "%11 = partial_apply %9<Sharing>(%7) : $\(method)").isEmpty)
 }
 
-private func verifyCompiledGenericDispatch(scenario: String, common: String? = nil) throws {
+private func verifyCompiledGenericDispatch(scenario: String, common: String? = nil, conformances: String = "Feature") throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("generic-dispatch-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -147,11 +203,11 @@ private func verifyCompiledGenericDispatch(scenario: String, common: String? = n
     func escape<R: Feature>(_ feature: R) -> () -> Int { { send(feature) } }
     func input(_ feature: Sharing) -> Int { send(feature) }
     """, "Notes.swift": """
-    struct Notes: Feature { var value: Int { notesValue() } }
+    struct Notes: \(conformances) { var value: Int { notesValue() } }
     func notesValue() -> Int { 2 }
     func notesTitle() -> Int { send(Notes()) }
     """, "Sharing.swift": """
-    struct Sharing: Feature { var value: Int { 7 } }
+    struct Sharing: \(conformances) { var value: Int { 7 } }
     func sharingTitle() -> Int { \(sharing) }
     """, "Tests.swift": """
     import Testing
@@ -205,11 +261,20 @@ private func verifyCompiledGenericDispatch(scenario: String, common: String? = n
             let id = try #require(tables["Feature.reduce@witness:Sharing"]?.first)
             if scenario == "missingForwarder" { graph.functions[id]?.genericDispatch = nil }
             else { graph.functions[id]?.genericDispatch?.version = 2 }
-        case "differentMethod", "oldMethod":
+        case "missingRefinement":
+            let key = SILGenericDispatch.baseProtocolKey(module: "Fixture", receiver: "Sharing", derived: "Child")
+            #expect(tables.removeValue(forKey: key) == ["Feature"])
+        case "differentMethod", "oldMethod", "differentConstraint":
             let method = try #require(graph.functions.values.first { $0.genericDispatch?.witnesses["Feature.value"] != nil })
-            try #require(method.genericDispatch?.defaultMethod != nil)
-            if scenario == "oldMethod" { graph.functions[method.id]?.genericDispatch?.version = 2 }
-            else { graph.functions[method.id]?.genericDispatch?.defaultMethod = "different convention" }
+            let signature = try #require(method.genericDispatch?.defaultMethod)
+            if scenario == "oldMethod" {
+                graph.functions[method.id]?.genericDispatch?.version = 3
+            } else if scenario == "differentConstraint" {
+                #expect(signature.contains("Self : Marker"))
+                graph.functions[method.id]?.genericDispatch?.defaultMethod = signature.replacingOccurrences(of: "Marker", with: "Other")
+            } else {
+                graph.functions[method.id]?.genericDispatch?.defaultMethod = "different convention"
+            }
         case "ambiguousGetter":
             tables[SILGenericDispatch.witnessPrefix + "Fixture:Feature.value@witness:Sharing"] = tables["Feature.value"]
         default: break
@@ -247,7 +312,8 @@ private func verifyCompiledGenericDispatch(scenario: String, common: String? = n
             let headOnly = XcodeHeadOnlySelector.select(current: restored,
                 source: .init(base: previous.sources, mappings: restored.mappings), changes: [.init(path: "Notes.swift")], baseRevision: "base")
             let possible = ["unknown", "escaped", "mixedEscape", "witness", "ambiguous", "collision",
-                            "missingForwarder", "oldForwarder", "differentMethod", "oldMethod", "ambiguousGetter"].contains(scenario)
+                            "missingForwarder", "oldForwarder", "differentMethod", "oldMethod", "ambiguousGetter",
+                            "missingRefinement", "differentConstraint"].contains(scenario)
             for selection in [report, headOnly] {
                 let units = Set(selection.explanations.filter { $0.kind == "dependency" && $0.test.hasPrefix("Unit/") }.map(\.test))
                 let mapped = Set(selection.explanations.filter { $0.kind == "explicitMapping" }.map(\.test))

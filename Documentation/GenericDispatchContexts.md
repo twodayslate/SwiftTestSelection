@@ -45,6 +45,14 @@ including the passing conventions. Associated types can occupy argument and resu
 slots without providing a receiver identity. Reordered arguments, multiple
 indirect results and unsupported layouts keep the generic body reachable.
 
+A constrained default keeps all of its protocol and same-type requirements in
+the signature comparison. Only constraints directly on `Self` can identify the
+receiver's protocol. When a `Child` extension supplies a default for a
+`Feature` requirement, the compiler emits the witness for `Feature` and the
+method for `Child`. The graph follows the compiler's `base_protocol` entries
+from `Child` to `Feature` for that receiver and module. A missing link keeps
+the call broad, even if another conforming type has a complete chain.
+
 Associated types, constructed generic types, packs and opened existentials cannot
 establish a concrete receiver. Narrowing a witness requires one captured
 implementation in both its emitter-scoped and ordinary concrete table.
@@ -68,7 +76,7 @@ cycles. An independent confirmed match takes precedence and supplies its own
 explanation path, regardless of feature order.
 Missing older evidence cannot always identify the uncertainty more precisely.
 JSON and compact archives preserve the optional evidence. Earlier proof versions
-disable narrowing. Version 2 graphs retain their recorded unresolved edges.
+disable narrowing. Version 2 and 3 graphs retain their recorded unresolved edges.
 Compiler-fragment and revision cache identities advance with the new proof.
 
 ## Validation
@@ -98,6 +106,8 @@ associated result, and a reducer with both arguments and an indirect result.
 They check both a disjoint Sharing call and a real Notes call in both selectors.
 Additional cases exercise associated state and action types, a generic result
 wrapper, swapped addresses, mismatched conventions and escaped method references.
+The constrained and refining protocol controls also check zero-argument defaults,
+multi-level refinement, missing conformance records and mismatched constraints.
 
 The native reproduction uses app-hosted Swift Testing unit tests and two separate
 `@MainActor` Swift Testing UI suites which launch and terminate the app. Only

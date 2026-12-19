@@ -135,6 +135,7 @@ public enum SILParser {
         static let witnessType = try! NSRegularExpression(pattern: #"\bwitness_method \$([\w.]+),"#)
         static let classTable = try! NSRegularExpression(pattern: #"^sil_vtable(?: \[[^\]]+\])* ([\w.]+) \{"#)
         static let witnessTable = try! NSRegularExpression(pattern: #"^sil_witness_table(?: [\w]+)* ([\w.]+): ([\w.]+) module ([\w]+) \{"#)
+        static let baseProtocol = try! NSRegularExpression(pattern: #"^base_protocol ([\w.]+): ([\w.]+): \1 module (\w+)$"#)
         static let associatedScope = try! NSRegularExpression(pattern: #"^associated_conformance \(TestScopeProvider: TestScoping\): ([\w.]+): TestScoping module ([\w]+)$"#)
         static let externalWitness = try! NSRegularExpression(pattern: #"^sil_witness_table(?: [\w]+| \[[^\]]+\])* ([\w.]+): ([\w.]+) module ([\w]+)$"#)
         static let value = try! NSRegularExpression(pattern: #"^(%[\w]+) ="#)
@@ -213,6 +214,7 @@ public enum SILParser {
         var classTable: String?
         var nilActorValues = Set<Substring>()
         var witnessType: String?
+        var witnessProtocol: String?
         var scopeConformance: String?
         var associatedScope: String?
         var genericParameters: Set<String>?
@@ -281,11 +283,17 @@ public enum SILParser {
                     classTable = nil
                     let table = Pattern.groups(Expressions.witnessTable, in: line)
                     witnessType = table?.first
+                    witnessProtocol = table.flatMap { $0[2] == module ? $0[1] : nil }
                     scopeConformance = table.flatMap { $0[1] == "TestScoping" ? SILModule.scopeConformancePrefix + $0[2] + ":" + $0[0] : nil }
                     associatedScope = nil
                     if let fields = Pattern.groups(Expressions.externalWitness, in: line) {
                         externalWitnesses[module + ":" + fields[1] + "@witness:" + fields[0], default: []].insert(fields[2])
                     }
+                } else if let witnessType, let witnessProtocol, line.hasPrefix("base_protocol "),
+                          let base = Pattern.groups(Expressions.baseProtocol, in: line),
+                          base[1] == witnessType, base[2] == module {
+                    let key = SILGenericDispatch.baseProtocolKey(module: module, receiver: witnessType, derived: witnessProtocol)
+                    tables[key, default: []].insert(base[0])
                 } else if witnessType != nil, line.hasPrefix("associated_conformance"),
                           let provider = Pattern.groups(Expressions.associatedScope, in: line) {
                     associatedScope = SILModule.scopeConformancePrefix + provider[1] + ":" + provider[0]
@@ -293,9 +301,11 @@ public enum SILParser {
                     tableInitializers.removeAll(keepingCapacity: true)
                     classTable = Pattern.groups(Expressions.classTable, in: line)?.first
                     witnessType = nil
+                    witnessProtocol = nil
                 } else if line == "}" {
                     classTable = nil
                     witnessType = nil
+                    witnessProtocol = nil
                 }
                 if line.hasPrefix("// "), !line.hasPrefix("// Isolation:") {
                     let name = String(line.dropFirst(3))
