@@ -51,8 +51,11 @@ directly. A consuming default needs a `strong_retain` on the exact borrowed
 reference, including when the witness first loads it from the receiver address.
 These steps apply only to the following method reference.
 The reference, call and captured method definition must agree on the method type,
-including the passing conventions. Associated types can occupy argument and result
-slots without providing a receiver identity. Reordered arguments, multiple
+including the passing conventions. An associated type in an argument or result
+slot binds to the entire concrete type. For example, if `Self.State` is
+`Array<Int>`, a later `Box<Self.State>` must match `Box<Array<Int>>`. The parser
+checks each wrapper and its arguments in order, up to 32 nested generic levels.
+Those types never establish a receiver identity. Reordered arguments, multiple
 indirect results and unsupported layouts keep the generic body reachable.
 
 A constrained default keeps all of its protocol and same-type requirements in
@@ -65,8 +68,15 @@ constraints on `Self` can identify the receiver's protocol.
 If `Child` refines `Feature`, either protocol's extension can supply the default
 for a requirement on the other. The graph checks for a chain of compiler
 `base_protocol` entries from the more specific protocol to its ancestor for
-that receiver and module. A shared ancestor, a missing link or a chain for a
-different conforming type leaves the call broad.
+that receiver and module. A shared ancestor or a chain for a different
+conforming type is insufficient.
+
+A type can also conform independently to `Feature` and `Other`, with an
+extension on `Other` supplying `Feature.reduce()`. In this case the compiler's
+nominal or extension declarations must explicitly list both conformances.
+Each also needs a matching witness table for that receiver and module.
+Inherited conformances get their own witness tables, so the tables alone
+cannot replace a missing inheritance link.
 
 Associated types, constructed generic types, packs and opened existentials cannot
 establish a concrete receiver. Narrowing a witness requires one captured
@@ -91,7 +101,7 @@ cycles. An independent confirmed match takes precedence and supplies its own
 explanation path, regardless of feature order.
 Missing older evidence cannot always identify the uncertainty more precisely.
 JSON and compact archives preserve the optional evidence. Earlier proof versions
-disable narrowing. Proof versions 2 through 5 retain their recorded unresolved edges.
+disable narrowing. Proof versions 2 through 6 retain their recorded unresolved edges.
 Compiler-fragment and revision cache identities advance with the new proof.
 
 ## Validation
@@ -126,6 +136,9 @@ requirements, class receiver loads, parent and child defaults, multi-level
 refinement, missing conformance records and mismatched constraints.
 Ownership controls cover explicit borrowing and consuming methods, a borrowed
 reference passed to a consuming default, and missing or mismatched retains.
+The independent-protocol controls remove each direct conformance in turn and
+check ambiguous getters. Associated-type cases exercise optional results,
+array and dictionary state, and conflicting substitutions inside generic wrappers.
 
 The native reproduction uses app-hosted Swift Testing unit tests and two separate
 `@MainActor` Swift Testing UI suites which launch and terminate the app. Only

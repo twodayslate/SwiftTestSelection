@@ -6,10 +6,20 @@ import Foundation
 /// body. The ordinary body remains available for unknown and escaped calls.
 enum SILGenericDispatch {
     static let witnessPrefix = "@generic-witness:"
-    static let proofVersion = 6
+    static let proofVersion = 7
 
     static func baseProtocolKey(module: String, receiver: String, derived: String) -> String {
         "@generic-base:\(module):\(receiver):\(derived)"
+    }
+
+    static func directProtocolKey(module: String, receiver: String) -> String {
+        "@generic-direct:\(module):\(receiver)"
+    }
+
+    static func declaredProtocols(_ clause: String) -> [String] {
+        // A generic superclass may contain commas and protocol names of its own.
+        guard let inherited = parameterArguments(clause) else { return [] }
+        return inherited.map { $0.trimmingCharacters(in: .whitespaces) }.filter(nominal)
     }
 
     struct Body: Codable, Equatable, Sendable {
@@ -220,23 +230,44 @@ enum SILGenericDispatch {
         private static let emptyTypeArgument = try! NSRegularExpression(pattern: #"[<,(]\s*,|[<,]\s*[>)]"#)
         private static let bound = try! NSRegularExpression(pattern: #"^(?:~\w+|\w+(?:\.\w+)*(?:<.+>)?)$"#)
         private static let entryArgument = try! NSRegularExpression(pattern: #"^(%\w+) : (?:@noImplicitCopy (?:@_eagerMove )?)?\$(.+)$"#)
-        private static let operand = try! NSRegularExpression(pattern: #"^(?:(@\w+) )?(\w+(?:\.\w+)*)(?:<(\w+(?:\.\w+)*)>)?$"#)
+        private static let operand = try! NSRegularExpression(pattern: #"^(?:(@\w+) )?(.+)$"#)
+
+        /// Preserve the entire spelling for entry validation and repeated
+        /// associated-type substitutions. Only matching wrappers decompose.
+        private struct OperandType {
+            let spelling: String
+            let name: String
+            let arguments: [OperandType]
+
+            init?(_ text: String, depth: Int = 0) {
+                spelling = text
+                if let open = text.firstIndex(of: "<") {
+                    name = String(text[..<open])
+                    guard depth < 32, nominal(name), text.last == ">",
+                          let parts = parameterArguments(String(text[text.index(after: open)...].dropLast())) else { return nil }
+                    arguments = parts.compactMap { OperandType($0.trimmingCharacters(in: .whitespaces), depth: depth + 1) }
+                    guard arguments.count == parts.count else { return nil }
+                } else {
+                    guard nominal(text) else { return nil }
+                    name = text
+                    arguments = []
+                }
+            }
+        }
 
         private struct Operand {
             let convention: String
-            let name: String
-            let argument: String
-            var type: String { argument.isEmpty ? name : "\(name)<\(argument)>" }
+            let type: OperandType
 
             init?(_ text: String) {
-                guard let fields = Pattern.groups(MethodLayout.operand, in: text) else { return nil }
+                guard let fields = Pattern.groups(MethodLayout.operand, in: text),
+                      let type = OperandType(fields[1]) else { return nil }
                 convention = fields[0]
-                name = fields[1]
-                argument = fields[2]
+                self.type = type
             }
 
             var entryType: String {
-                ["@out", "@in", "@inout", "@in_guaranteed"].contains(convention) ? "*" + type : type
+                ["@out", "@in", "@inout", "@in_guaranteed"].contains(convention) ? "*" + type.spelling : type.spelling
             }
         }
 
@@ -245,7 +276,7 @@ enum SILGenericDispatch {
         let receiverProtocols: [String]
         private let inputs: [Operand]
         private let result: Operand
-        var receiver: String { inputs[inputs.count - 1].type }
+        var receiver: String { inputs[inputs.count - 1].type.spelling }
         var receiverConvention: String { inputs[inputs.count - 1].convention }
         var selfIndex: Int { inputs.count - 1 + (result.convention == "@out" ? 1 : 0) }
 
@@ -294,7 +325,7 @@ enum SILGenericDispatch {
             inputs = arguments.compactMap { Operand($0.trimmingCharacters(in: .whitespaces)) }
             guard inputs.count == arguments.count, let last = inputs.last,
                   ["@in_guaranteed", "@guaranteed", "@owned"].contains(last.convention),
-                  last.argument.isEmpty, binder == nil || last.name == binder,
+                  last.type.arguments.isEmpty, binder == nil || last.type.name == binder,
                   inputs.dropLast().allSatisfy({ ["", "@inout", "@in", "@in_guaranteed", "@guaranteed", "@owned"].contains($0.convention) })
             else { return nil }
         }
@@ -325,16 +356,18 @@ enum SILGenericDispatch {
             // Associated types may lower to a concrete type, but must keep the
             // same passing convention. They never supply a receiver identity.
             var substitutions = [binder: thunk.receiver]
-            func matches(_ formal: String, _ actual: String) -> Bool {
-                if let expected = substitutions[formal] { return actual == expected }
-                guard formal.hasPrefix(binder + ".") else { return formal == actual }
-                guard !actual.isEmpty else { return false }
-                substitutions[formal] = actual
-                return true
+            func matches(_ formal: OperandType, _ actual: OperandType) -> Bool {
+                if formal.arguments.isEmpty {
+                    if let expected = substitutions[formal.name] { return actual.spelling == expected }
+                    guard formal.name.hasPrefix(binder + ".") else { return formal.name == actual.spelling }
+                    substitutions[formal.name] = actual.spelling
+                    return true
+                }
+                return formal.name == actual.name && formal.arguments.count == actual.arguments.count &&
+                    zip(formal.arguments, actual.arguments).allSatisfy { matches($0, $1) }
             }
             let matchesSignature = zip(inputs.dropLast() + [result], thunk.inputs.dropLast() + [thunk.result]).allSatisfy { formal, actual in
-                formal.convention == actual.convention && matches(formal.name, actual.name) &&
-                    matches(formal.argument, actual.argument)
+                formal.convention == actual.convention && matches(formal.type, actual.type)
             }
             return matchesSignature ? operands : nil
         }
@@ -373,7 +406,8 @@ enum SILGenericDispatch {
         var module: String
 
         /// The default may be declared on a parent or a refining protocol.
-        /// Follow each direction independently so siblings never qualify.
+        /// Follow each direction independently so a common ancestor alone
+        /// cannot establish the relationship.
         func satisfies(_ requirement: String, via protocols: [String], tables: [String: Set<String>]) -> Bool {
             func refines(_ derived: [String], anyOf ancestors: [String]) -> Bool {
                 var pending = derived, visited = Set<String>()
@@ -385,7 +419,12 @@ enum SILGenericDispatch {
                 }
                 return false
             }
-            return refines(protocols, anyOf: [requirement]) || refines([requirement], anyOf: protocols)
+            if refines(protocols, anyOf: [requirement]) || refines([requirement], anyOf: protocols) { return true }
+            // An extension on a separate protocol can supply this witness.
+            // Require both direct conformances in addition to the exact call.
+            guard let direct = tables[directProtocolKey(module: module, receiver: name)],
+                  direct.contains(requirement) else { return false }
+            return !direct.isDisjoint(with: protocols)
         }
     }
 
