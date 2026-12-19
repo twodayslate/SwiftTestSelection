@@ -96,6 +96,8 @@ in its temporary header.
 
 For each receiver and module, the parser reconciles table labels with the
 declared conformances and qualified method slots such as `#Group.Feature.reduce`.
+In `#Group.Feature."..<"`, the periods inside the quoted operator belong to
+the member name. The protocol is still `Group.Feature`.
 A marker protocol without slots can use a unique protocol declaration.
 Duplicate table labels or conflicting names supply no conformance edges.
 Ordinary witness targets remain available for broad dispatch.

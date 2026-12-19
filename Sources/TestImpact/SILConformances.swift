@@ -76,8 +76,10 @@ struct SILConformances {
     }
 
     mutating func recordMethod(_ method: String, receiver: String, label: String) {
-        // Unlike a table header, a slot prints #Namespace.Protocol.member.
-        guard let dot = method.lastIndex(of: ".") else { return }
+        // In #Namespace.Protocol."..<", only dots before the quoted
+        // operator separate components of the declaration path.
+        let path = method.prefix { $0 != "\"" }
+        guard let dot = path.lastIndex(of: ".") else { return }
         let owner = String(method[..<dot])
         tables[receiver]?[label]?.owners.insert(owner)
     }

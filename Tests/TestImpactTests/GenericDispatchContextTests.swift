@@ -51,6 +51,24 @@ func genericDispatchThroughIndependentProtocolDefault(scenario: String) throws {
     try verifyIndependentDefault(scenario, conformances: "Feature, Other")
 }
 
+@Test(.serialized, arguments: ["...", "..<"], ["separate", "notes"])
+func genericDispatchThroughProtocolWithRangeOperator(symbol: String, scenario: String) throws {
+    try verifyCompiledGenericDispatch(scenario: scenario, common: """
+    protocol Feature { func reduce() -> Int }
+    enum Group {
+        protocol Other {
+            static func \(symbol) (lhs: Self, rhs: Self) -> Int
+            var value: Int { get }
+        }
+    }
+    extension Group.Other {
+        static func \(symbol) (lhs: Self, rhs: Self) -> Int { 1 }
+        func reduce() -> Int { value }
+    }
+    func send<R: Feature>(_ feature: R) -> Int { feature.reduce() }
+    """, conformances: "Feature, Group.Other")
+}
+
 @Test(.serialized, arguments: ["separate", "notes", "missingProviderLink", "missingRequirementLink"])
 func genericDispatchThroughInheritedIndependentDefault(scenario: String) throws {
     try verifyIndependentDefault(scenario, conformances: "Combined")
