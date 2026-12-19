@@ -95,8 +95,23 @@ extension SwiftTestingReview {
         }
     }
 
-    /// Accessors and captured closures can reference the same storage through
-    /// different functions. Compare their SIL storage identities.
+    /// SDK storage is accessed through methods, without any Swift global or
+    /// field instruction. The graph does not establish disjoint preference
+    /// domains or keys, so even different accessors can observe the same data.
+    private static func sharedStorage(_ node: FunctionNode) -> Set<String>? {
+        guard var storage = node.stateAccesses, let references = node.compilerReferences,
+              let calls = node.dynamicCallSignatures, !node.uncertainties.contains("Raw pointer operation") else {
+            return nil
+        }
+        if node.dynamicDeclarations.contains(where: { $0.hasPrefix("UserDefaults.") || $0.hasPrefix("NSUserDefaults.") }) ||
+            calls.contains(where: { $0.contains("(UserDefaults") || $0.contains("(NSUserDefaults") }) ||
+            references.contains(where: { $0.hasPrefix("$sSo14NSUserDefaultsC") }) {
+            storage.insert("UserDefaults")
+        }
+        return storage
+    }
+
+    /// Follow wrappers and captured closures on both sides of the comparison.
     static func sharedStateConflicts(from roots: Set<String>, excluding candidates: Set<String>,
                                      graph: DependencyGraph, index: DependencyIndex) throws -> [String: String] {
         guard !candidates.isEmpty else { return [:] }
@@ -106,7 +121,7 @@ extension SwiftTestingReview {
         var pending = roots.sorted(), seen = Set<String>(), storage = Set<String>()
         while let id = pending.popLast() {
             guard seen.insert(id).inserted, let node = graph.functions[id] else { continue }
-            guard let accesses = node.stateAccesses, !node.uncertainties.contains("Raw pointer operation") else {
+            guard let accesses = sharedStorage(node) else {
                 throw ImpactError("Missing helper or caller state evidence at " + id)
             }
             storage.formUnion(accesses)
@@ -115,7 +130,7 @@ extension SwiftTestingReview {
         guard !storage.isEmpty else { return [:] }
         var blockers: [String: String] = [:]
         for node in graph.functions.values where !SwiftTestingDiscoveryRoots.isDiscoveryRoot(node.id) {
-            guard let accesses = node.stateAccesses, !node.uncertainties.contains("Raw pointer operation") else {
+            guard let accesses = sharedStorage(node) else {
                 blockers[node.id] = "Missing state evidence at " + node.id
                 continue
             }

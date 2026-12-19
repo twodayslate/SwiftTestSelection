@@ -118,6 +118,91 @@ private func consumerNode(_ id: String, refs: Set<String> = [], state: Set<Strin
     #expect(throws: ImpactError.self) { try conflicts() }
 }
 
+@Test func helperPreferencesReachXCTestReadersThroughDifferentSDKMethods() throws {
+    var setter = consumerNode("write")
+    setter.dynamicDeclarations = ["UserDefaults.set", "UserDefaults.standard"]
+    setter.dynamicCallSignatures = ["objc_method UserDefaults.set!foreign : (UserDefaults) -> (Bool, String) -> ()",
+                                   "objc_method UserDefaults.standard!getter.foreign : (UserDefaults.Type) -> () -> UserDefaults"]
+    var reader = consumerNode("read")
+    reader.dynamicDeclarations = ["UserDefaults.bool"]
+    reader.dynamicCallSignatures = ["objc_method UserDefaults.bool!foreign : (UserDefaults) -> (String) -> Bool"]
+    let nodes = [setter, reader, consumerNode("caller", refs: ["write"]), consumerNode("assert", refs: ["read"]),
+                 consumerNode("other", state: ["global:other"])]
+    var graph = DependencyGraph(functions: Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) }),
+                                tests: ["reader": ["assert"], "independent": ["other"]])
+    func conflicts() throws -> [String: String] {
+        try SwiftTestingReview.sharedStateConflicts(from: ["caller"], excluding: Set(graph.tests.keys),
+                                                   graph: graph, index: DependencyIndex(graph))
+    }
+    let retained = try conflicts()
+    #expect(Set(retained.keys) == ["reader"])
+    #expect(retained["reader"]?.contains("UserDefaults") == true)
+    graph.functions["read"]?.dynamicCallSignatures = nil
+    #expect(try conflicts()["reader"] != nil)
+    graph.functions["write"]?.compilerReferences = nil
+    #expect(throws: ImpactError.self) { try conflicts() }
+}
+
+@Test func storageIdentityRequiresFoundationConstructionAndAccessors() {
+    let uuid = "$s10Foundation4UUIDVACycfC"
+    let string = "$s10Foundation4UUIDV10uuidStringSSvg"
+    let path = "$s10Foundation3URLV22appendingPathComponent_11isDirectoryACSS_SbtF"
+    let refs: Set<String> = [uuid, string, path]
+    let proof = SwiftTestingScopeBindings(graph: DependencyGraph())
+    #expect(proof.hasCaseIdentity(consumerNode("scope", refs: refs)))
+    for id in refs {
+        let changed = refs.subtracting([id]).union(["projectOverride"])
+        #expect(!proof.hasCaseIdentity(consumerNode("scope", refs: changed)))
+    }
+    var shadow = consumerNode(string)
+    shadow.regions = [.init(path: "TestSupport.swift", startLine: 1, endLine: 3)]
+    let project = SwiftTestingScopeBindings(graph: DependencyGraph(functions: [string: shadow]))
+    #expect(!project.hasCaseIdentity(consumerNode("scope", refs: refs)))
+}
+
+@Test func portraitCleanupRequiresTheImportedOrientationWitness() throws {
+    let sdk = "$ss2eeoiySbx_xtSYRzSQ8RawValueRpzlF"
+    var witness = consumerNode("$sSo19UIDeviceOrientationVSQSCSQ2eeoiySbx_xtFZTW", refs: [sdk])
+    witness.receiverGenericCalls = [sdk + "\tUIDeviceOrientation"]
+    var comparison = consumerNode("cleanupComparison")
+    comparison.name = "closure #2 in cleanup"
+    comparison.dependencies = [witness.id]
+    comparison.dynamicDeclarations = ["Equatable.\"==\"@witness:UIDeviceOrientation"]
+    comparison.resolvedDynamicDeclarations = comparison.dynamicDeclarations
+    comparison.dynamicCallSignatures = [
+        "witness_method Equatable.\"==\" : <Self where Self : Equatable, Self : ~Copyable, Self : ~Escapable> (Self.Type) -> (borrowing Self, borrowing Self) -> Bool"
+    ]
+    comparison.receiverIndirectErrorEffects = ["%9 = apply %4(%8) : $@noescape @callee_guaranteed () -> @out UIDeviceOrientation"]
+    comparison.uncertainties = ["Dynamic dispatch: witness_method Equatable.\"==\"", "Indirect function invocation"]
+    var body = consumerNode("cleanup", refs: [comparison.id])
+    body.dynamicDeclarations = ["XCUIDevice.shared", "XCUIDevice.orientation"]
+    body.dynamicCallSignatures = [
+        "objc_method XCUIDevice.shared!getter.foreign : (XCUIDevice.Type) -> () -> XCUIDevice",
+        "objc_method XCUIDevice.orientation!setter.foreign : (XCUIDevice) -> (UIDeviceOrientation) -> ()",
+        "objc_method XCUIDevice.orientation!getter.foreign : (XCUIDevice) -> () -> UIDeviceOrientation",
+    ]
+    body.uncertainties = ["Dynamic dispatch: objc_method XCUIDevice.shared!getter.foreign",
+                          "Dynamic dispatch: objc_method XCUIDevice.orientation!setter.foreign",
+                          "Dynamic dispatch: objc_method XCUIDevice.orientation!getter.foreign"]
+    let graph = DependencyGraph(functions: [comparison.id: comparison, witness.id: witness])
+    try SwiftTestingScopeBindings(graph: graph).portrait(body)
+    for mode in ["unknownWitness", "missingDispatch", "extraEffect", "operator"] {
+        var changed = graph
+        switch mode {
+        case "unknownWitness": changed.functions[witness.id]?.receiverGenericCalls = nil
+        case "missingDispatch": changed.functions[comparison.id]?.dynamicCallSignatures = nil
+        case "extraEffect": changed.functions[witness.id]?.dependencies.insert("lateTask")
+        default:
+            var overload = consumerNode(comparison.id, refs: ["projectEquality"])
+            overload.name = comparison.name
+            overload.receiverIndirectErrorEffects = comparison.receiverIndirectErrorEffects
+            overload.uncertainties = ["Indirect function invocation"]
+            changed.functions[comparison.id] = overload
+        }
+        #expect(throws: ImpactError.self) { try SwiftTestingScopeBindings(graph: changed).portrait(body) }
+    }
+}
+
 @Test func independentUIAssertionChecksCompiledOperatorsInsideClosures() throws {
     let entry = consumerNode("independent", refs: ["independentClosure"])
     var closure = consumerNode("independentClosure")
@@ -227,7 +312,7 @@ private func consumerNode(_ id: String, refs: Set<String> = [], state: Set<Strin
     func verified(_ code: String) throws -> Bool {
         let syntax = Parser.parse(source: "func test() throws { \(code) }")
         let function = try #require(syntax.statements.first?.item.as(FunctionDeclSyntax.self))
-        return SwiftTestingScopeSyntax.reset(try #require(function.body), for: portrait)
+        return SwiftTestingScopeSyntax.resetObservations(try #require(function.body), for: portrait) != nil
     }
     #expect(try verified(set + check + read))
     for partial in [set, check, read + set + check, set + check + "Task.detached { changeOrientation() }"] {

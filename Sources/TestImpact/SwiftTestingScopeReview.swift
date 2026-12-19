@@ -76,9 +76,11 @@ extension SwiftTestingReview {
                     for test in eligible.sorted() {
                         let (body, path, entry) = try consumerBody(test, module: module, files: files)
                         if state.resetBeforeRead.contains(test) {
-                            guard state.resetSources[path] != nil, SwiftTestingScopeSyntax.reset(body, for: rule) else {
+                            guard state.resetSources[path] != nil,
+                                  let observations = SwiftTestingScopeSyntax.resetObservations(body, for: rule) else {
                                 throw ImpactError("Missing verified reset before read for " + test)
                             }
+                            try SwiftTestingScopeBindings(graph: graph).reset(entry, effect: rule.effect, observes: observations > 0)
                         } else {
                             guard SwiftTestingScopeSyntax.independent(body) else { throw ImpactError("Unverified UI state access in " + test) }
                             try SwiftTestingConsumerProof.verify(entry, test: test, graph: graph)
@@ -187,22 +189,11 @@ extension SwiftTestingReview {
 
     private func verifyStorage(_ rule: SwiftTestingScopeRule, in module: String, implementation: FunctionNode,
                                files: TestingReviewFiles) throws {
-        let refs = (implementation.compilerReferences ?? []).compactMap { graph.functions[$0] }
-        guard let store = rule.store, let symbols = implementation.compilerReferences,
-              symbols.contains("$s10Foundation4UUIDVACycfC"),
-              symbols.contains(where: { $0.hasPrefix("$ss9TaskLocalC30withValueNonisolatedNonsending") }),
-              let address = refs.first(where: { $0.module == module && $0.name == store + ".$current.unsafeMutableAddressor" }),
-              refs.contains(where: { $0.module == module && $0.name == store + ".init(directory:makePreferences:)" }),
-              refs.contains(where: { $0.name.hasPrefix("closure #1 in ") && $0.compilerReferences == ["$sSo14NSUserDefaultsC9suiteNameABSgSSSg_tcfC",
-                  "$ss17_assertionFailure__4file4line5flagss5NeverOs12StaticStringV_A2HSus6UInt32VtF"] }),
-              refs.contains(where: { $0.name.hasPrefix("closure #2 in ") && SwiftTestingRuntimeProof.continuationBounded($0.id, in: graph) }),
-              refs.contains(where: { $0.name.hasPrefix("$defer") && $0.dynamicDeclarations.isSuperset(of: ["UserDefaults.removePersistentDomain", "FileManager.removeItem"]) }),
-              implementation.dynamicDeclarations.contains("FileManager.createDirectory") else {
-            throw ImpactError("Unverified TaskLocal binding, factory or teardown in " + rule.trait)
-        }
+        guard let store = rule.store else { throw ImpactError("Missing concrete store") }
+        let address = try SwiftTestingScopeBindings(graph: graph).storage(implementation, store: store)
         let getters = Set(graph.functions.values.filter { $0.module == module && $0.name == "static " + store + ".current.getter" }.map(\.id))
         guard getters.count == 1, let getter = getters.first,
-              graph.functions[getter]?.compilerReferences == [address.id, "$ss9TaskLocalC8get_aeicxyF"] else {
+              graph.functions[getter]?.compilerReferences == [address, "$ss9TaskLocalC8get_aeicxyF"] else {
             throw ImpactError("Missing or ambiguous TaskLocal getter for " + store)
         }
         let paths = index.paths(to: getters)
@@ -229,19 +220,9 @@ extension SwiftTestingReview {
         guard let forwarding = implementation.swiftTestingScopeFlow, forwarding.parameter == 2,
               forwarding.forwards.count == 1, let next = forwarding.forwards.first, next.value == 0,
               let cleanup = graph.functions[next.key], cleanup.nominalTypeContext == implementation.nominalTypeContext,
-              cleanup.name == rule.trait + ".withCleanup(_:)", cleanup.regions.contains(where: { $0.path == rule.source }),
-              let refs = cleanup.compilerReferences, let deferred = refs.compactMap({ graph.functions[$0] }).first(where: { $0.name.hasPrefix("$defer") }) else {
+              cleanup.name == rule.trait + ".withCleanup(_:)", cleanup.regions.contains(where: { $0.path == rule.source }) else {
             throw ImpactError("Missing bound cleanup for " + rule.trait)
         }
-        if rule.effect == .applicationSession {
-            guard refs.contains("$sSo15XCUIApplicationC16bundleIdentifierABSS_tcfC"),
-                  cleanup.dynamicDeclarations.contains("XCUIApplication.launch"),
-                  deferred.dynamicDeclarations.contains("XCUIApplication.terminate"),
-                  deferred.compilerReferences?.contains(where: { graph.functions[$0]?.dynamicDeclarations.contains("XCUIApplication.wait") == true }) == true else {
-                throw ImpactError("Unknown launch, termination or wait in " + rule.trait)
-            }
-        } else if !deferred.dynamicDeclarations.isSuperset(of: ["XCUIDevice.shared", "XCUIDevice.orientation"]) {
-            throw ImpactError("Unknown orientation cleanup in " + rule.trait)
-        }
+        try SwiftTestingScopeBindings(graph: graph).runner(implementation, cleanup: cleanup, effect: rule.effect)
     }
 }

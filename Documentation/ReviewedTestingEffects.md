@@ -71,8 +71,10 @@ combined callback uncertainty can clear.
   borrow the concrete handle synchronously, opening fresh preferences objects
   in the same domain. The reviewed subset allows literal integer writes and
   reads through that factory. Each operation must bind to the expected
-  Foundation method signature. A project overload can redirect a write to
-  shared preferences even when the source expression looks identical.
+  Foundation method signature. The selector also checks the compiled UUID
+  constructor, string getter, directory construction and deferred cleanup.
+  An extension in a different file can change these operations without
+  changing the pinned trait source.
   Child-task inheritance is tested at runtime.
   Detached work, SDK callbacks, escaping handles, arbitrary file paths, a
   shared store fallback or a different cleanup implementation retain fallback.
@@ -93,7 +95,9 @@ combined callback uncertainty can clear.
   Unknown termination, asynchronous predicates, later callbacks and changed
   runner inputs retain fallback. The session review checks launch, foreground
   wait, deferred termination and stop verification. Portrait checks the device
-  orientation directly. It does not cover arbitrary geometry predicates.
+  orientation directly. The reset and cleanup checks follow generated assertion
+  closures to the imported equality witness for `UIDeviceOrientation`. Unknown
+  overloads and arbitrary geometry predicates retain fallback.
 
 ### UI helper edits
 
@@ -104,6 +108,9 @@ a synchronous comparison with an unchanged signature. It checks the compiler
 paths and source references through wrappers and inherited support methods.
 If a candidate reaches a global or stored field also reached from the helper
 or its callers, the report identifies that storage in `retainedByRuntime`.
+The selector treats `UserDefaults` access as potentially shared across
+different methods, keys and suites because the graph cannot prove those
+domains are disjoint.
 The test stays selected even if the mapping calls it independent.
 Escaped or dynamic references, use in registration or teardown, extra historical
 callers, and stale fixture pins prevent exclusion. Only the named exclusions can
@@ -160,6 +167,19 @@ execution because the deliberately unsafe preference overload writes to
   remains selected through discovery.
 * The helper writes a global that `Other/testUnrelated()` reads inside an
   XCTest assertion. All ten baseline tests remain selected for the threshold edit.
+
+Use `--scope-conflicts` with a separate work directory for the
+[setup and cleanup comparisons](ReviewedTestingEffectsScopeConflicts.json).
+This variant also skips execution. The mappings and pinned files stay unchanged.
+
+* A project getter returns the same UUID string for both cases. Both storage
+  tests keep their callback diagnostic, preserving all eight selections.
+* A custom orientation equality operator schedules another rotation and
+  returns true. The session rule still passes, but the portrait rule keeps
+  the independent journey's callback diagnostic.
+* The helper writes a preference that an XCTest assertion reads through a
+  different SDK method. The report names `UserDefaults` as the conflict and
+  keeps all ten selections.
 
 ## ChainOfCustody replay
 

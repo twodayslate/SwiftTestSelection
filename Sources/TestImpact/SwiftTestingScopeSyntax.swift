@@ -148,12 +148,14 @@ enum SwiftTestingScopeSyntax {
         }
     }
 
-    static func reset(_ body: CodeBlockSyntax, for rule: SwiftTestingScopeRule) -> Bool {
+    /// Return the number of observations following a complete reset, so
+    /// compiler binding can require the corresponding getter when present.
+    static func resetObservations(_ body: CodeBlockSyntax, for rule: SwiftTestingScopeRule) -> Int? {
         let reset: String
         switch rule.effect {
-        case .caseStorage: return false
+        case .caseStorage: return nil
         case .applicationSession:
-            guard let app = rule.application else { return false }
+            guard let app = rule.application else { return nil }
             reset = """
             let app = XCUIApplication(bundleIdentifier: "\(app)")
             app.terminate()
@@ -170,11 +172,13 @@ enum SwiftTestingScopeSyntax {
         let statements = Parser.parse(source: reset).statements
         guard body.statements.prefix(statements.count).elementsEqual(statements, by: {
             same(Syntax($0), Syntax($1))
-        }) else { return false }
+        }) else { return nil }
         // A reset cannot fence off escaped work submitted later in the case.
         let observation = rule.effect == .portrait
             ? "#expect(XCUIDevice.shared.orientation == .portrait)" : "#expect(app.exists)"
-        guard let allowed = Parser.parse(source: observation).statements.first else { return false }
-        return body.statements.dropFirst(statements.count).allSatisfy { same(Syntax($0), Syntax(allowed)) }
+        let observations = body.statements.dropFirst(statements.count)
+        guard let allowed = Parser.parse(source: observation).statements.first,
+              observations.allSatisfy({ same(Syntax($0), Syntax(allowed)) }) else { return nil }
+        return observations.count
     }
 }

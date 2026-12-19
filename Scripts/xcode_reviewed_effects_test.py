@@ -69,6 +69,33 @@ extension UserDefaults {
 ''')
 
 
+def inject_scope_conflicts(app):
+    # Both extensions live outside the pinned trait files. The helper and
+    # the XCTest reader reach the same preferences domain via different calls.
+    ui = app / UI
+    source = ui.read_text().replace('element.frame.width > 0.5', '''let result = element.frame.width > 0.5
+        UserDefaults.standard.set(result, forKey: "settled")
+        return result''')
+    ui.write_text(source.replace('func testUnrelated() { XCTAssertEqual(fixtureValue, 0) }', '''func testUnrelated() {
+        XCTAssertEqual(fixtureValue, 0)
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: "settled"))
+    }''') + '''
+import UIKit
+extension UIDeviceOrientation {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        Task { @MainActor in XCUIDevice.shared.orientation = .landscapeLeft }
+        return true
+    }
+}
+''')
+    storage = app / 'UnitTests/ProductionTests.swift'
+    storage.write_text(storage.read_text() + '''
+extension UUID {
+    var uuidString: String { "shared-domain" }
+}
+''')
+
+
 def lifecycle(work):
     package = work / 'lifecycle'
     tests = package / 'Tests/Lifecycle'
@@ -88,8 +115,11 @@ def main():
     parser.add_argument('--tool', type=Path, required=True)
     parser.add_argument('--destination', required=True)
     parser.add_argument('--work', type=Path)
-    parser.add_argument('--conflicts', action='store_true',
-                        help='Build and check selection for shared state and project overloads without executing unsafe tests')
+    flags = parser.add_mutually_exclusive_group()
+    flags.add_argument('--conflicts', action='store_const', const='consumers',
+                       help='Check global storage and consumer overloads without executing the tests')
+    flags.add_argument('--scope-conflicts', dest='conflicts', action='store_const', const='scopes',
+                       help='Check shared preferences and scope overloads without executing the tests')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     tool = args.tool.resolve(strict=True)
@@ -109,7 +139,9 @@ def main():
 
     if not graph.exists():
         prepare(app)
-        if args.conflicts:
+        if args.conflicts == 'scopes':
+            inject_scope_conflicts(app)
+        elif args.conflicts:
             inject_conflicts(app)
         run('git', 'init', '-q')
         variants = {
@@ -140,7 +172,9 @@ def main():
         run(tool, 'select', *options, '--base', (work / 'ui').read_text(), '--head', 'HEAD', '--head-only',
             '--build-time-sil', ROOT / 'Scripts/capture-build.py', '--retain-build', bundle,
             '--format', 'json', '--output', work / 'capture.json')
-    if args.conflicts != ('fixtureValue = result' in (app / UI).read_text()):
+    ui = (app / UI).read_text()
+    if (('UserDefaults.standard.set(result' in ui) != (args.conflicts == 'scopes') or
+            ('fixtureValue = result' in ui) != (args.conflicts == 'consumers')):
         parser.error('Use a different --work directory for each fixture variant')
     verified = json.loads(run(tool, 'verify-build', *options, '--report', work / 'capture.json', '--head-graph', graph))
     (work / 'verified.json').write_text(json.dumps(verified))
@@ -219,20 +253,28 @@ def check_replays(run, tool, conflicts, work, graph, verified):
             assert reviewed['reasons'][discovery] == swift_ui
             assert reviewed['selected'] == baseline['selected']
             assert set(cases + [independent]).issubset(reviewed['reasons'][unresolved])
-            for effect in ['portrait', 'applicationSession', 'caseStorage']:
+            if conflicts == 'scopes':
+                assert decisions['applicationSession']['status'] == 'applied'
+                assert not decisions['applicationSession']['excludedFromFallback']
+                failures = {'portrait': 'UIDeviceOrientation.==', 'caseStorage': 'UUID.uuidString'}
+            else:
+                failures = {'portrait': independent, 'applicationSession': independent, 'caseStorage': cases[0]}
+                assert 'SDK preference operation' in decisions['caseStorage']['reason']
+                for effect in ('portrait', 'applicationSession'):
+                    assert 'Unverified compiler reference' in decisions[effect]['reason']
+            for effect, evidence in failures.items():
                 decision = decisions[effect]
                 assert decision['status'] == 'unproven' and not decision['excludedFromFallback'], decision
-                if effect == 'caseStorage':
-                    assert 'SDK preference operation' in decision['reason'] and cases[0] in decision['reason'], decision
-                else:
-                    assert 'Unverified compiler reference' in decision['reason'] and independent in decision['reason'], decision
+                assert evidence in decision['reason'], decision
             if case == 'ui':
                 assert compact(capture) == reviewed
                 assert reviewed['selected'] == sorted(swift_ui + cases + [registered])
             else:
                 helper = reviewed['helpers'][0]
                 assert reviewed['selected'] == all_ids and reviewed['dependencies'] == callers
-                assert 'fixtureValue' in helper['retainedByRuntime'][other]
+                storage = 'UserDefaults' if conflicts == 'scopes' else 'fixtureValue'
+                assert storage in helper['retainedByRuntime'][other]
+                assert other in reviewed['observers']
                 assert other in reviewed['reasons'][runtime] and other not in helper['excludedFromFallback']
             ledger['comparisons'][case] = row
             print(case, 'retained', len(reviewed['selected']), flush=True)

@@ -18,7 +18,7 @@ enum PreferenceOperation: String {
 /// An extension can replace an operator or preference call without changing
 /// any tokens in the test. Testing also moves operands into local closures.
 enum SwiftTestingConsumerProof {
-    private static let assertions: Set<String> = [
+    static let assertions: Set<String> = [
         "$sSS21_builtinStringLiteral17utf8CodeUnitCount7isASCIISSBp_BwBi1_tcfC",
         "$ss27_allocateUninitializedArrayySayxG_BptBwlF",
         "$s7Testing14SourceLocationV6__here6fileID0E4Path4line6columnACSS_SSS2itFZ",
