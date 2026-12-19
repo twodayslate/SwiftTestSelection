@@ -146,7 +146,12 @@ enum SwiftTestingRuntimeProof {
         func visit(_ id: String, scope: Bool) -> Bool {
             if defaults.contains(id) { return !scope && graph.functions[id]?.hasProjectRuntimeContext != true }
             if complete.contains(id) { return true }
-            guard active.insert(id).inserted, let node = graph.functions[id],
+            guard active.insert(id).inserted, let node = graph.functions[id] else { return false }
+            if scope, let callback = SwiftTestingTaskLocalProof.continuation(node, in: graph) {
+                guard visit(callback, scope: true) else { return false }
+                active.remove(id); complete.insert(id); return true
+            }
+            guard
                   let body = node.swiftTestingRuntimeBody, [1, 2, 3].contains(body.version),
                   (body.scopeForwarding != nil) == scope,
                   let refs = node.compilerReferences, node.stateAccesses == [],

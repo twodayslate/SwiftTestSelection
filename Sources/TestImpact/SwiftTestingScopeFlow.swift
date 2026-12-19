@@ -21,8 +21,8 @@ extension SwiftTestingRuntimeProof {
         }.filter { !$0.isEmpty && !$0.hasPrefix("//") }
         guard let header = lines.first, header.contains("@noescape @Sendable @async @callee_guaranteed () -> @error any Error"), !header.contains("@inout "),
               let entry = lines.first(where: { $0.hasPrefix("bb0(") }) else { return nil }
-        let parameters = try! NSRegularExpression(pattern: #"(%\d+) : \$"#)
-        let callback = try! NSRegularExpression(pattern: #"(%\d+) : \$@noescape @Sendable @async @callee_guaranteed \(\) -> @error any Error"#)
+        let parameters = try! NSRegularExpression(pattern: #"(%\d+) : (?:@closureCapture )?\$"#)
+        let callback = try! NSRegularExpression(pattern: #"(%\d+) : (?:@closureCapture )?\$@noescape @Sendable @async @callee_guaranteed \(\) -> @error any Error"#)
         func groups(_ expression: NSRegularExpression, _ text: String) -> [[String]] {
             expression.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
                 (1..<match.numberOfRanges).map { (text as NSString).substring(with: match.range(at: $0)) }
@@ -103,9 +103,14 @@ extension SwiftTestingRuntimeProof {
         var active = Set<String>(), complete = Set<String>()
         func visit(_ id: String) -> Bool {
             if complete.contains(id) { return true }
-            guard active.insert(id).inserted, let flow = graph.functions[id]?.swiftTestingScopeFlow, flow.version == 1 else { return false }
+            guard active.insert(id).inserted else { return false }
+            if let node = graph.functions[id], let callback = SwiftTestingTaskLocalProof.continuation(node, in: graph) {
+                guard visit(callback) else { return false }
+                active.remove(id); complete.insert(id); return true
+            }
+            guard let flow = graph.functions[id]?.swiftTestingScopeFlow, flow.version == 1 else { return false }
             for (callee, position) in flow.forwards {
-                guard graph.functions[callee]?.swiftTestingScopeFlow?.parameter == position, visit(callee) else { return false }
+                guard (graph.functions[callee]?.swiftTestingScopeFlow?.parameter ?? graph.functions[callee]?.swiftTestingTaskLocal?.parameter) == position, visit(callee) else { return false }
             }
             active.remove(id); complete.insert(id); return true
         }

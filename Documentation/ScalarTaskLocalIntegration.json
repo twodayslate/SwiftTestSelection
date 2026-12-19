@@ -1,0 +1,600 @@
+{
+  "issue": 131,
+  "date": "2026-12-18",
+  "toolSHA256": "0932cd948450328a270a5eca6deaa1dc70a9f13c863737e5021c5a7285b51de4",
+  "toolchain": "Apple Swift version 6.4.4 (swiftlang-6.4.4.3.6 clang-2100.5.3.3)\nTarget: arm64-apple-macosx27.3.0",
+  "xcode": "Xcode 27.3\nBuild version 27C47",
+  "fixture": "Fixtures/XcodeUITests",
+  "sourcePolicy": "diagnosticLineColumn",
+  "runtimeDependencyPolicy": "declared",
+  "strictMappings": true,
+  "coverage": false,
+  "testsExecuted": false,
+  "variants": {
+    "scalar": {
+      "retainedBundle": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-tasklocal-fqt6uks8/scalar/head-build",
+      "base": "69fdb16568aea827c9ec699863dc2b613e9b68f6",
+      "head": "9f6c3e9e69d749f2a5c615f2754a9b949a84e573",
+      "selectedTests": [
+        "CheckoutUITests/Smoke/smoke()",
+        "UnitTests/Other/two()"
+      ],
+      "diagnostics": [
+        {
+          "code": "swift_testing_discovery_effects",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "discoveryEffects",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "UnitTests/ProductionTests.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "UnitTests:Other:functionDecl[attributeList[attribute[atSign:1:@|identifierType[identifier(\"Test\"):4:Test]]]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"two\"):3:two|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]]]"
+            ],
+            "firstBoundary": "Swift Testing discovery may execute unmodeled code before test filtering",
+            "overlappingPositiveTests": [],
+            "path": [],
+            "requiredEvidence": "Establish the callees and cleanup effects of eager registration across the shared Swift Testing discovery scope.",
+            "resolution": "compilerEvidence",
+            "scope": "diagnostic-tests",
+            "uncertaintyOnlyTests": [
+              "CheckoutUITests/Smoke/smoke()"
+            ],
+            "validationFailures": []
+          },
+          "message": "Swift Testing discovery may execute unmodeled code before test filtering Establish the callees and cleanup effects of eager registration across the shared Swift Testing discovery scope.",
+          "tests": [
+            "CheckoutUITests/Smoke/smoke()"
+          ]
+        }
+      ],
+      "scopeCallbacks": {
+        "$s9UnitTests6MarkerV7Testing11TestScopingAadEP12provideScope3for8testCase10performingyAD0E0V_AL0K0VSgyyYaYbKXEtYaKFTW": {
+          "supported": true,
+          "continuationPathsBounded": true,
+          "evidenceCount": 0,
+          "truncated": false
+        }
+      },
+      "runtimeInventory": {
+        "diagnostics": [],
+        "hosts": {
+          "UnitTests": [
+            "UnitTests"
+          ]
+        },
+        "imports": {
+          "CheckoutUITests": [],
+          "ImpactDemo": [],
+          "UnitTests": []
+        },
+        "unavailableModules": {},
+        "unavailableTargets": {}
+      },
+      "graphDiagnostics": [],
+      "unavailableTargets": {},
+      "unavailableModules": {},
+      "graphSHA256": "14cb3312464c3a0eb1881e608ef87d30b543c34923ab8aca5afabf8dea80ffe2",
+      "scopeSHA256": "119e801595deb93e6d1586ccaccece90e0d86ca71a09121efb55b95b388f2624",
+      "capturedHeadBuilds": 1,
+      "baseCompilerBuilds": 0,
+      "compilerReplays": 0,
+      "verifyBuild": {
+        "buildArtifactID": "C7BDB554-EA7F-444D-B0F0-B172EE1C1074",
+        "headRevision": "9f6c3e9e69d749f2a5c615f2754a9b949a84e573",
+        "onlyTestingArguments": [
+          "-only-testing:CheckoutUITests/Smoke/smoke()",
+          "-only-testing:UnitTests/Other/two()"
+        ],
+        "selectedTests": [
+          "CheckoutUITests/Smoke/smoke()",
+          "UnitTests/Other/two()"
+        ],
+        "shouldRun": true,
+        "xctestrun": "/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-tasklocal-fqt6uks8/scalar/head-build/DerivedData/Build/Products/ImpactDemo_AllTests_iphonesimulator27.3-arm64.xctestrun"
+      },
+      "captureAndSelectionSeconds": 33.418846125,
+      "destination": "platform=iOS Simulator,id=0AEDE911-5145-46A7-B612-2ECB91058ABC",
+      "captureConsumptionModules": 3,
+      "retainedAudit": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-tasklocal-fqt6uks8/scalar/runtime.json"
+    },
+    "forwarding": {
+      "retainedBundle": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-tasklocal-dt7k3u52/forwarding/head-build",
+      "destination": "platform=iOS Simulator,id=5F476294-742D-4B4E-B167-E03F3E1560B6",
+      "captureConsumptionModules": 3,
+      "base": "671fa31d5ac064b0e6befb730946830e57d66e78",
+      "head": "f8ce621a6a7cee1441f121ed18495ec94802e394",
+      "selectedTests": [
+        "CheckoutUITests/Smoke/smoke()",
+        "UnitTests/Other/two()"
+      ],
+      "diagnostics": [
+        {
+          "code": "swift_testing_discovery_effects",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "discoveryEffects",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "UnitTests/ProductionTests.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "UnitTests:Other:functionDecl[attributeList[attribute[atSign:1:@|identifierType[identifier(\"Test\"):4:Test]]]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"two\"):3:two|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]]]"
+            ],
+            "firstBoundary": "Swift Testing discovery may execute unmodeled code before test filtering",
+            "overlappingPositiveTests": [],
+            "path": [],
+            "requiredEvidence": "Establish the callees and cleanup effects of eager registration across the shared Swift Testing discovery scope.",
+            "resolution": "compilerEvidence",
+            "scope": "diagnostic-tests",
+            "uncertaintyOnlyTests": [
+              "CheckoutUITests/Smoke/smoke()"
+            ],
+            "validationFailures": []
+          },
+          "message": "Swift Testing discovery may execute unmodeled code before test filtering Establish the callees and cleanup effects of eager registration across the shared Swift Testing discovery scope.",
+          "tests": [
+            "CheckoutUITests/Smoke/smoke()"
+          ]
+        }
+      ],
+      "scopeCallbacks": {
+        "$s9UnitTests6MarkerV7Testing11TestScopingAadEP12provideScope3for8testCase10performingyAD0E0V_AL0K0VSgyyYaYbKXEtYaKFTW": {
+          "supported": true,
+          "continuationPathsBounded": true,
+          "evidenceCount": 0,
+          "truncated": false
+        }
+      },
+      "runtimeInventory": {
+        "diagnostics": [],
+        "hosts": {
+          "UnitTests": [
+            "UnitTests"
+          ]
+        },
+        "imports": {
+          "CheckoutUITests": [],
+          "ImpactDemo": [],
+          "UnitTests": []
+        },
+        "unavailableModules": {},
+        "unavailableTargets": {}
+      },
+      "graphDiagnostics": [],
+      "unavailableModules": {},
+      "unavailableTargets": {},
+      "graphSHA256": "a99264ba28b8639e329daf59a0051d74e6b1d82f87b5c7070303206de13d4e4b",
+      "scopeSHA256": "f08de8dba564a0d6c1892c0a96088a12ef1640afae48d6bb039c418f3862787a",
+      "capturedHeadBuilds": 1,
+      "baseCompilerBuilds": 0,
+      "compilerReplays": 0,
+      "verifyBuild": {
+        "buildArtifactID": "1EE03562-CEAC-40F9-985E-CE5D190BF110",
+        "headRevision": "f8ce621a6a7cee1441f121ed18495ec94802e394",
+        "onlyTestingArguments": [
+          "-only-testing:CheckoutUITests/Smoke/smoke()",
+          "-only-testing:UnitTests/Other/two()"
+        ],
+        "selectedTests": [
+          "CheckoutUITests/Smoke/smoke()",
+          "UnitTests/Other/two()"
+        ],
+        "shouldRun": true,
+        "xctestrun": "/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-tasklocal-dt7k3u52/forwarding/head-build/DerivedData/Build/Products/ImpactDemo_AllTests_iphonesimulator27.3-arm64.xctestrun"
+      },
+      "retainedAudit": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-tasklocal-dt7k3u52/forwarding/runtime.json"
+    },
+    "shared-defer": {
+      "retainedBundle": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-tasklocal-gjv0xun3/shared-defer/head-build",
+      "destination": "platform=iOS Simulator,id=5F476294-742D-4B4E-B167-E03F3E1560B6",
+      "captureConsumptionModules": 3,
+      "base": "fc52d03856772baf1f3493be4faa3af7d911fa6f",
+      "head": "c3a31ae5ef00f7c6ebad068e2ce4e29e49908050",
+      "selectedTests": [
+        "CheckoutUITests/Smoke/smoke()",
+        "UnitTests/Other/two()",
+        "UnitTests/Scoped/one()"
+      ],
+      "diagnostics": [
+        {
+          "code": "head_only_unresolved_test",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "callbackLifetime",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "UnitTests/ProductionTests.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "UnitTests:Other:functionDecl[attributeList[attribute[atSign:1:@|identifierType[identifier(\"Test\"):4:Test]]]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"two\"):3:two|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]]]"
+            ],
+            "firstBoundary": "Swift Testing bound a nonparameterized test factory. Runtime trait and scoping callback effects remain unproven.",
+            "overlappingPositiveTests": [],
+            "path": [],
+            "requiredEvidence": "Provide source/compiler evidence that the named callback cannot escape or register cross-test effects. No user callback-lifetime declaration is supported.",
+            "resolution": "unsupported",
+            "scope": "diagnostic-tests",
+            "uncertaintyOnlyTests": [
+              "UnitTests/Scoped/one()"
+            ],
+            "validationFailures": []
+          },
+          "message": "Swift Testing bound a nonparameterized test factory. Runtime trait and scoping callback effects remain unproven. Provide source/compiler evidence that the named callback cannot escape or register cross-test effects. No user callback-lifetime declaration is supported.",
+          "tests": [
+            "UnitTests/Scoped/one()"
+          ]
+        },
+        {
+          "code": "swift_testing_discovery_effects",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "discoveryEffects",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "UnitTests/ProductionTests.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "UnitTests:Other:functionDecl[attributeList[attribute[atSign:1:@|identifierType[identifier(\"Test\"):4:Test]]]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"two\"):3:two|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]]]"
+            ],
+            "firstBoundary": "Swift Testing discovery may execute unmodeled code before test filtering",
+            "overlappingPositiveTests": [],
+            "path": [],
+            "requiredEvidence": "Establish the callees and cleanup effects of eager registration across the shared Swift Testing discovery scope.",
+            "resolution": "compilerEvidence",
+            "scope": "diagnostic-tests",
+            "uncertaintyOnlyTests": [
+              "CheckoutUITests/Smoke/smoke()"
+            ],
+            "validationFailures": []
+          },
+          "message": "Swift Testing discovery may execute unmodeled code before test filtering Establish the callees and cleanup effects of eager registration across the shared Swift Testing discovery scope.",
+          "tests": [
+            "CheckoutUITests/Smoke/smoke()"
+          ]
+        }
+      ],
+      "scopeCallbacks": {
+        "$s9UnitTests6MarkerV7Testing11TestScopingAadEP12provideScope3for8testCase10performingyAD0E0V_AL0K0VSgyyYaYbKXEtYaKFTW": {
+          "supported": false,
+          "continuationPathsBounded": true,
+          "evidenceCount": 4,
+          "truncated": false
+        }
+      },
+      "runtimeInventory": {
+        "diagnostics": [],
+        "hosts": {
+          "UnitTests": [
+            "UnitTests"
+          ]
+        },
+        "imports": {
+          "CheckoutUITests": [],
+          "ImpactDemo": [],
+          "UnitTests": []
+        },
+        "unavailableModules": {},
+        "unavailableTargets": {}
+      },
+      "graphDiagnostics": [],
+      "unavailableTargets": {},
+      "unavailableModules": {},
+      "graphSHA256": "6df17bae1b80423e5f1c5c31880ab3045f7cc10a9d8777ad582fdec817308d79",
+      "scopeSHA256": "b9bc2d7e2d9be1a4847814bbd6aa5618ba40f44f74843dae2149eb13404dd51b",
+      "capturedHeadBuilds": 1,
+      "baseCompilerBuilds": 0,
+      "compilerReplays": 0,
+      "verifyBuild": {
+        "buildArtifactID": "582FD18E-85F3-48DA-ADE0-AA8AED4FE085",
+        "headRevision": "c3a31ae5ef00f7c6ebad068e2ce4e29e49908050",
+        "onlyTestingArguments": [
+          "-only-testing:CheckoutUITests/Smoke/smoke()",
+          "-only-testing:UnitTests/Other/two()",
+          "-only-testing:UnitTests/Scoped/one()"
+        ],
+        "selectedTests": [
+          "CheckoutUITests/Smoke/smoke()",
+          "UnitTests/Other/two()",
+          "UnitTests/Scoped/one()"
+        ],
+        "shouldRun": true,
+        "xctestrun": "/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-tasklocal-gjv0xun3/shared-defer/head-build/DerivedData/Build/Products/ImpactDemo_AllTests_iphonesimulator27.3-arm64.xctestrun"
+      },
+      "captureAndSelectionSeconds": 40.788948790999996,
+      "retainedAudit": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-tasklocal-gjv0xun3/shared-defer/runtime.json"
+    },
+    "callback-state": {
+      "retainedBundle": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-tasklocal-gjv0xun3/callback-state/head-build",
+      "destination": "platform=iOS Simulator,id=5F476294-742D-4B4E-B167-E03F3E1560B6",
+      "captureConsumptionModules": 3,
+      "base": "094c9816dae2ae154c6239bed190c2ef0f3d1ef4",
+      "head": "eda11fa1135dc64cc0c7f0c65f6492232b8dcabf",
+      "selectedTests": [
+        "CheckoutUITests/Smoke/smoke()",
+        "UnitTests/Other/two()",
+        "UnitTests/Scoped/one()"
+      ],
+      "diagnostics": [
+        {
+          "code": "head_only_unresolved_test",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "callbackLifetime",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "UnitTests/ProductionTests.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "UnitTests:Other:functionDecl[attributeList[attribute[atSign:1:@|identifierType[identifier(\"Test\"):4:Test]]]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"two\"):3:two|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]]]"
+            ],
+            "firstBoundary": "Swift Testing bound a nonparameterized test factory. Runtime trait and scoping callback effects remain unproven.",
+            "overlappingPositiveTests": [],
+            "path": [],
+            "requiredEvidence": "Provide source/compiler evidence that the named callback cannot escape or register cross-test effects. No user callback-lifetime declaration is supported.",
+            "resolution": "unsupported",
+            "scope": "diagnostic-tests",
+            "uncertaintyOnlyTests": [
+              "UnitTests/Scoped/one()"
+            ],
+            "validationFailures": []
+          },
+          "message": "Swift Testing bound a nonparameterized test factory. Runtime trait and scoping callback effects remain unproven. Provide source/compiler evidence that the named callback cannot escape or register cross-test effects. No user callback-lifetime declaration is supported.",
+          "tests": [
+            "UnitTests/Scoped/one()"
+          ]
+        },
+        {
+          "code": "swift_testing_discovery_effects",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "discoveryEffects",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "UnitTests/ProductionTests.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "UnitTests:Other:functionDecl[attributeList[attribute[atSign:1:@|identifierType[identifier(\"Test\"):4:Test]]]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"two\"):3:two|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]]]"
+            ],
+            "firstBoundary": "Swift Testing discovery may execute unmodeled code before test filtering",
+            "overlappingPositiveTests": [],
+            "path": [],
+            "requiredEvidence": "Establish the callees and cleanup effects of eager registration across the shared Swift Testing discovery scope.",
+            "resolution": "compilerEvidence",
+            "scope": "diagnostic-tests",
+            "uncertaintyOnlyTests": [
+              "CheckoutUITests/Smoke/smoke()"
+            ],
+            "validationFailures": []
+          },
+          "message": "Swift Testing discovery may execute unmodeled code before test filtering Establish the callees and cleanup effects of eager registration across the shared Swift Testing discovery scope.",
+          "tests": [
+            "CheckoutUITests/Smoke/smoke()"
+          ]
+        }
+      ],
+      "scopeCallbacks": {
+        "$s9UnitTests6MarkerV7Testing11TestScopingAadEP12provideScope3for8testCase10performingyAD0E0V_AL0K0VSgyyYaYbKXEtYaKFTW": {
+          "supported": false,
+          "continuationPathsBounded": true,
+          "evidenceCount": 11,
+          "truncated": false
+        }
+      },
+      "runtimeInventory": {
+        "diagnostics": [],
+        "hosts": {
+          "UnitTests": [
+            "UnitTests"
+          ]
+        },
+        "imports": {
+          "CheckoutUITests": [],
+          "ImpactDemo": [],
+          "UnitTests": []
+        },
+        "unavailableModules": {},
+        "unavailableTargets": {}
+      },
+      "graphDiagnostics": [],
+      "unavailableTargets": {},
+      "unavailableModules": {},
+      "graphSHA256": "dab4d975a88144eefeeeeb00cbe7c89f713006671704bbd3f0aaab2ea96cf9b8",
+      "scopeSHA256": "185d2f253a297b771d5672cc8a1c52232668547ea1cb9695b38b6ed142e02bef",
+      "capturedHeadBuilds": 1,
+      "baseCompilerBuilds": 0,
+      "compilerReplays": 0,
+      "verifyBuild": {
+        "buildArtifactID": "84007CBE-CC60-4DF5-BCB0-A932D09D1E89",
+        "headRevision": "eda11fa1135dc64cc0c7f0c65f6492232b8dcabf",
+        "onlyTestingArguments": [
+          "-only-testing:CheckoutUITests/Smoke/smoke()",
+          "-only-testing:UnitTests/Other/two()",
+          "-only-testing:UnitTests/Scoped/one()"
+        ],
+        "selectedTests": [
+          "CheckoutUITests/Smoke/smoke()",
+          "UnitTests/Other/two()",
+          "UnitTests/Scoped/one()"
+        ],
+        "shouldRun": true,
+        "xctestrun": "/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-tasklocal-gjv0xun3/callback-state/head-build/DerivedData/Build/Products/ImpactDemo_AllTests_iphonesimulator27.3-arm64.xctestrun"
+      },
+      "captureAndSelectionSeconds": 30.147971374999997,
+      "retainedAudit": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-tasklocal-gjv0xun3/callback-state/runtime.json"
+    },
+    "directory": {
+      "retainedBundle": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-tasklocal-a8g1ay38/directory/head-build",
+      "destination": "platform=iOS Simulator,id=5F476294-742D-4B4E-B167-E03F3E1560B6",
+      "captureConsumptionModules": 3,
+      "base": "157ab88a59db274d777b279b67f73d17cd2ea0bf",
+      "head": "24b1ca5534f687e821ea9f54e4c6dc5d6df39205",
+      "selectedTests": [
+        "CheckoutUITests/Smoke/smoke()",
+        "UnitTests/Other/two()",
+        "UnitTests/Scoped/one()"
+      ],
+      "diagnostics": [
+        {
+          "code": "head_only_unresolved_test",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "callbackLifetime",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "UnitTests/ProductionTests.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "UnitTests:Other:functionDecl[attributeList[attribute[atSign:1:@|identifierType[identifier(\"Test\"):4:Test]]]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"two\"):3:two|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]]]"
+            ],
+            "firstBoundary": "Swift Testing bound a nonparameterized test factory. Runtime trait and scoping callback effects remain unproven.",
+            "overlappingPositiveTests": [],
+            "path": [],
+            "requiredEvidence": "Provide source/compiler evidence that the named callback cannot escape or register cross-test effects. No user callback-lifetime declaration is supported.",
+            "resolution": "unsupported",
+            "scope": "diagnostic-tests",
+            "uncertaintyOnlyTests": [
+              "UnitTests/Scoped/one()"
+            ],
+            "validationFailures": []
+          },
+          "message": "Swift Testing bound a nonparameterized test factory. Runtime trait and scoping callback effects remain unproven. Provide source/compiler evidence that the named callback cannot escape or register cross-test effects. No user callback-lifetime declaration is supported.",
+          "tests": [
+            "UnitTests/Scoped/one()"
+          ]
+        },
+        {
+          "code": "swift_testing_discovery_effects",
+          "fallback": {
+            "applicableRevisions": [
+              "base",
+              "head"
+            ],
+            "category": "discoveryEffects",
+            "changedRegions": [
+              {
+                "endLine": 2,
+                "path": "UnitTests/ProductionTests.swift",
+                "startLine": 2
+              }
+            ],
+            "changedSymbols": [
+              "UnitTests:Other:functionDecl[attributeList[attribute[atSign:1:@|identifierType[identifier(\"Test\"):4:Test]]]|declModifierList[]|keyword(SwiftSyntax.Keyword.func):4:func|identifier(\"two\"):3:two|functionSignature[functionParameterClause[leftParen:1:(|functionParameterList[]|rightParen:1:)]]]"
+            ],
+            "firstBoundary": "Swift Testing discovery may execute unmodeled code before test filtering",
+            "overlappingPositiveTests": [],
+            "path": [],
+            "requiredEvidence": "Establish the callees and cleanup effects of eager registration across the shared Swift Testing discovery scope.",
+            "resolution": "compilerEvidence",
+            "scope": "diagnostic-tests",
+            "uncertaintyOnlyTests": [
+              "CheckoutUITests/Smoke/smoke()"
+            ],
+            "validationFailures": []
+          },
+          "message": "Swift Testing discovery may execute unmodeled code before test filtering Establish the callees and cleanup effects of eager registration across the shared Swift Testing discovery scope.",
+          "tests": [
+            "CheckoutUITests/Smoke/smoke()"
+          ]
+        }
+      ],
+      "scopeCallbacks": {
+        "$s9UnitTests6MarkerV7Testing11TestScopingAadEP12provideScope3for8testCase10performingyAD0E0V_AL0K0VSgyyYaYbKXEtYaKFTW": {
+          "supported": false,
+          "continuationPathsBounded": false,
+          "evidenceCount": 17,
+          "truncated": false
+        }
+      },
+      "runtimeInventory": {
+        "diagnostics": [],
+        "hosts": {
+          "UnitTests": [
+            "UnitTests"
+          ]
+        },
+        "imports": {
+          "CheckoutUITests": [],
+          "ImpactDemo": [],
+          "UnitTests": []
+        },
+        "unavailableModules": {},
+        "unavailableTargets": {}
+      },
+      "graphDiagnostics": [],
+      "unavailableTargets": {},
+      "unavailableModules": {},
+      "graphSHA256": "552f51bce6b4a1dc4599c26cd7aafa97a49c97a5cd75892a5657f538e4b414f7",
+      "scopeSHA256": "d3d84e48681eeee9fdea8df777c74309c8404d00508c8fde4403d40080a9938e",
+      "capturedHeadBuilds": 1,
+      "baseCompilerBuilds": 0,
+      "compilerReplays": 0,
+      "verifyBuild": {
+        "buildArtifactID": "1424414E-002D-4EF3-B00D-4A85AC031E63",
+        "headRevision": "24b1ca5534f687e821ea9f54e4c6dc5d6df39205",
+        "onlyTestingArguments": [
+          "-only-testing:CheckoutUITests/Smoke/smoke()",
+          "-only-testing:UnitTests/Other/two()",
+          "-only-testing:UnitTests/Scoped/one()"
+        ],
+        "selectedTests": [
+          "CheckoutUITests/Smoke/smoke()",
+          "UnitTests/Other/two()",
+          "UnitTests/Scoped/one()"
+        ],
+        "shouldRun": true,
+        "xctestrun": "/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-tasklocal-a8g1ay38/directory/head-build/DerivedData/Build/Products/ImpactDemo_AllTests_iphonesimulator27.3-arm64.xctestrun"
+      },
+      "captureAndSelectionSeconds": 35.602958707999996,
+      "retainedAudit": "/private/var/folders/1t/76_tgz5s4g912sj6w023t0wc0000gn/T/impact-tasklocal-a8g1ay38/directory/runtime.json"
+    }
+  },
+  "regressionValidation": {
+    "command": "swift test -c release --jobs 4 --filter 'compiledScalarTaskLocalScopes|compiledTestingRuntimeCallbacks|swiftTestingScopeControlFlow|graphArchive|runtimeBoundary|RuntimeBoundary|testing.*Discovery|compiledSwiftTestingUIEntries'",
+    "tests": 26,
+    "passed": true
+  }
+}

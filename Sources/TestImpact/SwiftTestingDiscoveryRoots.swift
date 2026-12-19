@@ -65,6 +65,7 @@ enum SwiftTestingDiscoveryRoots {
     /// Both ends of the runtime edge must name the same concrete type.
     /// The producer can be defined in a different module from the factory.
     static func bindTraitWitnesses(graph: inout DependencyGraph, tables: [String: Set<String>], compiler: String?) {
+        SwiftTestingTaskLocalProof.bind(graph: &graph, compiler: compiler)
         let producers = graph.functions.values.reduce(into: Set<String>()) { symbols, node in
             if let applied = node.swiftTestingTraitProducers { symbols.formUnion(applied) }
         }

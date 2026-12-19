@@ -1,0 +1,192 @@
+// Captured with Xcode 27.3 (27C47), Apple Swift 6.4.4, arm64 macOS.
+// Only the two globals and seven scope/SDK function definitions are retained.
+// Source: Scope.swift; full reproduction command is in README.md.
+sil_stage canonical
+
+sil_global private @$s2UI5ScopeO6$value_Wz : $Builtin.Word
+sil_global hidden [let] @$s2UI5ScopeO6$values9TaskLocalCySiGvpZ : $TaskLocal<Int>
+
+sil private [global_init_once_fn] @$s2UI5ScopeO6$value_WZ : $@convention(c) (Builtin.RawPointer) -> () {
+bb0(%0 : $Builtin.RawPointer):
+  alloc_global @$s2UI5ScopeO6$values9TaskLocalCySiGvpZ, loc * "@__swiftmacro_2UI5ScopeO5value9TaskLocalfMp_.swift":1:24, scope 1 // id: %1
+  %2 = global_addr @$s2UI5ScopeO6$values9TaskLocalCySiGvpZ : $*TaskLocal<Int>, loc * "@__swiftmacro_2UI5ScopeO5value9TaskLocalfMp_.swift":1:24, scope 1 // user: %11
+  %3 = metatype $@thick TaskLocal<Int>.Type, loc "@__swiftmacro_2UI5ScopeO5value9TaskLocalfMp_.swift":1:33, scope 2 // user: %9
+  %4 = integer_literal $Builtin.Int64, 0, loc "@__swiftmacro_2UI5ScopeO5value9TaskLocalfMp_.swift":1:57, scope 2 // user: %5
+  %5 = struct $Int (%4), loc "@__swiftmacro_2UI5ScopeO5value9TaskLocalfMp_.swift":1:57, scope 2 // user: %7
+  %6 = alloc_stack $Int, loc "@__swiftmacro_2UI5ScopeO5value9TaskLocalfMp_.swift":1:57, scope 2 // users: %7, %10, %9
+  store %5 to %6, loc "@__swiftmacro_2UI5ScopeO5value9TaskLocalfMp_.swift":1:57, scope 2 // id: %7
+  // function_ref TaskLocal.__allocating_init(wrappedValue:)
+  %8 = function_ref @$ss9TaskLocalC12wrappedValueAByxGx_tcfC : $@convention(method) <τ_0_0 where τ_0_0 : Sendable> (@in τ_0_0, @thick TaskLocal<τ_0_0>.Type) -> @owned TaskLocal<τ_0_0>, loc "@__swiftmacro_2UI5ScopeO5value9TaskLocalfMp_.swift":1:33, scope 2 // user: %9
+  %9 = apply %8<Int>(%6, %3) : $@convention(method) <τ_0_0 where τ_0_0 : Sendable> (@in τ_0_0, @thick TaskLocal<τ_0_0>.Type) -> @owned TaskLocal<τ_0_0>, loc "@__swiftmacro_2UI5ScopeO5value9TaskLocalfMp_.swift":1:33, scope 2 // user: %11
+  dealloc_stack %6, loc "@__swiftmacro_2UI5ScopeO5value9TaskLocalfMp_.swift":1:59, scope 2 // id: %10
+  store %9 to %2, loc "@__swiftmacro_2UI5ScopeO5value9TaskLocalfMp_.swift":1:33, scope 2 // id: %11
+  %12 = tuple (), loc "@__swiftmacro_2UI5ScopeO5value9TaskLocalfMp_.swift":1:59, scope 2 // user: %13
+  return %12, loc "@__swiftmacro_2UI5ScopeO5value9TaskLocalfMp_.swift":1:59, scope 2 // id: %13
+} // end sil function '$s2UI5ScopeO6$value_WZ'
+
+sil hidden [global_init] @$s2UI5ScopeO6$values9TaskLocalCySiGvau : $@convention(thin) () -> Builtin.RawPointer {
+bb0:
+  %0 = global_addr @$s2UI5ScopeO6$value_Wz : $*Builtin.Word, loc "@__swiftmacro_2UI5ScopeO5value9TaskLocalfMp_.swift":1:24, scope 4 // user: %1
+  %1 = address_to_pointer %0 to $Builtin.RawPointer, loc "@__swiftmacro_2UI5ScopeO5value9TaskLocalfMp_.swift":1:24, scope 4 // user: %3
+  // function_ref one-time initialization function for $value
+  %2 = function_ref @$s2UI5ScopeO6$value_WZ : $@convention(c) (Builtin.RawPointer) -> (), loc "@__swiftmacro_2UI5ScopeO5value9TaskLocalfMp_.swift":1:24, scope 4 // user: %3
+  %3 = builtin "once"(%1, %2) : $Builtin.SILToken, loc "@__swiftmacro_2UI5ScopeO5value9TaskLocalfMp_.swift":1:24, scope 4 // user: %4
+  %4 = global_addr @$s2UI5ScopeO6$values9TaskLocalCySiGvpZ : $*TaskLocal<Int> depends_on %3, loc "@__swiftmacro_2UI5ScopeO5value9TaskLocalfMp_.swift":1:24, scope 4 // user: %5
+  %5 = address_to_pointer %4 to $Builtin.RawPointer, loc "@__swiftmacro_2UI5ScopeO5value9TaskLocalfMp_.swift":1:24, scope 4 // user: %6
+  return %5, loc "@__swiftmacro_2UI5ScopeO5value9TaskLocalfMp_.swift":1:24, scope 4 // id: %6
+} // end sil function '$s2UI5ScopeO6$values9TaskLocalCySiGvau'
+
+sil private @$s2UI6MarkerV7forward33_A85969AC33B6CF4BDC68D17496604586LLyyyyYaYbKXEYaKF : $@convention(method) @async (@guaranteed @noescape @Sendable @async @callee_guaranteed () -> @error any Error, Marker) -> @error any Error {
+// %0 "run"                                       // users: %19, %18, %2
+// %1 "self"                                      // user: %3
+bb0(%0 : $@noescape @Sendable @async @callee_guaranteed () -> @error any Error, %1 : $Marker):
+  debug_value %0, let, name "run", argno 1, loc "/tmp/issue131/Scope.swift":9:25, scope 17 // id: %2
+  debug_value %1, let, name "self", argno 2, loc "/tmp/issue131/Scope.swift":9:15, scope 17 // id: %3
+  debug_value undef : $any Error, var, name "$error", argno 3, loc "/tmp/issue131/Scope.swift":9:71, scope 17 // id: %4
+  %5 = enum $Optional<any Actor>, #Optional.none!enumelt, loc * "/tmp/issue131/Scope.swift":9:15, scope 17 // users: %29, %6
+  hop_to_executor %5, loc * "/tmp/issue131/Scope.swift":9:15, scope 17 // id: %6
+  %7 = alloc_stack $(), loc * "/tmp/issue131/Scope.swift":10:26, scope 18 // users: %37, %31, %45
+  // function_ref Scope.$value.unsafeMutableAddressor
+  %8 = function_ref @$s2UI5ScopeO6$values9TaskLocalCySiGvau : $@convention(thin) () -> Builtin.RawPointer, loc "/tmp/issue131/Scope.swift":10:19, scope 18 // user: %9
+  %9 = apply %8() : $@convention(thin) () -> Builtin.RawPointer, loc "/tmp/issue131/Scope.swift":10:19, scope 18 // user: %10
+  %10 = pointer_to_address %9 to [strict] $*TaskLocal<Int>, loc "/tmp/issue131/Scope.swift":10:19, scope 18 // user: %11
+  %11 = load %10, loc "/tmp/issue131/Scope.swift":10:19, scope 18 // users: %43, %35, %31, %12
+  strong_retain %11, loc "/tmp/issue131/Scope.swift":10:19, scope 18 // id: %12
+  %13 = integer_literal $Builtin.Int64, 1, loc "/tmp/issue131/Scope.swift":10:36, scope 18 // user: %14
+  %14 = struct $Int (%13), loc "/tmp/issue131/Scope.swift":10:36, scope 18 // user: %16
+  %15 = alloc_stack $Int, loc "/tmp/issue131/Scope.swift":10:36, scope 18 // users: %16, %36, %31, %44
+  store %14 to %15, loc "/tmp/issue131/Scope.swift":10:36, scope 18 // id: %16
+  // function_ref closure #1 in Marker.forward(_:)
+  %17 = function_ref @$s2UI6MarkerV7forward33_A85969AC33B6CF4BDC68D17496604586LLyyyyYaYbKXEYaKFyyYaKXEfU_ : $@convention(thin) @async @substituted <τ_0_0> (@sil_implicit_leading_param @guaranteed Builtin.ImplicitActor, @guaranteed @noescape @Sendable @async @callee_guaranteed () -> @error any Error) -> (@out τ_0_0, @error any Error) for <()>, loc "/tmp/issue131/Scope.swift":10:39, scope 18 // user: %18
+  %18 = partial_apply [callee_guaranteed] [on_stack] %17(%0) : $@convention(thin) @async @substituted <τ_0_0> (@sil_implicit_leading_param @guaranteed Builtin.ImplicitActor, @guaranteed @noescape @Sendable @async @callee_guaranteed () -> @error any Error) -> (@out τ_0_0, @error any Error) for <()>, loc "/tmp/issue131/Scope.swift":10:39, scope 18 // users: %19, %34, %42
+  %19 = mark_dependence %18 on %0, loc "/tmp/issue131/Scope.swift":10:39, scope 18 // user: %20
+  %20 = convert_function %19 to $@caller_isolated @noescape @async @callee_guaranteed @substituted <τ_0_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor) -> (@out τ_0_0, @error any Error) for <()>, loc "/tmp/issue131/Scope.swift":10:39, scope 18 // user: %31
+  %21 = string_literal utf8 "UI/Scope.swift", loc "/tmp/issue131/Scope.swift":10:35, scope 18 // user: %26
+  %22 = integer_literal $Builtin.Word, 14, loc "/tmp/issue131/Scope.swift":10:35, scope 18 // user: %26
+  %23 = integer_literal $Builtin.Int1, -1, loc "/tmp/issue131/Scope.swift":10:35, scope 18 // user: %26
+  %24 = metatype $@thin String.Type, loc "/tmp/issue131/Scope.swift":10:35, scope 18 // user: %26
+  // function_ref String.init(_builtinStringLiteral:utf8CodeUnitCount:isASCII:)
+  %25 = function_ref @$sSS21_builtinStringLiteral17utf8CodeUnitCount7isASCIISSBp_BwBi1_tcfC : $@convention(method) (Builtin.RawPointer, Builtin.Word, Builtin.Int1, @thin String.Type) -> @owned String, loc "/tmp/issue131/Scope.swift":10:35, scope 18 // user: %26
+  %26 = apply %25(%21, %22, %23, %24) : $@convention(method) (Builtin.RawPointer, Builtin.Word, Builtin.Int1, @thin String.Type) -> @owned String, loc "/tmp/issue131/Scope.swift":10:35, scope 18 // users: %41, %33, %31
+  %27 = integer_literal $Builtin.Int64, 10, loc "/tmp/issue131/Scope.swift":10:35, scope 18 // user: %28
+  %28 = struct $UInt (%27), loc "/tmp/issue131/Scope.swift":10:35, scope 18 // user: %31
+  %29 = unchecked_bitwise_cast %5 to $Builtin.ImplicitActor, loc "/tmp/issue131/Scope.swift":10:26, scope 18 // user: %31
+  // function_ref TaskLocal.withValueNonisolatedNonsending<A>(_:operation:file:line:)
+  %30 = function_ref @$ss9TaskLocalC30withValueNonisolatedNonsending_9operation4file4lineqd__x_qd__yYaKYCXESSSutYaKlF : $@convention(method) @caller_isolated @async <τ_0_0 where τ_0_0 : Sendable><τ_1_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor, @in_guaranteed τ_0_0, @guaranteed @caller_isolated @noescape @async @callee_guaranteed @substituted <τ_0_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor) -> (@out τ_0_0, @error any Error) for <τ_1_0>, @guaranteed String, UInt, @guaranteed TaskLocal<τ_0_0>) -> (@out τ_1_0, @error any Error), loc "/tmp/issue131/Scope.swift":10:26, scope 18 // user: %31
+  try_apply %30<Int, ()>(%7, %29, %15, %20, %26, %28, %11) : $@convention(method) @caller_isolated @async <τ_0_0 where τ_0_0 : Sendable><τ_1_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor, @in_guaranteed τ_0_0, @guaranteed @caller_isolated @noescape @async @callee_guaranteed @substituted <τ_0_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor) -> (@out τ_0_0, @error any Error) for <τ_1_0>, @guaranteed String, UInt, @guaranteed TaskLocal<τ_0_0>) -> (@out τ_1_0, @error any Error), normal bb1, error bb2, loc "/tmp/issue131/Scope.swift":10:26, scope 18 // id: %31
+
+bb1(%32 : $()):                                   // Preds: bb0
+  release_value %26, loc "/tmp/issue131/Scope.swift":10:57, scope 18 // id: %33
+  dealloc_stack %18, loc "/tmp/issue131/Scope.swift":10:57, scope 18 // id: %34
+  strong_release %11, loc "/tmp/issue131/Scope.swift":10:57, scope 18 // id: %35
+  dealloc_stack %15, loc "/tmp/issue131/Scope.swift":10:57, scope 18 // id: %36
+  dealloc_stack %7, loc "/tmp/issue131/Scope.swift":10:57, scope 18 // id: %37
+  %38 = tuple (), loc "/tmp/issue131/Scope.swift":11:2, scope 18 // user: %39
+  return %38, loc "/tmp/issue131/Scope.swift":11:2, scope 18 // id: %39
+
+// %40                                            // user: %46
+bb2(%40 : $any Error):                            // Preds: bb0
+  release_value %26, loc "/tmp/issue131/Scope.swift":11:2, scope 18 // id: %41
+  dealloc_stack %18, loc "/tmp/issue131/Scope.swift":11:2, scope 18 // id: %42
+  strong_release %11, loc "/tmp/issue131/Scope.swift":11:2, scope 18 // id: %43
+  dealloc_stack %15, loc "/tmp/issue131/Scope.swift":11:2, scope 18 // id: %44
+  dealloc_stack %7, loc "/tmp/issue131/Scope.swift":11:2, scope 18 // id: %45
+  throw %40, loc "/tmp/issue131/Scope.swift":10:57, scope 18 // id: %46
+} // end sil function '$s2UI6MarkerV7forward33_A85969AC33B6CF4BDC68D17496604586LLyyyyYaYbKXEYaKF'
+
+sil private @$s2UI6MarkerV7forward33_A85969AC33B6CF4BDC68D17496604586LLyyyyYaYbKXEYaKFyyYaKXEfU_ : $@convention(thin) @async @substituted <τ_0_0> (@sil_implicit_leading_param @guaranteed Builtin.ImplicitActor, @guaranteed @noescape @Sendable @async @callee_guaranteed () -> @error any Error) -> (@out τ_0_0, @error any Error) for <()> {
+// %0 "$return_value"
+// %2 "run"                                       // users: %6, %4
+bb0(%0 : $*(), %1 : $Builtin.ImplicitActor, %2 : @closureCapture $@noescape @Sendable @async @callee_guaranteed () -> @error any Error):
+  debug_value undef : $any Error, var, name "$error", argno 1, loc "/tmp/issue131/Scope.swift":10:39, scope 19 // id: %3
+  debug_value %2, let, name "run", argno 2, loc "/tmp/issue131/Scope.swift":9:25, scope 22 // id: %4
+  %5 = enum $Optional<any Actor>, #Optional.none!enumelt, loc * "/tmp/issue131/Scope.swift":10:39, scope 22 // users: %8, %12
+  try_apply %2() : $@noescape @Sendable @async @callee_guaranteed () -> @error any Error, normal bb1, error bb2, loc "/tmp/issue131/Scope.swift":10:51, scope 23 // id: %6
+
+bb1(%7 : $()):                                    // Preds: bb0
+  hop_to_executor %5, loc * "/tmp/issue131/Scope.swift":10:51, scope 23 // id: %8
+  %9 = tuple (), loc "/tmp/issue131/Scope.swift":10:57, scope 23 // user: %10
+  return %9, loc "/tmp/issue131/Scope.swift":10:57, scope 23 // id: %10
+
+// %11                                            // user: %13
+bb2(%11 : $any Error):                            // Preds: bb0
+  hop_to_executor %5, loc * "/tmp/issue131/Scope.swift":10:51, scope 23 // id: %12
+  throw %11, loc "/tmp/issue131/Scope.swift":10:55, scope 23 // id: %13
+} // end sil function '$s2UI6MarkerV7forward33_A85969AC33B6CF4BDC68D17496604586LLyyyyYaYbKXEYaKFyyYaKXEfU_'
+
+sil shared [export_implementation] [available 12.0.0] @$ss9TaskLocalC30withValueNonisolatedNonsending_9operation4file4lineqd__x_qd__yYaKYCXESSSutYaKlF : $@convention(method) @caller_isolated @async <Value where Value : Sendable><R> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor, @in_guaranteed Value, @guaranteed @caller_isolated @noescape @async @callee_guaranteed @substituted <τ_0_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor) -> (@out τ_0_0, @error any Error) for <R>, @guaranteed String, UInt, @guaranteed TaskLocal<Value>) -> (@out R, @error any Error) {
+[%0: read v**, write v**, copy v**, destroy v**]
+[%1: read v**.c*.v**, write v**.c*.v**, copy v**.c*.v**, destroy v**.c*.v**]
+[%2: read v**, copy v**]
+[%3: noescape **, read v**.c*.v**, write v**.c*.v**, copy v**.c*.v**, destroy v**.c*.v**]
+[%4: noescape **]
+[%6: read c*.v**, write c*.v**, copy c*.v**, destroy c*.v**]
+[global: read,write,copy,destroy,allocate,deinit_barrier]
+// %0                                             // user: %10
+// %1                                             // user: %10
+// %2                                             // user: %8
+// %3                                             // user: %10
+// %4                                             // user: %10
+// %5                                             // user: %10
+// %6                                             // user: %10
+bb0(%0 : $*R, %1 : $Builtin.ImplicitActor, %2 : $*Value, %3 : $@caller_isolated @noescape @async @callee_guaranteed @substituted <τ_0_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor) -> (@out τ_0_0, @error any Error) for <R>, %4 : $String, %5 : $UInt, %6 : $TaskLocal<Value>):
+  %7 = alloc_stack $Value, scope 25               // users: %15, %12, %10, %8
+  copy_addr %2 to [init] %7, scope 25             // id: %8
+  // function_ref TaskLocal.withValueImpl<A>(_:operation:file:line:)
+  %9 = function_ref @$ss9TaskLocalC13withValueImpl_9operation4file4lineqd__xn_qd__yYaKYCXESSSutYaKlF : $@convention(method) @caller_isolated @async <τ_0_0 where τ_0_0 : Sendable><τ_1_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor, @in τ_0_0, @guaranteed @caller_isolated @noescape @async @callee_guaranteed @substituted <τ_0_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor) -> (@out τ_0_0, @error any Error) for <τ_1_0>, @guaranteed String, UInt, @guaranteed TaskLocal<τ_0_0>) -> (@out τ_1_0, @error any Error), scope 25 // user: %10
+  try_apply %9<Value, R>(%0, %1, %7, %3, %4, %5, %6) : $@convention(method) @caller_isolated @async <τ_0_0 where τ_0_0 : Sendable><τ_1_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor, @in τ_0_0, @guaranteed @caller_isolated @noescape @async @callee_guaranteed @substituted <τ_0_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor) -> (@out τ_0_0, @error any Error) for <τ_1_0>, @guaranteed String, UInt, @guaranteed TaskLocal<τ_0_0>) -> (@out τ_1_0, @error any Error), normal bb2, error bb1, scope 25 // id: %10
+
+// %11                                            // user: %13
+bb1(%11 : $any Error):                            // Preds: bb0
+  dealloc_stack %7, scope 25                      // id: %12
+  throw %11, scope 25                             // id: %13
+
+bb2(%14 : $()):                                   // Preds: bb0
+  dealloc_stack %7, scope 25                      // id: %15
+  %16 = tuple (), scope 25                        // user: %17
+  return %16, scope 25                            // id: %17
+} // end sil function '$ss9TaskLocalC30withValueNonisolatedNonsending_9operation4file4lineqd__x_qd__yYaKYCXESSSutYaKlF'
+
+sil shared [available 12.0.0] @$ss9TaskLocalC3keyBpvg : $@convention(method) <Value where Value : Sendable> (@guaranteed TaskLocal<Value>) -> Builtin.RawPointer {
+[%0: read c*.v**]
+[global: read]
+// %0                                             // user: %1
+bb0(%0 : $TaskLocal<Value>):
+  %1 = unchecked_trivial_bit_cast %0 to $Builtin.RawPointer, scope 75 // user: %2
+  return %1, scope 75                             // id: %2
+} // end sil function '$ss9TaskLocalC3keyBpvg'
+
+sil shared [export_implementation] [available 12.0.0] @$ss9TaskLocalC13withValueImpl_9operation4file4lineqd__xn_qd__yYaKYCXESSSutYaKlF : $@convention(method) @caller_isolated @async <Value where Value : Sendable><R> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor, @in Value, @guaranteed @caller_isolated @noescape @async @callee_guaranteed @substituted <τ_0_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor) -> (@out τ_0_0, @error any Error) for <R>, @guaranteed String, UInt, @guaranteed TaskLocal<Value>) -> (@out R, @error any Error) {
+[%0: read v**, write v**, copy v**, destroy v**]
+[%1: read v**.c*.v**, write v**.c*.v**, copy v**.c*.v**, destroy v**.c*.v**]
+[%2: read v**, copy v**, destroy v**]
+[%3: noescape **, read v**.c*.v**, write v**.c*.v**, copy v**.c*.v**, destroy v**.c*.v**]
+[%4: noescape **]
+[%6: read c*.v**, write c*.v**, copy c*.v**, destroy c*.v**]
+[global: read,write,copy,destroy,allocate,deinit_barrier]
+// %0                                             // user: %12
+// %1                                             // user: %12
+// %2                                             // user: %10
+// %3                                             // user: %12
+// %6                                             // user: %8
+bb0(%0 : $*R, %1 : $Builtin.ImplicitActor, %2 : $*Value, %3 : $@caller_isolated @noescape @async @callee_guaranteed @substituted <τ_0_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor) -> (@out τ_0_0, @error any Error) for <R>, %4 : $String, %5 : $UInt, %6 : $TaskLocal<Value>):
+  // function_ref TaskLocal.key.getter
+  %7 = function_ref @$ss9TaskLocalC3keyBpvg : $@convention(method) <τ_0_0 where τ_0_0 : Sendable> (@guaranteed TaskLocal<τ_0_0>) -> Builtin.RawPointer, scope 76 // user: %8
+  %8 = apply %7<Value>(%6) : $@convention(method) <τ_0_0 where τ_0_0 : Sendable> (@guaranteed TaskLocal<τ_0_0>) -> Builtin.RawPointer, scope 76 // user: %11
+  %9 = alloc_stack $Value, scope 76               // users: %19, %15, %11, %10
+  copy_addr [take] %2 to [init] %9, scope 76      // id: %10
+  %11 = builtin "addTaskLocalValue"<Value>(%8, %9) : $Builtin.RawPointer, scope 76 // users: %18, %14
+  try_apply %3(%0, %1) : $@caller_isolated @noescape @async @callee_guaranteed @substituted <τ_0_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor) -> (@out τ_0_0, @error any Error) for <R>, normal bb2, error bb1, scope 76 // id: %12
+
+// %13                                            // user: %16
+bb1(%13 : $any Error):                            // Preds: bb0
+  %14 = builtin "removeTaskLocalValue"(%11) : $(), scope 76
+  dealloc_stack %9, scope 76                      // id: %15
+  throw %13, scope 76                             // id: %16
+
+bb2(%17 : $()):                                   // Preds: bb0
+  %18 = builtin "removeTaskLocalValue"(%11) : $(), scope 76
+  dealloc_stack %9, scope 76                      // id: %19
+  %20 = tuple (), scope 76                        // user: %21
+  return %20, scope 76                            // id: %21
+} // end sil function '$ss9TaskLocalC13withValueImpl_9operation4file4lineqd__xn_qd__yYaKYCXESSSutYaKlF'

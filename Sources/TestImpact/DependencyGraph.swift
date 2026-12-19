@@ -62,6 +62,7 @@ public struct FunctionNode: Codable, Sendable, Equatable {
     /// Direct callees whose results are stored into the SDK traits array.
     public var swiftTestingTraitProducers: Set<String>? = nil
     var swiftTestingRuntimeBody: SwiftTestingRuntimeProof.Body? = nil
+    var swiftTestingTaskLocal: SwiftTestingTaskLocalProof.Evidence? = nil
     var swiftTestingScopeFlow: SwiftTestingRuntimeProof.ScopeFlow? = nil
     var swiftTestingRuntimeArguments: SwiftTestingRuntimeProof.Arguments? = nil
     var swiftTestingRuntimeTraits: SwiftTestingRuntimeProof.Traits? = nil
@@ -139,6 +140,7 @@ public struct FunctionNode: Codable, Sendable, Equatable {
         if swiftTestingDeferredProviderCount != other.swiftTestingDeferredProviderCount { swiftTestingDeferredProviderCount = nil }
         if swiftTestingDeferredConditions != other.swiftTestingDeferredConditions { swiftTestingDeferredConditions = nil }
         if swiftTestingRuntimeBody != other.swiftTestingRuntimeBody { swiftTestingRuntimeBody = nil }
+        if swiftTestingTaskLocal != other.swiftTestingTaskLocal { swiftTestingTaskLocal = nil }
         if swiftTestingScopeFlow != other.swiftTestingScopeFlow { swiftTestingScopeFlow = nil }
         if swiftTestingRuntimeArguments != other.swiftTestingRuntimeArguments { swiftTestingRuntimeArguments = nil }
         if swiftTestingRuntimeTraits != other.swiftTestingRuntimeTraits { swiftTestingRuntimeTraits = nil }

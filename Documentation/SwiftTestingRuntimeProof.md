@@ -2,7 +2,8 @@
 
 This document records the initial #128 implementation and its historical ledgers.
 See [the completed lifecycle investigation](SwiftTesting116.md) for subsequent
-control-flow, argument-iteration and actual consumer effect evidence.
+control-flow, argument-iteration and actual consumer effect evidence. The later
+[scalar TaskLocal contract](ScalarTaskLocalScopes.md) records the bounded #131 extension.
 
 Custom traits no longer require runtime uncertainty when fresh compiler evidence
 accounts for their construction and every runtime witness. This is a bounded
