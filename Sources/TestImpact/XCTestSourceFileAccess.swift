@@ -495,7 +495,8 @@ enum XCTestSourceFileAccess {
         static func valueLifetimeBlocker(in source: SwiftSourceSnapshot, path: String,
                                         reviewedActorImports: Bool = false,
                                         reviewedSDKCleanup: Bool = false,
-                                        reviewedRuntimeQueries: Bool = false) -> String? {
+                                        reviewedRuntimeQueries: Bool = false,
+                                        reviewedTestingImports: Bool = false) -> String? {
             // A release inside an SDK collection, an erased value or a closure
             // can run a deinitializer or an SDK cleanup callback without a
             // captured call edge. The SIL lifetime flag is not a complete typed
@@ -511,7 +512,19 @@ enum XCTestSourceFileAccess {
                 source.helperDeclarationIssues?.allSatisfy({
                     $0.kind == "unresolved-global-actor" && ["@MainActor", "@Swift.MainActor"].contains($0.spelling)
                 }) == true
-            guard source.helperDeclarationsComplete == true || onlyConformanceModifiers || onlyReviewedActors,
+            // The version 3 Testing review authenticates the captured runner,
+            // imports and unchanged declarations at both revisions. These SDK
+            // macros and the global actor do not waive destruction checks.
+            let onlyReviewedTesting = reviewedTestingImports && supportsTestingImports(in: source) &&
+                source.helperDeclarationIssues?.isEmpty == false && source.helperDeclarationIssues?.allSatisfy({ issue in
+                    switch issue.kind {
+                    case "unresolved-attribute": ["@Test", "@Testing.Test", "@Suite", "@Testing.Suite"].contains(issue.spelling)
+                    case "expression-macro": ["#expect", "#require"].contains(issue.spelling)
+                    case "unresolved-global-actor": ["@MainActor", "@Swift.MainActor"].contains(issue.spelling)
+                    default: false
+                    }
+                }) == true
+            guard source.helperDeclarationsComplete == true || onlyConformanceModifiers || onlyReviewedActors || onlyReviewedTesting,
                   let members = source.dispatchMembers, let identifiers = source.identifierNames else {
                 return "Missing runner value-lifetime evidence in " + path
             }
@@ -597,6 +610,12 @@ enum XCTestSourceFileAccess {
                 return "Runner value destruction can invoke an unmodeled SDK cleanup callback in " + path
             }
             return nil
+        }
+
+        static func supportsTestingImports(in source: SwiftSourceSnapshot) -> Bool {
+            source.helperImportsLocal == true && source.units.allSatisfy {
+                $0.receiverUnsupportedImports?.isSubset(of: ["import Testing", "import XCUIAutomation"]) == true
+            }
         }
 
         /// Source coordinates in the compiled graph are head coordinates. Pair

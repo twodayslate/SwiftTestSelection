@@ -1,0 +1,6 @@
+{
+  "application": "org.example.SwiftTestSelection.ImpactDemo",
+  "workers": "exclusiveDevice",
+  "completion": "checkedBeforeReuse",
+  "persistence": "noSharedData"
+}

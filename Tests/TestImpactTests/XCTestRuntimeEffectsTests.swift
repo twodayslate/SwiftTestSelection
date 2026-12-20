@@ -26,6 +26,8 @@ private func runtimeEffectReasons(_ current: XcodeTestGraph) throws -> [String: 
     let test = "UI/Cases/testValue()"
     let source = """
     import XCTest
+    class Support {}
+    final class Derived: Support {}
     final class Cases: XCTestCase {
         func testValue() {
             _ = [1, 2].count

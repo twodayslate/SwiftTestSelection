@@ -4,8 +4,8 @@ import Foundation
 
 /// A deliberately small, whole-body contract for the Swift 6.4 TaskLocal ABI.
 /// Templates retain SSA uses, types, capture ownership and both cleanup paths.
-/// Unknown shapes fail closed; these SDK contracts are usable only at a proven
-/// scalar scope call site, never as general callback or shared-storage purity.
+/// Unknown shapes fail closed. Scalar scope calls and optional store
+/// initialization have separate contracts for their compiled bodies.
 enum SwiftTestingTaskLocalProof {
     struct Evidence: Codable, Equatable, Sendable {
         var version = 1
@@ -13,6 +13,7 @@ enum SwiftTestingTaskLocalProof {
         var links: [String: String]
         var parameter: Int? = nil
         var typesAuthenticated: Bool? = nil
+        var valueType: String? = nil
     }
 
     static let withValue = "$ss9TaskLocalC30withValueNonisolatedNonsending_9operation4file4lineqd__x_qd__yYaKYCXESSSutYaKlF"
@@ -25,6 +26,7 @@ enum SwiftTestingTaskLocalProof {
     private static let global = try! NSRegularExpression(pattern: #"(?:alloc_global|global_addr) @([^ ,]+)"#)
     private static let callback = try! NSRegularExpression(pattern: #"(%\d+) : \$@noescape @Sendable @async @callee_guaranteed \(\) -> @error any Error"#)
     private static let values = try! NSRegularExpression(pattern: #"%\d+"#)
+    private static let optionalPayload = try! NSRegularExpression(pattern: #"TaskLocal<Optional<([A-Za-z_][A-Za-z_0-9]*)>>"#)
 
     private static func matches(_ regex: NSRegularExpression, _ text: String) -> [String] {
         regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map {
@@ -68,6 +70,8 @@ enum SwiftTestingTaskLocalProof {
         guard raw.contains(where: { $0.contains("TaskLocal") }), let header = raw.first, let entry = raw.first(where: { $0.hasPrefix("bb0") }) else { return nil }
         let text = raw.joined(separator: "\n")
         let refs = matches(reference, text), globals = matches(global, text)
+        let optionalTypes = Set(matches(optionalPayload, text))
+        let optionalType = optionalTypes.count == 1 ? optionalTypes.first : nil
         var role: String, links: [String: String] = [:], input: String?, parameter: Int?
         if header.contains("@" + key + " ") { role = "sdkKey" }
         else if header.contains("@" + withValue + " ") { role = "sdkWithValue" }
@@ -75,9 +79,10 @@ enum SwiftTestingTaskLocalProof {
         else if header.contains("[global_init_once_fn]"), Set(refs) == [constructor],
                 let storage = globals.first, Set(globals) == [storage], immutable.contains(storage),
                 text.contains("@__swiftmacro_"), text.contains("9TaskLocalfMp_.swift") {
-            role = "initialize"; links = ["storage": storage]
+            role = optionalType == nil ? "initialize" : "optionalInitialize"; links = ["storage": storage]
         } else if header.contains("[global_init]"), refs.count == 1, globals.count == 2 {
-            role = "storage"; links = ["initialize": refs[0], "token": globals[0], "storage": globals[1]]
+            role = optionalType == nil ? "storage" : "optionalStorage"
+            links = ["initialize": refs[0], "token": globals[0], "storage": globals[1]]
         } else {
             let inputs = matches(callback, entry)
             guard header.contains("@async "), !header.contains("@inout "), inputs.count == 1,
@@ -88,20 +93,44 @@ enum SwiftTestingTaskLocalProof {
             let parameters = try! NSRegularExpression(pattern: #"(%\d+) : \$"#)
             parameter = matches(parameters, entry).firstIndex(of: inputs[0])
         }
+        let body = optionalType.map { type in raw.map { $0.replacingOccurrences(of: "Optional<" + type + ">", with: "Optional<ReviewedStore>") } } ?? raw
         guard let template = canonicalTemplates[role],
-              canonical(raw, links: links, input: input, sdk: role.hasPrefix("sdk")) == template else { return nil }
-        return Evidence(role: role, links: links, parameter: parameter)
+              canonical(body, links: links, input: input, sdk: role.hasPrefix("sdk")) == template else { return nil }
+        return Evidence(role: role, links: links, parameter: parameter, valueType: optionalType)
     }
 
     /// Authenticate the payload from the compiler's declaration identity, not
     /// SIL's unqualified Int/TaskLocal spelling (which can name project types).
     static func bind(graph: inout DependencyGraph, compiler: String?) {
-        let ids = graph.functions.values.filter { $0.swiftTestingTaskLocal?.role == "storage" }.map(\.id)
+        let ids = graph.functions.values.filter { ["storage", "optionalStorage"].contains($0.swiftTestingTaskLocal?.role ?? "") }.map(\.id)
         let names = SILOwnership.demangledNames(ids, compiler: compiler)
         for id in ids {
+            guard let node = graph.functions[id], let e = node.swiftTestingTaskLocal else { continue }
+            let type = e.role == "storage" ? "Swift.Int" : node.module + "." + (e.valueType ?? "") + "?"
             graph.functions[id]?.swiftTestingTaskLocal?.typesAuthenticated =
-                names[id]?.hasSuffix(".unsafeMutableAddressor : Swift.TaskLocal<Swift.Int>") == true
+                names[id]?.hasSuffix(".unsafeMutableAddressor : Swift.TaskLocal<" + type + ">") == true
         }
+    }
+
+    /// The pinned store still resolves its macro-generated constructor against
+    /// extensions in other files. Verify the complete once-only initialization.
+    static func optionalStorage(_ address: FunctionNode, store: String, in graph: DependencyGraph) -> Bool {
+        func evidence(_ node: FunctionNode, role: String, state: Set<String>) -> Evidence? {
+            guard let e = node.swiftTestingTaskLocal, e.version == 1, e.role == role, e.valueType == store,
+                  node.compilerReferences == node.dependencies, node.stateAccesses == state,
+                  node.mayDestroyValue != nil, node.dynamicDeclarations.isEmpty, node.dynamicCallSignatures == [],
+                  node.resolvedDynamicDeclarations.isEmpty,
+                  node.uncertainties.isSubset(of: ["Global state access", "Shared state access", "Raw pointer operation"]) else { return nil }
+            return e
+        }
+        guard let e = address.swiftTestingTaskLocal, e.links.count == 3, e.typesAuthenticated == true,
+              let storage = e.links["storage"], let token = e.links["token"], let initializer = e.links["initialize"],
+              evidence(address, role: "optionalStorage", state: ["global:" + storage, "global:" + token]) != nil,
+              address.compilerReferences == [initializer], let body = graph.functions[initializer], body.module == address.module,
+              let initEvidence = evidence(body, role: "optionalInitialize", state: ["global:" + storage]),
+              initEvidence.links == ["storage": storage], body.compilerReferences == [constructor],
+              graph.functions[constructor]?.hasProjectRuntimeContext != true else { return false }
+        return true
     }
 
     /// Validate all captured dependencies again at use time. Removing, merging
@@ -223,6 +252,32 @@ enum SwiftTestingTaskLocalProof {
         store %9 to %2
         %12 = tuple ()
         return %12
+        """#,
+        "optionalStorage": #"""
+        sil @templateStorage : $Function {
+        bb0:
+        %0 = global_addr @token : $*Builtin.Word
+        %1 = address_to_pointer %0 to $Builtin.RawPointer
+        %2 = function_ref @initialize : $@convention(c) (Builtin.RawPointer) -> ()
+        %3 = builtin "once"(%1, %2) : $Builtin.SILToken
+        %4 = global_addr @storage : $*TaskLocal<Optional<ReviewedStore>> depends_on %3
+        %5 = address_to_pointer %4 to $Builtin.RawPointer
+        return %5
+        """#,
+        "optionalInitialize": #"""
+        sil @templateInitialize : $Function {
+        bb0(%0 : $Builtin.RawPointer):
+        alloc_global @storage
+        %2 = global_addr @storage : $*TaskLocal<Optional<ReviewedStore>>
+        %3 = metatype $@thick TaskLocal<Optional<ReviewedStore>>.Type
+        %4 = alloc_stack $Optional<ReviewedStore>
+        inject_enum_addr %4, #Optional.none!enumelt
+        %6 = function_ref @$ss9TaskLocalC12wrappedValueAByxGx_tcfC : $@convention(method) <τ_0_0 where τ_0_0 : Sendable> (@in τ_0_0, @thick TaskLocal<τ_0_0>.Type) -> @owned TaskLocal<τ_0_0>
+        %7 = apply %6<Optional<ReviewedStore>>(%4, %3) : $@convention(method) <τ_0_0 where τ_0_0 : Sendable> (@in τ_0_0, @thick TaskLocal<τ_0_0>.Type) -> @owned TaskLocal<τ_0_0>
+        dealloc_stack %4
+        store %7 to %2
+        %10 = tuple ()
+        return %10
         """#,
         "sdkWithValue": #"""
         sil shared [export_implementation] [available 12.0.0] @$ss9TaskLocalC30withValueNonisolatedNonsending_9operation4file4lineqd__x_qd__yYaKYCXESSSutYaKlF : $@convention(method) @caller_isolated @async <Value where Value : Sendable><R> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor, @in_guaranteed Value, @guaranteed @caller_isolated @noescape @async @callee_guaranteed @substituted <τ_0_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor) -> (@out τ_0_0, @error any Error) for <R>, @guaranteed String, UInt, @guaranteed TaskLocal<Value>) -> (@out R, @error any Error) {

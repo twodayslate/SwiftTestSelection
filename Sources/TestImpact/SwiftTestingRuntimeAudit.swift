@@ -41,6 +41,7 @@ public struct SwiftTestingRuntimeAudit: Encodable, Sendable {
     public var graphDiagnostics: [String]
     public var testDiagnostics: [String: [String]]
     public var discoveryEffects: [String: [String]]
+    public var processes: [String: SwiftTestingProcessAudit]
     public var factories: [String: Factory]
     public var callbacks: [String: Callback]
 
@@ -103,6 +104,9 @@ public struct SwiftTestingRuntimeAudit: Encodable, Sendable {
             .mapValues { $0.uncertainties.sorted() }
         return Self(revision: snapshot.buildArtifact?.revision, toolchain: graph.toolchain,
             runtimeInventory: snapshot.runtimeInventory, graphDiagnostics: graph.diagnostics,
-            testDiagnostics: graph.testDiagnostics, discoveryEffects: discovery, factories: factories, callbacks: callbacks)
+            testDiagnostics: graph.testDiagnostics, discoveryEffects: discovery,
+            processes: Set(snapshot.targets.filter(\.isTest).map(\.name)).reduce(into: [:]) {
+                $0[$1] = SwiftTestingProcessAudit(target: $1, current: snapshot, graph: graph)
+            }, factories: factories, callbacks: callbacks)
     }
 }

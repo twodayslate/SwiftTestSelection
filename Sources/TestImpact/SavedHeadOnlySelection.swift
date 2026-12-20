@@ -116,7 +116,9 @@ extension XcodeAnalysis {
         }
         var current = headGraph.comparisonGraph
         if let reviewPolicy { current.applyReviewMappings(reviewPolicy) }
-        if current.mappings?.helperOwnershipRules?.isEmpty == false,
+        let needsResourceAudit = current.mappings?.helperOwnershipRules?.isEmpty == false ||
+            current.mappings?.reviewsTestingEffects == true
+        if needsResourceAudit,
            proof.version < 4 || proof.resourceCoverage == .unverifiedLinkCommand {
             var upgraded = proof
             upgraded.version = max(4, proof.version)
@@ -130,7 +132,7 @@ extension XcodeAnalysis {
             }
             current.buildArtifact?.headOnlyBuildEvidence = upgraded
         }
-        if current.mappings?.helperOwnershipRules?.isEmpty == false,
+        if needsResourceAudit,
            var build = current.buildArtifact?.headOnlyBuildEvidence, build.uncertainty == nil,
            build.resourceInputs != nil, build.resourceCoverage == .complete,
            build.version < HeadOnlyBuildEvidence.currentVersion || build.hasOnlySystemClangInputs != true {

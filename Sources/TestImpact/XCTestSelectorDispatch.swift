@@ -358,14 +358,18 @@ enum XCTestSelectorDispatch {
                                 noncopyingArrayModules: Set<String> = [],
                                 expectationOwners: [String: Set<SourceRegion>] = [:],
                                 fileInputs: XCTestSourceFileAccess.RunnerInputs? = nil,
-                                reviewedApplicationEffects: Bool = false) -> String? {
+                                reviewedApplicationEffects: Bool = false, perEntry: Bool = false) -> String? {
         let bridgeFreeModules = fileInputs.map {
             !$0.repositoryModules.isEmpty && $0.repositoryModules.isSubset(of: noncopyingArrayModules) ? noncopyingArrayModules : []
         } ?? noncopyingArrayModules
-        var pending = (graph.tests[test] ?? []).sorted()
+        let roots = perEntry ? (graph.swiftTestingEntryRoots?[test] ?? graph.tests[test] ?? []) : (graph.tests[test] ?? [])
+        var pending = roots.sorted()
         var visited = Set<String>()
         var hasChangedCaller = false, hasFileConsumer = false
         while let id = pending.popLast() {
+            // Discovery has its own retained diagnostic. Scope ownership
+            // reviews audit per-entry runtime effects independently.
+            if perEntry && SwiftTestingDiscoveryRoots.isDiscoveryRoot(id) { continue }
             guard visited.insert(id).inserted, let node = graph.functions[id] else { continue }
             // A concrete importer witness with closed SDK RawValue semantics
             // does not invoke every candidate in the uninstantiated generic

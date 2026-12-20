@@ -57,9 +57,10 @@ extension HelperOwnershipRule {
         if let overlap = excluded.intersection(direct.union(observers)).sorted().first {
             throw ImpactError("Declared consumer also appears in exclusions: " + overlap)
         }
+        let independent = SwiftTestingDiscoveryRoots.runtimeDiagnostics.union([SwiftTestingDiscoveryRoots.unresolvedEffects])
         for test in excluded.sorted() {
             guard test.hasPrefix(target + "/"), inventory.contains(test), graph.hasCompleteTestRoots(for: test),
-                  graph.testDiagnostics[test]?.isEmpty != false else {
+                  (graph.testDiagnostics[test] ?? []).allSatisfy({ swiftTestingRuntime == true && independent.contains($0) }) else {
                 throw ImpactError("missing compiled exclusion " + test)
             }
         }

@@ -136,6 +136,26 @@ final class XcodeBaseSourceCache {
     private var blobs: [String: Evidence<Data>] = [:]
     private var tree: Evidence<GitSourceTree>?
     private var syntax: [SyntaxKey: SwiftSourceSnapshot] = [:]
+    private var reviewExport: (revision: String, original: CapturedGitExport, checked: CapturedGitExport)?
+
+    // A single cache belongs to one resolved base and is shared with scoped reports.
+    func reviewReceipt(for revision: String, original: CapturedGitExport) throws -> CapturedGitExport {
+        guard let base = resolvedRevision, base != original.comparison?.baseRevision else { return original }
+        if let entry = reviewExport, entry.revision == revision, entry.original == original { return entry.checked }
+        guard original.modified.isEmpty, original.omitted.isEmpty, original.revisionDependent == [] else {
+            throw ImpactError("Cannot project an incomplete or transformed Git export onto a different base")
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try GitChanges.export(base: revision, from: root, into: directory)
+        let checked = try CapturedGitExport.capture(root: root, revision: revision, baseRevision: base, source: directory)
+        guard checked.modified.isEmpty, checked.omitted.isEmpty, checked.revisionDependent == [] else {
+            throw ImpactError("The replayed head export differs from the captured Git files")
+        }
+        reviewExport = (revision, original, checked)
+        return checked
+    }
+
     private var ownershipComparisons: [String: (CapturedGitExport?, HeadOnlyRuntimeSourceEvidence)] = [:]
     private var macroDeclarations: Evidence<Set<String>>?
     private var runtimeComparisons: [String: HeadOnlyRuntimeSourceEvidence] = [:]

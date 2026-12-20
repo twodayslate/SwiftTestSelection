@@ -71,10 +71,13 @@ enum XCTestFoundationCallbacks {
 
     // These owners can invoke callbacks stored in the receiver or its operands.
     // A Progress can propagate changes to another progress object; a formatter
-    // or measurement can enter a UnitConverter hidden in a cached unit. Keep
-    // the entire owner boundary opaque rather than listing individual methods.
+    // or measurement can enter a UnitConverter hidden in a cached unit. An
+    // item provider enters writing/reading protocols and stored load handlers.
+    // Its initializer already invokes writableTypeIdentifiersForItemProvider.
+    // Keep the entire owner boundary opaque rather than listing individual methods.
     private static func ownsCallbacks(_ owner: String) -> Bool {
-        owner == "Progress" || owner == "NSProgress" || owner == "Measurement" || owner == "NSMeasurement" ||
+        owner == "NSItemProvider" || owner == "NSItemProviderWriting" || owner == "NSItemProviderReading" ||
+            owner == "Progress" || owner == "NSProgress" || owner == "Measurement" || owner == "NSMeasurement" ||
             owner == "Dimension" || owner == "NSDimension" || owner.hasPrefix("Unit") || owner.hasPrefix("NSUnit") ||
             owner.hasSuffix("Formatter")
     }
@@ -238,6 +241,15 @@ enum XCTestFoundationCallbacks {
     static func mayInvokeCallback(_ node: FunctionNode, verifiedCodingSites sites: Set<String>, noncopyingArrays: Bool = false,
                                   reviewedBridges: Set<String> = []) -> Bool {
         if !node.dynamicDeclarations.isDisjoint(with: callbacks) { return true }
+        // A foreign implementation can invoke an Objective-C protocol operand
+        // without a SIL witness or caller edge to the project implementation.
+        // An existential result can likewise expose an unverified receiver.
+        // Do not require each SDK protocol consumer to have a named entry here.
+        if node.dynamicCallSignatures?.contains(where: { signature in
+            guard signature.hasPrefix("objc_method "), let colon = signature.firstIndex(of: ":") else { return false }
+            return signature[signature.index(after: colon)...]
+                .split { !$0.isLetter && !$0.isNumber && $0 != "_" }.contains("any")
+        }) == true { return true }
         // Operators such as Measurement.== and < lower to protocol witnesses,
         // losing the Foundation owner in the declaration. Inspect their
         // metatypes and generic substitutions, including a generic project

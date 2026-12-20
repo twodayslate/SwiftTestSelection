@@ -84,7 +84,7 @@ struct XCTestRuntimeEffects {
 
     /// Swift values can retain lazy Cocoa storage, and imported initializer
     /// thunks forward metatypes. Close their effects only when every project
-    /// class has a proven, unrelated XCTest/NSObject root in both revisions.
+    /// class has a proven native Swift or unrelated XCTest/NSObject root in both revisions.
     /// Unknown parents and alias chains retain coverage.
     static func closedValueStorage(_ revisions: [[SwiftSourceSnapshot]]) -> Bool {
         revisions.allSatisfy { files in
@@ -108,8 +108,10 @@ struct XCTestRuntimeEffects {
                 }
             }
             while true {
+                // A native Swift root has no imported superclass callbacks.
+                // Include its descendants; aliases still need a closed target.
                 let closed = Set(parents.compactMap { name, bases in
-                    !unrelated.contains(name) && !bases.isEmpty && bases.isSubset(of: unrelated) ? name : nil
+                    !unrelated.contains(name) && bases.isSubset(of: unrelated) ? name : nil
                 })
                 if closed.isEmpty { break }
                 unrelated.formUnion(closed)
@@ -231,10 +233,12 @@ struct XCTestRuntimeEffects {
         return true
     }
 
-    func blocker(for test: String) -> String? {
-        guard let roots = graph.tests[test], !roots.isEmpty else { return "Missing compiled callback roots for " + test }
+    func blocker(for test: String, perEntry: Bool = false) -> String? {
+        let roots = perEntry ? (graph.swiftTestingEntryRoots?[test] ?? graph.tests[test]) : graph.tests[test]
+        guard let roots, !roots.isEmpty else { return "Missing compiled callback roots for " + test }
         var pending = Array(roots), visited = Set<String>()
         while let id = pending.popLast() {
+            if perEntry && SwiftTestingDiscoveryRoots.isDiscoveryRoot(id) { continue }
             guard visited.insert(id).inserted else { continue }
             guard let node = graph.functions[id] else { return "Missing compiled callback effects for " + id }
             if node.uncertainties.contains("Indirect function invocation") || node.uncertainties.contains(SILParser.unparsedFunctionReference) {

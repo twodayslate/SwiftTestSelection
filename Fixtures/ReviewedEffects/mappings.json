@@ -1,0 +1,152 @@
+{
+  "version": 3,
+  "sourceLocationPolicy": "diagnosticLineColumn",
+  "features": [],
+  "fixtures": {
+    "storage": [
+      "UnitTests/Recovery/first()",
+      "UnitTests/Recovery/second()"
+    ],
+    "readers": [
+      "CheckoutUITests/Journeys/owner()",
+      "CheckoutUITests/Journeys/observer()"
+    ],
+    "independent": [
+      "CheckoutUITests/Journeys/independent()"
+    ]
+  },
+  "fixtureStates": {
+    "caseStorage": {
+      "readerGroups": [
+        "storage"
+      ],
+      "neverReadsGroups": [],
+      "resetBeforeReadGroups": [],
+      "rationale": "Only named readers can observe state"
+    },
+    "applicationSession": {
+      "readerGroups": [
+        "readers"
+      ],
+      "neverReadsGroups": [
+        "independent"
+      ],
+      "resetBeforeReadGroups": [],
+      "rationale": "Only named readers can observe state"
+    },
+    "portrait": {
+      "readerGroups": [
+        "readers"
+      ],
+      "neverReadsGroups": [
+        "independent"
+      ],
+      "resetBeforeReadGroups": [],
+      "rationale": "Only named readers can observe state"
+    }
+  },
+  "swiftTestingDiscoveryRules": [
+    {
+      "target": "UnitTests",
+      "inputs": {
+        "UnitTests/Registration.swift": "978d2985286f16063d3878a8bbd63728acc33f78"
+      },
+      "rationale": "The hostless bundle registers a value trait built from seed() and a stateless storage trait. Neither sees UI source.",
+      "eagerDependencies": [
+        "$s9UnitTests13IsolatedStoreVACycfC",
+        "$s9UnitTests4FlagV5valueACSi_tcfC",
+        "$s9UnitTests4flagSiyF",
+        "$s9UnitTests4seedSiyF"
+      ],
+      "factories": [
+        "$s9UnitTests03$s9A38Tests8Recovery5SuitefMp_9generatorfMu_33_C53543B4C54792EE918D124516056A33LL7Testing4TestVyYaYbF",
+        "$s9UnitTests03$s9A41Tests10Registered5SuitefMp_9generatorfMu_33_A636EF605975C60E15549914F68963CALL7Testing4TestVyYaYbF",
+        "$s9UnitTests10RegisteredV03$s9a7Tests10C47V5check4TestfMp_25generator67fa1977d72e79eafMu_33_A636EF605975C60E15549914F68963CALL7Testing4TestVyYaYbFZ",
+        "$s9UnitTests8RecoveryV03$s9a6Tests8C47V5first4TestfMp_25generator2c62c2b1b129b2affMu_33_C53543B4C54792EE918D124516056A33LL7Testing4TestVyYaYbFZ",
+        "$s9UnitTests8RecoveryV03$s9a6Tests8C48V6second4TestfMp_25generator73860731ca7e1176fMu_33_C53543B4C54792EE918D124516056A33LL7Testing4TestVyYaYbFZ"
+      ],
+      "hosts": [
+        "UnitTests"
+      ],
+      "modules": [
+        "UnitTests"
+      ]
+    }
+  ],
+  "swiftTestingScopeRules": [
+    {
+      "target": "UnitTests",
+      "trait": "IsolatedStore",
+      "effect": "caseStorage",
+      "source": "UnitTests/Storage.swift",
+      "sourceBlob": "75d27fee5b6519324ecba7c5c96183d0f0643f68",
+      "consumers": [
+        "UnitTests/Recovery/first()",
+        "UnitTests/Recovery/second()"
+      ],
+      "state": "caseStorage",
+      "rationale": "Each case creates and removes its own directory and preferences domain. Reopened instances share only this case.",
+      "store": "CaseStore"
+    },
+    {
+      "target": "CheckoutUITests",
+      "trait": "Session",
+      "effect": "applicationSession",
+      "source": "CheckoutUITests/Session.swift",
+      "sourceBlob": "f6a60d67710bb57dddbed4c671c482da03b29a58",
+      "consumers": [
+        "CheckoutUITests/Journeys/owner()",
+        "CheckoutUITests/Journeys/observer()",
+        "CheckoutUITests/Journeys/independent()"
+      ],
+      "state": "applicationSession",
+      "rationale": "A failed stop check quarantines the worker. Only the listed journeys read the app session.",
+      "application": "org.example.SwiftTestSelection.ImpactDemo",
+      "runner": "runner.json",
+      "runnerBlob": "9fc2b4fb7fe483a3db23383769731437c7da8e08"
+    },
+    {
+      "target": "CheckoutUITests",
+      "trait": "Portrait",
+      "effect": "portrait",
+      "source": "CheckoutUITests/Session.swift",
+      "sourceBlob": "f6a60d67710bb57dddbed4c671c482da03b29a58",
+      "consumers": [
+        "CheckoutUITests/Journeys/owner()",
+        "CheckoutUITests/Journeys/observer()",
+        "CheckoutUITests/Journeys/independent()"
+      ],
+      "state": "portrait",
+      "rationale": "The worker owns its device until the synchronous portrait check completes.",
+      "application": "org.example.SwiftTestSelection.ImpactDemo",
+      "runner": "runner.json",
+      "runnerBlob": "9fc2b4fb7fe483a3db23383769731437c7da8e08"
+    }
+  ],
+  "helperOwnershipRules": [
+    {
+      "target": "CheckoutUITests",
+      "declaration": "Support.settled",
+      "source": "CheckoutUITests/CheckoutUITests.swift",
+      "callers": [
+        "CheckoutUITests/Inherited/direct()",
+        "CheckoutUITests/Inherited/indirect()"
+      ],
+      "sharedState": [
+        {
+          "name": "app",
+          "observers": [
+            "CheckoutUITests/Journeys/owner()",
+            "CheckoutUITests/Journeys/observer()"
+          ]
+        }
+      ],
+      "excluding": [
+        "CheckoutUITests/Journeys/independent()",
+        "CheckoutUITests/Other/testUnrelated()"
+      ],
+      "swiftTestingRuntime": true,
+      "rationale": "Polling geometry can change a tap in the two listed journeys. Only the listed readers can observe that interaction."
+    }
+  ]
+}

@@ -36,6 +36,7 @@ public struct HelperOwnershipRule: Codable, Equatable, Sendable {
     public var excludingGroups: [String]?
     public var writesFixtureState: [String]?
     public var rationale: String
+    public var swiftTestingRuntime: Bool? = nil
     public var runtimeReview: HelperOwnershipRuntimeReview?
 
     public init(target: String, source: String, declaration: String, callers: [String],
@@ -55,7 +56,7 @@ public struct HelperOwnershipRule: Codable, Equatable, Sendable {
     }
 
     fileprivate enum CodingKeys: String, CodingKey {
-        case target, source, declaration, declarations, callers, sharedState, excluding, excludingGroups, writesFixtureState, rationale, runtimeReview
+        case target, source, declaration, declarations, callers, sharedState, excluding, excludingGroups, writesFixtureState, rationale, runtimeReview, swiftTestingRuntime
     }
 
     public init(from decoder: Decoder) throws {
@@ -75,6 +76,7 @@ public struct HelperOwnershipRule: Codable, Equatable, Sendable {
         excluding = excludingGroups != nil && !fields.contains(.excluding) ? [] : try fields.decode([String].self, forKey: .excluding)
         sharedState = writesFixtureState != nil && !fields.contains(.sharedState) ? [] : try fields.decode([SharedState].self, forKey: .sharedState)
         rationale = try fields.decode(String.self, forKey: .rationale)
+        swiftTestingRuntime = try fields.decodeIfPresent(Bool.self, forKey: .swiftTestingRuntime)
         runtimeReview = try fields.decodeIfPresent(HelperOwnershipRuntimeReview.self, forKey: .runtimeReview)
     }
 
@@ -94,6 +96,7 @@ public struct HelperOwnershipRule: Codable, Equatable, Sendable {
         try fields.encodeIfPresent(excludingGroups, forKey: .excludingGroups)
         try fields.encodeIfPresent(writesFixtureState, forKey: .writesFixtureState)
         try fields.encode(rationale, forKey: .rationale)
+        try fields.encodeIfPresent(swiftTestingRuntime, forKey: .swiftTestingRuntime)
         try fields.encodeIfPresent(runtimeReview, forKey: .runtimeReview)
     }
 
