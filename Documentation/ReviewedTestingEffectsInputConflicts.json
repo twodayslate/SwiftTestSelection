@@ -1,0 +1,443 @@
+{
+  "artifact": "A73FEDE8-E248-466A-AC50-6ACD73ED34FA",
+  "baseBuilds": 0,
+  "capturedModules": 3,
+  "comparisons": {
+    "helper": {
+      "base": "413e2bc66604c9db608037c65d45f7baff1acc8d",
+      "paths": [
+        "CheckoutUITests/CheckoutUITests.swift"
+      ],
+      "reviewed": {
+        "decisions": [
+          {
+            "effect": "portrait",
+            "excludedFromFallback": [
+              "CheckoutUITests/Journeys/independent()"
+            ],
+            "reason": "The worker owns its device until the synchronous portrait check completes.",
+            "retainedObservers": [
+              "CheckoutUITests/Journeys/observer()",
+              "CheckoutUITests/Journeys/owner()"
+            ],
+            "status": "applied",
+            "target": "CheckoutUITests",
+            "tests": [
+              "CheckoutUITests/Journeys/independent()",
+              "CheckoutUITests/Journeys/observer()",
+              "CheckoutUITests/Journeys/owner()"
+            ],
+            "trait": "Portrait"
+          },
+          {
+            "effect": "applicationSession",
+            "excludedFromFallback": [
+              "CheckoutUITests/Journeys/independent()"
+            ],
+            "reason": "A failed stop check quarantines the worker. Only the listed journeys read the app session.",
+            "retainedObservers": [
+              "CheckoutUITests/Journeys/observer()",
+              "CheckoutUITests/Journeys/owner()"
+            ],
+            "status": "applied",
+            "target": "CheckoutUITests",
+            "tests": [
+              "CheckoutUITests/Journeys/independent()",
+              "CheckoutUITests/Journeys/observer()",
+              "CheckoutUITests/Journeys/owner()"
+            ],
+            "trait": "Session"
+          },
+          {
+            "effect": "caseStorage",
+            "excludedFromFallback": [
+              "UnitTests/Recovery/first()",
+              "UnitTests/Recovery/second()"
+            ],
+            "reason": "Each case creates and removes its own directory and preferences domain. Reopened instances share only this case.",
+            "retainedObservers": [],
+            "status": "applied",
+            "target": "UnitTests",
+            "tests": [
+              "UnitTests/Recovery/first()",
+              "UnitTests/Recovery/second()"
+            ],
+            "trait": "IsolatedStore"
+          },
+          {
+            "effect": "discovery",
+            "excludedFromFallback": [
+              "UnitTests/Recovery/first()",
+              "UnitTests/Recovery/second()",
+              "UnitTests/Registered/check()"
+            ],
+            "reason": "The hostless bundle registers a value trait built from seed() and a stateless storage trait. Neither sees UI source.",
+            "retainedObservers": [],
+            "status": "applied",
+            "target": "UnitTests",
+            "tests": [
+              "UnitTests/Recovery/first()",
+              "UnitTests/Recovery/second()",
+              "UnitTests/Registered/check()"
+            ]
+          }
+        ],
+        "dependencies": [
+          "CheckoutUITests/Inherited/direct()",
+          "CheckoutUITests/Inherited/indirect()"
+        ],
+        "helpers": [
+          {
+            "excludedFromFallback": [
+              "CheckoutUITests/Journeys/independent()"
+            ],
+            "fallbackCode": "head_only_runtime_uncertainty",
+            "reason": "Polling geometry can change a tap in the two listed journeys. Only the listed readers can observe that interaction.",
+            "retainedByRuntime": {
+              "CheckoutUITests/Other/testFile()": "Compiled exclusion can observe source files through Other.testFile()",
+              "CheckoutUITests/Other/testUnrelated()": "Compiled access to shared helper state UserDefaults in CheckoutUITests/Other/testUnrelated()"
+            },
+            "reviewedExclusions": [
+              "CheckoutUITests/Journeys/independent()",
+              "CheckoutUITests/Other/testFile()",
+              "CheckoutUITests/Other/testUnrelated()"
+            ],
+            "rule": {
+              "callers": [
+                "CheckoutUITests/Inherited/direct()",
+                "CheckoutUITests/Inherited/indirect()"
+              ],
+              "declaration": "Support.settled",
+              "excluding": [
+                "CheckoutUITests/Journeys/independent()",
+                "CheckoutUITests/Other/testUnrelated()",
+                "CheckoutUITests/Other/testFile()"
+              ],
+              "rationale": "Polling geometry can change a tap in the two listed journeys. Only the listed readers can observe that interaction.",
+              "sharedState": [
+                {
+                  "name": "app",
+                  "observers": [
+                    "CheckoutUITests/Journeys/owner()",
+                    "CheckoutUITests/Journeys/observer()"
+                  ]
+                }
+              ],
+              "source": "CheckoutUITests/CheckoutUITests.swift",
+              "swiftTestingRuntime": true,
+              "target": "CheckoutUITests"
+            },
+            "status": "applied"
+          }
+        ],
+        "observers": [
+          "CheckoutUITests/Journeys/observer()",
+          "CheckoutUITests/Journeys/owner()",
+          "CheckoutUITests/Other/testFile()",
+          "CheckoutUITests/Other/testUnrelated()"
+        ],
+        "reasons": {
+          "head_only_runtime_uncertainty": [
+            "CheckoutUITests/Inherited/direct()",
+            "CheckoutUITests/Inherited/indirect()",
+            "CheckoutUITests/Journeys/observer()",
+            "CheckoutUITests/Journeys/owner()",
+            "CheckoutUITests/Other/testFile()",
+            "CheckoutUITests/Other/testUnlisted()",
+            "CheckoutUITests/Other/testUnrelated()",
+            "UnitTests/Recovery/first()",
+            "UnitTests/Recovery/second()",
+            "UnitTests/Registered/check()"
+          ],
+          "head_only_unresolved_test": [
+            "CheckoutUITests/Inherited/direct()",
+            "CheckoutUITests/Inherited/indirect()",
+            "CheckoutUITests/Journeys/observer()",
+            "CheckoutUITests/Journeys/owner()",
+            "UnitTests/Registered/check()"
+          ],
+          "swift_testing_discovery_effects": [
+            "CheckoutUITests/Inherited/direct()",
+            "CheckoutUITests/Inherited/indirect()",
+            "CheckoutUITests/Journeys/independent()",
+            "CheckoutUITests/Journeys/observer()",
+            "CheckoutUITests/Journeys/owner()"
+          ]
+        },
+        "selected": [
+          "CheckoutUITests/Inherited/direct()",
+          "CheckoutUITests/Inherited/indirect()",
+          "CheckoutUITests/Journeys/independent()",
+          "CheckoutUITests/Journeys/observer()",
+          "CheckoutUITests/Journeys/owner()",
+          "CheckoutUITests/Other/testFile()",
+          "CheckoutUITests/Other/testUnlisted()",
+          "CheckoutUITests/Other/testUnrelated()",
+          "UnitTests/Recovery/first()",
+          "UnitTests/Recovery/second()",
+          "UnitTests/Registered/check()"
+        ]
+      },
+      "withoutRules": {
+        "decisions": [],
+        "dependencies": [
+          "CheckoutUITests/Inherited/direct()",
+          "CheckoutUITests/Inherited/indirect()"
+        ],
+        "helpers": [],
+        "observers": [],
+        "reasons": {
+          "head_only_runtime_uncertainty": [
+            "CheckoutUITests/Inherited/direct()",
+            "CheckoutUITests/Inherited/indirect()",
+            "CheckoutUITests/Journeys/independent()",
+            "CheckoutUITests/Journeys/observer()",
+            "CheckoutUITests/Journeys/owner()",
+            "CheckoutUITests/Other/testFile()",
+            "CheckoutUITests/Other/testUnlisted()",
+            "CheckoutUITests/Other/testUnrelated()",
+            "UnitTests/Recovery/first()",
+            "UnitTests/Recovery/second()",
+            "UnitTests/Registered/check()"
+          ],
+          "head_only_unresolved_test": [
+            "CheckoutUITests/Inherited/direct()",
+            "CheckoutUITests/Inherited/indirect()",
+            "CheckoutUITests/Journeys/independent()",
+            "CheckoutUITests/Journeys/observer()",
+            "CheckoutUITests/Journeys/owner()",
+            "UnitTests/Recovery/first()",
+            "UnitTests/Recovery/second()",
+            "UnitTests/Registered/check()"
+          ],
+          "swift_testing_discovery_effects": [
+            "CheckoutUITests/Inherited/direct()",
+            "CheckoutUITests/Inherited/indirect()",
+            "CheckoutUITests/Journeys/independent()",
+            "CheckoutUITests/Journeys/observer()",
+            "CheckoutUITests/Journeys/owner()",
+            "UnitTests/Recovery/first()",
+            "UnitTests/Recovery/second()",
+            "UnitTests/Registered/check()"
+          ]
+        },
+        "selected": [
+          "CheckoutUITests/Inherited/direct()",
+          "CheckoutUITests/Inherited/indirect()",
+          "CheckoutUITests/Journeys/independent()",
+          "CheckoutUITests/Journeys/observer()",
+          "CheckoutUITests/Journeys/owner()",
+          "CheckoutUITests/Other/testFile()",
+          "CheckoutUITests/Other/testUnlisted()",
+          "CheckoutUITests/Other/testUnrelated()",
+          "UnitTests/Recovery/first()",
+          "UnitTests/Recovery/second()",
+          "UnitTests/Registered/check()"
+        ]
+      }
+    },
+    "ui": {
+      "base": "588680cd96964f6248313f4664bb95efa77fbebd",
+      "paths": [
+        "CheckoutUITests/CheckoutUITests.swift"
+      ],
+      "reviewed": {
+        "decisions": [
+          {
+            "effect": "portrait",
+            "excludedFromFallback": [
+              "CheckoutUITests/Journeys/independent()"
+            ],
+            "reason": "The worker owns its device until the synchronous portrait check completes.",
+            "retainedObservers": [
+              "CheckoutUITests/Journeys/observer()",
+              "CheckoutUITests/Journeys/owner()"
+            ],
+            "status": "applied",
+            "target": "CheckoutUITests",
+            "tests": [
+              "CheckoutUITests/Journeys/independent()",
+              "CheckoutUITests/Journeys/observer()",
+              "CheckoutUITests/Journeys/owner()"
+            ],
+            "trait": "Portrait"
+          },
+          {
+            "effect": "applicationSession",
+            "excludedFromFallback": [
+              "CheckoutUITests/Journeys/independent()"
+            ],
+            "reason": "A failed stop check quarantines the worker. Only the listed journeys read the app session.",
+            "retainedObservers": [
+              "CheckoutUITests/Journeys/observer()",
+              "CheckoutUITests/Journeys/owner()"
+            ],
+            "status": "applied",
+            "target": "CheckoutUITests",
+            "tests": [
+              "CheckoutUITests/Journeys/independent()",
+              "CheckoutUITests/Journeys/observer()",
+              "CheckoutUITests/Journeys/owner()"
+            ],
+            "trait": "Session"
+          },
+          {
+            "effect": "caseStorage",
+            "excludedFromFallback": [
+              "UnitTests/Recovery/first()",
+              "UnitTests/Recovery/second()"
+            ],
+            "reason": "Each case creates and removes its own directory and preferences domain. Reopened instances share only this case.",
+            "retainedObservers": [],
+            "status": "applied",
+            "target": "UnitTests",
+            "tests": [
+              "UnitTests/Recovery/first()",
+              "UnitTests/Recovery/second()"
+            ],
+            "trait": "IsolatedStore"
+          },
+          {
+            "effect": "discovery",
+            "excludedFromFallback": [
+              "UnitTests/Recovery/first()",
+              "UnitTests/Recovery/second()",
+              "UnitTests/Registered/check()"
+            ],
+            "reason": "The hostless bundle registers a value trait built from seed() and a stateless storage trait. Neither sees UI source.",
+            "retainedObservers": [],
+            "status": "applied",
+            "target": "UnitTests",
+            "tests": [
+              "UnitTests/Recovery/first()",
+              "UnitTests/Recovery/second()",
+              "UnitTests/Registered/check()"
+            ]
+          }
+        ],
+        "dependencies": [
+          "CheckoutUITests/Journeys/owner()"
+        ],
+        "helpers": [],
+        "observers": [
+          "CheckoutUITests/Journeys/observer()",
+          "CheckoutUITests/Journeys/owner()"
+        ],
+        "reasons": {
+          "attached_macro_inputs": [
+            "CheckoutUITests/Inherited/direct()",
+            "CheckoutUITests/Inherited/indirect()",
+            "CheckoutUITests/Journeys/independent()",
+            "CheckoutUITests/Journeys/observer()",
+            "CheckoutUITests/Journeys/owner()",
+            "CheckoutUITests/Other/testFile()",
+            "CheckoutUITests/Other/testUnlisted()",
+            "CheckoutUITests/Other/testUnrelated()",
+            "UnitTests/Recovery/first()",
+            "UnitTests/Recovery/second()",
+            "UnitTests/Registered/check()"
+          ],
+          "head_only_unresolved_test": [
+            "CheckoutUITests/Inherited/direct()",
+            "CheckoutUITests/Inherited/indirect()",
+            "CheckoutUITests/Journeys/observer()",
+            "CheckoutUITests/Journeys/owner()",
+            "UnitTests/Registered/check()"
+          ],
+          "swift_testing_discovery_effects": [
+            "CheckoutUITests/Inherited/direct()",
+            "CheckoutUITests/Inherited/indirect()",
+            "CheckoutUITests/Journeys/independent()",
+            "CheckoutUITests/Journeys/observer()",
+            "CheckoutUITests/Journeys/owner()"
+          ]
+        },
+        "selected": [
+          "CheckoutUITests/Inherited/direct()",
+          "CheckoutUITests/Inherited/indirect()",
+          "CheckoutUITests/Journeys/independent()",
+          "CheckoutUITests/Journeys/observer()",
+          "CheckoutUITests/Journeys/owner()",
+          "CheckoutUITests/Other/testFile()",
+          "CheckoutUITests/Other/testUnlisted()",
+          "CheckoutUITests/Other/testUnrelated()",
+          "UnitTests/Recovery/first()",
+          "UnitTests/Recovery/second()",
+          "UnitTests/Registered/check()"
+        ]
+      },
+      "withoutRules": {
+        "decisions": [],
+        "dependencies": [
+          "CheckoutUITests/Journeys/owner()"
+        ],
+        "helpers": [],
+        "observers": [],
+        "reasons": {
+          "attached_macro_inputs": [
+            "CheckoutUITests/Inherited/direct()",
+            "CheckoutUITests/Inherited/indirect()",
+            "CheckoutUITests/Journeys/independent()",
+            "CheckoutUITests/Journeys/observer()",
+            "CheckoutUITests/Journeys/owner()",
+            "CheckoutUITests/Other/testFile()",
+            "CheckoutUITests/Other/testUnlisted()",
+            "CheckoutUITests/Other/testUnrelated()",
+            "UnitTests/Recovery/first()",
+            "UnitTests/Recovery/second()",
+            "UnitTests/Registered/check()"
+          ],
+          "head_only_unresolved_test": [
+            "CheckoutUITests/Inherited/direct()",
+            "CheckoutUITests/Inherited/indirect()",
+            "CheckoutUITests/Journeys/independent()",
+            "CheckoutUITests/Journeys/observer()",
+            "CheckoutUITests/Journeys/owner()",
+            "UnitTests/Recovery/first()",
+            "UnitTests/Recovery/second()",
+            "UnitTests/Registered/check()"
+          ],
+          "swift_testing_discovery_effects": [
+            "CheckoutUITests/Inherited/direct()",
+            "CheckoutUITests/Inherited/indirect()",
+            "CheckoutUITests/Journeys/independent()",
+            "CheckoutUITests/Journeys/observer()",
+            "CheckoutUITests/Journeys/owner()",
+            "UnitTests/Recovery/first()",
+            "UnitTests/Recovery/second()",
+            "UnitTests/Registered/check()"
+          ]
+        },
+        "selected": [
+          "CheckoutUITests/Inherited/direct()",
+          "CheckoutUITests/Inherited/indirect()",
+          "CheckoutUITests/Journeys/independent()",
+          "CheckoutUITests/Journeys/observer()",
+          "CheckoutUITests/Journeys/owner()",
+          "CheckoutUITests/Other/testFile()",
+          "CheckoutUITests/Other/testUnlisted()",
+          "CheckoutUITests/Other/testUnrelated()",
+          "UnitTests/Recovery/first()",
+          "UnitTests/Recovery/second()",
+          "UnitTests/Registered/check()"
+        ]
+      }
+    }
+  },
+  "compilerReplays": 0,
+  "head": "87bf7a52687ae296fa2dad5bbeeb25e6b274651f",
+  "headBuilds": 1,
+  "verifiedSelection": [
+    "CheckoutUITests/Inherited/direct()",
+    "CheckoutUITests/Inherited/indirect()",
+    "CheckoutUITests/Journeys/independent()",
+    "CheckoutUITests/Journeys/observer()",
+    "CheckoutUITests/Journeys/owner()",
+    "CheckoutUITests/Other/testFile()",
+    "CheckoutUITests/Other/testUnlisted()",
+    "CheckoutUITests/Other/testUnrelated()",
+    "UnitTests/Recovery/first()",
+    "UnitTests/Recovery/second()",
+    "UnitTests/Registered/check()"
+  ]
+}

@@ -78,6 +78,9 @@ effects. A missing, ambiguous or custom witness keeps the callback fallback.
   reads through that factory. Each operation must bind to the expected
   Foundation method signature. The selector also checks the compiled UUID
   constructor, string getter, directory construction and deferred cleanup.
+  The lazy TaskLocal initializer must use the standard Swift constructor with
+  a nil optional value. Its captured body and addressor must match the checked
+  compiler templates. Missing initialization evidence retains fallback.
   An extension in a different file can change these operations without
   changing the pinned trait source.
   Child-task inheritance is tested at runtime.
@@ -128,6 +131,12 @@ callers, and stale fixture pins prevent exclusion. Only the named exclusions can
 lose `head_only_runtime_uncertainty`. The existing declaration and callee
 ownership rules retain their own behavior.
 
+Excluded entries also undergo the compiled source-file input audit, including
+their callees and assertion closures. Reading the checkout through `#filePath`
+or an unverified external file API retains runtime uncertainty, even when the
+helper has no shared storage. Preference readers using `CFPreferences` share
+the same modeled state as `UserDefaults` readers.
+
 ## Retained fixture
 
 ```sh
@@ -164,6 +173,15 @@ event order and the intentional foreground wait failure. Those fault injections
 do not claim to measure worker reuse or simulate a device failure.
 
 ### Conflicting compiler evidence
+
+Use `--input-conflicts` in a fresh work directory to check a source-file reader
+and a Core Foundation preferences reader against the helper threshold edit.
+Both retain runtime uncertainty in the [input comparisons](ReviewedTestingEffectsInputConflicts.json).
+Use `--task-local-conflicts` in another fresh directory to check a constructor
+overload outside the pinned storage file in the [initializer comparisons](ReviewedTestingEffectsTaskLocalConflicts.json).
+Both recovery cases retain their callback diagnostic. These variants verify
+the retained build and matching selection scopes without executing the
+deliberately failing tests.
 
 Run the script again with `--conflicts` and a fresh work directory to reproduce
 the [negative comparisons](ReviewedTestingEffectsConflicts.json). This variant

@@ -148,6 +148,47 @@ struct ResetReader {
     policy.write_text(json.dumps(mapping, indent=2) + '\n')
 
 
+def inject_input_conflicts(app):
+    ui = app / UI
+    source = ui.read_text().replace('import XCTest', 'import CoreFoundation\nimport XCTest')
+    source = source.replace('element.frame.width > 0.5', '''let result = element.frame.width > 0.5
+        UserDefaults.standard.set(result, forKey: "settled")
+        return result''')
+    source = source.replace('func testUnrelated() { XCTAssertEqual(fixtureValue, 0) }', '''func testUnrelated() {
+        XCTAssertEqual(fixtureValue, 0)
+        XCTAssertFalse((CFPreferencesCopyAppValue("settled" as CFString, kCFPreferencesCurrentApplication) as? Bool) ?? false)
+    }
+    func testFile() throws {
+        XCTAssertEqual(fixtureValue, 0)
+        let source = try String(contentsOfFile: #filePath, encoding: .utf8)
+        XCTAssertTrue(source.contains("frame.width > " + "0.6"))
+    }''')
+    ui.write_text(source)
+    policy = app / '.swift-test-selection.json'
+    mapping = json.loads(policy.read_text())
+    mapping['helperOwnershipRules'][0]['excluding'].append('CheckoutUITests/Other/testFile()')
+    policy.write_text(json.dumps(mapping, indent=2) + '\n')
+
+
+def inject_task_local_conflicts(app):
+    storage = app / 'UnitTests/ProductionTests.swift'
+    storage.write_text(storage.read_text() + '''
+extension TaskLocal {
+    convenience init(forwarding value: Value) { self.init(wrappedValue: value) }
+}
+extension TaskLocal where Value == CaseStore? {
+    convenience init(wrappedValue: CaseStore?) {
+        let sibling = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("CheckoutUITests/CheckoutUITests.swift")
+        if let text = try? String(contentsOf: sibling, encoding: .utf8), text.contains("exists, \\"after\\"") {
+            Issue.record("Task-local initializer observed the edited UI assertion")
+        }
+        self.init(forwarding: wrappedValue)
+    }
+}
+''')
+
+
 def lifecycle(work):
     package = work / 'lifecycle'
     tests = package / 'Tests/Lifecycle'
@@ -174,6 +215,10 @@ def main():
                        help='Check shared preferences and scope overloads without executing the tests')
     flags.add_argument('--runtime-conflicts', dest='conflicts', action='store_const', const='runtime',
                        help='Check a nil provider, shared pasteboard and late device mutation without running tests')
+    flags.add_argument('--input-conflicts', dest='conflicts', action='store_const', const='inputs',
+                       help='Check source-file and Core Foundation preference readers without running tests')
+    flags.add_argument('--task-local-conflicts', dest='conflicts', action='store_const', const='taskLocal',
+                       help='Check a project TaskLocal constructor overload without running tests')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     tool = args.tool.resolve(strict=True)
@@ -198,6 +243,10 @@ def main():
             inject_runtime_conflicts(app, run)
         elif args.conflicts == 'scopes':
             inject_scope_conflicts(app)
+        elif args.conflicts == 'inputs':
+            inject_input_conflicts(app)
+        elif args.conflicts == 'taskLocal':
+            inject_task_local_conflicts(app)
         elif args.conflicts:
             inject_conflicts(app)
         variants = {
@@ -230,7 +279,9 @@ def main():
             '--format', 'json', '--output', work / 'capture.json')
     ui = (app / UI).read_text()
     if (('UIPasteboard.general.string' in ui) != (args.conflicts == 'runtime') or
-            ('UserDefaults.standard.set(result' in ui) != (args.conflicts == 'scopes') or
+            ('UserDefaults.standard.set(result' in ui) != (args.conflicts in ('scopes', 'inputs')) or
+            ('CFPreferencesCopyAppValue' in ui) != (args.conflicts == 'inputs') or
+            ('convenience init(forwarding' in (app / 'UnitTests/ProductionTests.swift').read_text()) != (args.conflicts == 'taskLocal') or
             ('fixtureValue = result' in ui) != (args.conflicts == 'consumers')):
         parser.error('Use a different --work directory for each fixture variant')
     verified = json.loads(run(tool, 'verify-build', *options, '--report', work / 'capture.json', '--head-graph', graph))
@@ -306,6 +357,29 @@ def check_replays(run, tool, conflicts, work, graph, verified):
             assert primary == compact(report['selectionScopes'][0]['report'])
             row[label] = primary
         reviewed, baseline = row['reviewed'], row['withoutRules']
+        if conflicts in ('inputs', 'taskLocal'):
+            decisions = {d['effect']: d for d in reviewed['decisions']}
+            assert decisions['discovery']['status'] == 'applied'
+            if case == 'ui':
+                assert compact(capture) == reviewed
+            if conflicts == 'taskLocal':
+                storage = decisions['caseStorage']
+                assert storage['status'] == 'unproven' and not storage['excludedFromFallback']
+                assert 'Unverified TaskLocal initializer' in storage['reason'], storage
+                assert set(cases).issubset(reviewed['reasons'][unresolved])
+                assert set(cases).issubset(reviewed['selected'])
+            elif case == 'helper':
+                helper = reviewed['helpers'][0]
+                file_reader = 'CheckoutUITests/Other/testFile()'
+                retained = helper['retainedByRuntime']
+                assert 'UserDefaults' in retained[other], helper
+                assert 'source files' in retained[file_reader], helper
+                assert {other, file_reader}.isdisjoint(helper['excludedFromFallback'])
+                assert {other, file_reader}.issubset(reviewed['selected'])
+                assert {other, file_reader}.issubset(reviewed['reasons'][runtime])
+            ledger['comparisons'][case] = row
+            print(case, 'retained', len(reviewed['selected']), flush=True)
+            continue
         if conflicts:
             decisions = {d['effect']: d for d in reviewed['decisions']}
             assert decisions['discovery']['status'] == 'applied'

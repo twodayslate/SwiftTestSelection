@@ -197,6 +197,9 @@ struct SwiftTestingScopeBindings {
             return match
         }
         let address = try binding(store + ".$current.unsafeMutableAddressor")
+        guard SwiftTestingTaskLocalProof.optionalStorage(address, store: store, in: graph) else {
+            throw ImpactError("Unverified TaskLocal initializer for " + store)
+        }
         let initializer = try binding(store + ".init(directory:makePreferences:)")
         let factory = try binding("closure #1 in " + implementation.name)
         let callback = try binding("closure #2 in " + implementation.name)

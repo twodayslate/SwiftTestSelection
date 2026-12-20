@@ -1,0 +1,31 @@
+// SPDX-FileCopyrightText: 2026 Zachary Gorak
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Captured with Xcode 27.3 / Swift 6.4.4 from ReviewedEffects/Storage.swift.
+sil_global private @$s9UnitTests9CaseStoreV8$current_Wz : $Builtin.Word
+sil_global [let] @$s9UnitTests9CaseStoreV8$currents9TaskLocalCyACSgGvpZ : $TaskLocal<Optional<CaseStore>>
+sil private [global_init_once_fn] @$s9UnitTests9CaseStoreV8$current_WZ : $@convention(c) (Builtin.RawPointer) -> () {
+bb0(%0 : $Builtin.RawPointer):
+  alloc_global @$s9UnitTests9CaseStoreV8$currents9TaskLocalCyACSgGvpZ, loc * "@__swiftmacro_9UnitTests9CaseStoreV7current9TaskLocalfMp_.swift":1:24, scope 3 // id: %1
+  %2 = global_addr @$s9UnitTests9CaseStoreV8$currents9TaskLocalCyACSgGvpZ : $*TaskLocal<Optional<CaseStore>>, loc * "@__swiftmacro_9UnitTests9CaseStoreV7current9TaskLocalfMp_.swift":1:24, scope 3 // user: %9
+  %3 = metatype $@thick TaskLocal<Optional<CaseStore>>.Type, loc "@__swiftmacro_9UnitTests9CaseStoreV7current9TaskLocalfMp_.swift":1:58, scope 4 // user: %7
+  %4 = alloc_stack $Optional<CaseStore>, loc "@__swiftmacro_9UnitTests9CaseStoreV7current9TaskLocalfMp_.swift":1:82, scope 4 // users: %8, %7, %5
+  inject_enum_addr %4, #Optional.none!enumelt, loc "@__swiftmacro_9UnitTests9CaseStoreV7current9TaskLocalfMp_.swift":1:82, scope 4 // id: %5
+  // function_ref TaskLocal.__allocating_init(wrappedValue:)
+  %6 = function_ref @$ss9TaskLocalC12wrappedValueAByxGx_tcfC : $@convention(method) <τ_0_0 where τ_0_0 : Sendable> (@in τ_0_0, @thick TaskLocal<τ_0_0>.Type) -> @owned TaskLocal<τ_0_0>, loc "@__swiftmacro_9UnitTests9CaseStoreV7current9TaskLocalfMp_.swift":1:58, scope 4 // user: %7
+  %7 = apply %6<Optional<CaseStore>>(%4, %3) : $@convention(method) <τ_0_0 where τ_0_0 : Sendable> (@in τ_0_0, @thick TaskLocal<τ_0_0>.Type) -> @owned TaskLocal<τ_0_0>, loc "@__swiftmacro_9UnitTests9CaseStoreV7current9TaskLocalfMp_.swift":1:58, scope 4 // user: %9
+  dealloc_stack %4, loc "@__swiftmacro_9UnitTests9CaseStoreV7current9TaskLocalfMp_.swift":1:85, scope 4 // id: %8
+  store %7 to %2, loc "@__swiftmacro_9UnitTests9CaseStoreV7current9TaskLocalfMp_.swift":1:58, scope 4 // id: %9
+  %10 = tuple (), loc "@__swiftmacro_9UnitTests9CaseStoreV7current9TaskLocalfMp_.swift":1:85, scope 4 // user: %11
+  return %10, loc "@__swiftmacro_9UnitTests9CaseStoreV7current9TaskLocalfMp_.swift":1:85, scope 4 // id: %11
+} // end sil function '$s9UnitTests9CaseStoreV8$current_WZ'
+sil [global_init] @$s9UnitTests9CaseStoreV8$currents9TaskLocalCyACSgGvau : $@convention(thin) () -> Builtin.RawPointer {
+bb0:
+  %0 = global_addr @$s9UnitTests9CaseStoreV8$current_Wz : $*Builtin.Word, loc "@__swiftmacro_9UnitTests9CaseStoreV7current9TaskLocalfMp_.swift":1:24, scope 5 // user: %1
+  %1 = address_to_pointer %0 to $Builtin.RawPointer, loc "@__swiftmacro_9UnitTests9CaseStoreV7current9TaskLocalfMp_.swift":1:24, scope 5 // user: %3
+  // function_ref one-time initialization function for $current
+  %2 = function_ref @$s9UnitTests9CaseStoreV8$current_WZ : $@convention(c) (Builtin.RawPointer) -> (), loc "@__swiftmacro_9UnitTests9CaseStoreV7current9TaskLocalfMp_.swift":1:24, scope 5 // user: %3
+  %3 = builtin "once"(%1, %2) : $Builtin.SILToken, loc "@__swiftmacro_9UnitTests9CaseStoreV7current9TaskLocalfMp_.swift":1:24, scope 5 // user: %4
+  %4 = global_addr @$s9UnitTests9CaseStoreV8$currents9TaskLocalCyACSgGvpZ : $*TaskLocal<Optional<CaseStore>> depends_on %3, loc "@__swiftmacro_9UnitTests9CaseStoreV7current9TaskLocalfMp_.swift":1:24, scope 5 // user: %5
+  %5 = address_to_pointer %4 to $Builtin.RawPointer, loc "@__swiftmacro_9UnitTests9CaseStoreV7current9TaskLocalfMp_.swift":1:24, scope 5 // user: %6
+  return %5, loc "@__swiftmacro_9UnitTests9CaseStoreV7current9TaskLocalfMp_.swift":1:24, scope 5 // id: %6
+} // end sil function '$s9UnitTests9CaseStoreV8$currents9TaskLocalCyACSgGvau'

@@ -83,7 +83,9 @@ extension SwiftTestingReview {
             // entry bodies, without treating shared discovery as a caller.
             let roots = direct.reduce(into: affected) { $0.formUnion(graph.swiftTestingEntryRoots?[$1] ?? []) }
             let candidates = Set(policy.rule.excluding).subtracting(retained.keys)
-            let conflicts = try Self.sharedStateConflicts(from: roots, excluding: candidates, graph: graph, index: index)
+            var conflicts = try Self.sharedStateConflicts(from: roots, excluding: candidates, graph: graph, index: index)
+            let runtimeConflicts = try sourceInputConflicts(excluding: candidates, module: module, files: files)
+            conflicts.merge(runtimeConflicts) { state, _ in state }
             let verified = candidates.subtracting(conflicts.keys)
             let failure = verified.isEmpty ? conflicts.min(by: { $0.key < $1.key })?.value : nil
             return .init(rule: rule, fallbackCode: code, status: failure == nil ? "applied" : "unproven",
@@ -95,8 +97,42 @@ extension SwiftTestingReview {
         }
     }
 
+    /// The scope policy bounds application state, but an excluded entry can
+    /// also inspect the edited checkout through a source path or file API.
+    private func sourceInputConflicts(excluding candidates: Set<String>, module: String,
+                                      files: TestingReviewFiles) throws -> [String: String] {
+        guard !candidates.isEmpty else { return [:] }
+        let closure = current.runtimeInventory?.importedModules(from: [module])
+        func owner(_ key: String) -> String { String(key.prefix { $0 != ":" }) }
+        let keys = Set(current.sources.keys).union(source.base.keys).filter { closure?.contains(owner($0)) ?? true }
+        let revisions = [source.base, current.sources].map { $0.filter { keys.contains($0.key) } }
+        var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: files.evidence.changedPaths,
+            repositoryModules: Set(keys.map(owner)),
+            formattingExtensions: XCTestSourceFileAccess.RunnerInputs.formattingExtensionTypes(in: revisions, runnerKeys: keys),
+            sourceRevisions: revisions, runtimeModules: closure)
+        for key in keys.sorted() {
+            let path = String(key.dropFirst(owner(key).count + 1))
+            guard let head = current.sources[key], files.evidence.regularSourcePaths.contains(path),
+                  !files.evidence.unverifiedArchiveSources.contains(path), let blob = files.evidence.sourceBlobIDs[path],
+                  head.sourceBlobIDs?.contains(blob) == true,
+                  source.base[key] != nil || files.evidence.addedOnlySourcePaths.contains(path) else {
+                throw ImpactError("Missing runner source input evidence for " + key)
+            }
+            if let reason = inputs.record(base: source.base[key], head: head, path: path, graph: graph, module: owner(key)) {
+                throw ImpactError(reason)
+            }
+        }
+        var conflicts: [String: String] = [:]
+        for test in candidates.sorted() {
+            conflicts[test] = XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph, fileInputs: inputs,
+                                                                    reviewedApplicationEffects: true, sourceFilesOnly: true)
+        }
+        return conflicts
+    }
+
     /// SDK storage is accessed through methods, without any Swift global or
-    /// field instruction. Different accessors, keys or boards may alias.
+    /// field instruction. Core Foundation preferences share domains with
+    /// UserDefaults. Different accessors, keys or boards may alias.
     private static func sharedStorage(_ node: FunctionNode) -> Set<String>? {
         guard var storage = node.stateAccesses, let references = node.compilerReferences,
               let calls = node.dynamicCallSignatures, !node.uncertainties.contains("Raw pointer operation") else {
@@ -104,7 +140,10 @@ extension SwiftTestingReview {
         }
         if node.dynamicDeclarations.contains(where: { $0.hasPrefix("UserDefaults.") || $0.hasPrefix("NSUserDefaults.") }) ||
             calls.contains(where: { $0.contains("(UserDefaults") || $0.contains("(NSUserDefaults") }) ||
-            references.contains(where: { $0.hasPrefix("$sSo14NSUserDefaultsC") }) {
+            references.contains(where: {
+                $0.hasPrefix("$sSo14NSUserDefaultsC") || $0.hasPrefix("CFPreferences") ||
+                    ($0.hasPrefix("$sSo") && $0.dropFirst(4).drop(while: { $0.isNumber }).hasPrefix("CFPreferences"))
+            }) {
             storage.insert("UserDefaults")
         }
         if node.dynamicDeclarations.contains(where: { $0.hasPrefix("UIPasteboard.") }) ||

@@ -143,6 +143,102 @@ private func consumerNode(_ id: String, refs: Set<String> = [], state: Set<Strin
     #expect(throws: ImpactError.self) { try conflicts() }
 }
 
+@Test(arguments: ["CFPreferencesCopyAppValue", "CFPreferencesCopyValue", "CFPreferencesCopyMultiple",
+                  "$sSo25CFPreferencesCopyAppValueyyXlSgSo11CFStringRefa_ADtFTo"])
+func helperPreferencesReachCoreFoundationReaders(symbol: String) throws {
+    var setter = consumerNode("write")
+    setter.dynamicDeclarations = ["UserDefaults.set"]
+    setter.dynamicCallSignatures = ["objc_method UserDefaults.set!foreign : (UserDefaults) -> (Bool, String) -> ()"]
+    let nodes = [setter, consumerNode("assert", refs: ["read"]), consumerNode("read", refs: [symbol]), consumerNode("other")]
+    let graph = DependencyGraph(functions: Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) }),
+                                tests: ["reader": ["assert"], "independent": ["other"]])
+    let conflicts = try SwiftTestingReview.sharedStateConflicts(from: ["write"], excluding: Set(graph.tests.keys),
+                                                               graph: graph, index: DependencyIndex(graph))
+    #expect(Set(conflicts.keys) == ["reader"])
+    #expect(conflicts["reader"]?.contains("UserDefaults") == true)
+}
+
+@Test func caseStorageRequiresTheCompiledTaskLocalInitializer() throws {
+    let sil = try String(contentsOf: fixture.appendingPathComponent("TaskLocalInitialization.sil"), encoding: .utf8)
+    func parsed(_ text: String) -> DependencyGraph {
+        var graph = DependencyGraph(functions: SILParser.parse(text, module: "UnitTests", sourceRoot: fixture).functions)
+        SwiftTestingTaskLocalProof.bind(graph: &graph, compiler: nil)
+        return graph
+    }
+    let graph = parsed(sil)
+    let address = try #require(graph.functions.values.first { $0.swiftTestingTaskLocal?.role == "optionalStorage" })
+    let initializer = try #require(address.swiftTestingTaskLocal?.links["initialize"])
+    func verifies(_ graph: DependencyGraph) -> Bool {
+        guard let address = graph.functions[address.id] else { return false }
+        return SwiftTestingTaskLocalProof.optionalStorage(address, store: "CaseStore", in: graph)
+    }
+    #expect(verifies(graph))
+    var snapshot = XcodeTestGraph(targets: [], tests: [])
+    snapshot.dependencies = graph
+    for data in try [GraphArchive.encode(snapshot), JSONEncoder().encode(snapshot)] {
+        #expect(verifies(try #require(GraphArchive.decode(data).dependencies)))
+    }
+    for mutation in ["builtin \"once\"", "#Optional.none!enumelt", "[let]", "depends_on %3",
+                     SwiftTestingTaskLocalProof.constructor] {
+        #expect(sil.contains(mutation))
+        #expect(!verifies(parsed(sil.replacingOccurrences(of: mutation, with: "projectOverload"))), "\(mutation)")
+    }
+    for id in [address.id, initializer] {
+        for mutation in ["missing", "version", "type", "state", "refs", "legacy", "dispatch", "uncertainty"] {
+            var changed = graph
+            switch mutation {
+            case "missing": changed.functions[id]?.swiftTestingTaskLocal = nil
+            case "version": changed.functions[id]?.swiftTestingTaskLocal?.version = 0
+            case "type": changed.functions[id]?.swiftTestingTaskLocal?.valueType = "OtherStore"
+            case "state": changed.functions[id]?.stateAccesses?.insert("global:other")
+            case "refs": changed.functions[id]?.dependencies.insert("projectOverload")
+            case "legacy": changed.functions[id]?.compilerReferences = nil
+            case "dispatch": changed.functions[id]?.dynamicCallSignatures = ["projectOverload"]
+            default: changed.functions[id]?.uncertainties.insert("Unknown initializer effect")
+            }
+            #expect(!verifies(changed), "\(id) \(mutation)")
+        }
+    }
+    var changed = graph
+    changed.functions[address.id]?.swiftTestingTaskLocal?.typesAuthenticated = false
+    #expect(!verifies(changed))
+    changed = graph
+    changed.functions[SwiftTestingTaskLocalProof.constructor] = consumerNode(SwiftTestingTaskLocalProof.constructor)
+    changed.functions[SwiftTestingTaskLocalProof.constructor]?.regions = [.init(path: "Project.swift", startLine: 1, endLine: 3)]
+    #expect(!verifies(changed))
+}
+
+@Test func helperSourceInputAuditFollowsEntriesWithoutSharedStorage() throws {
+    let path = "Runner.swift"
+    let source = SwiftSourceSnapshot.parse("""
+    import Foundation
+    func readSource() { _ = try? String(contentsOfFile: #filePath, encoding: .utf8) }
+    func independent() {}
+    """, path: path, module: "Tests")
+    var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["Tests"])
+    try #require(inputs.record(base: source, head: source, path: path) == nil)
+    var reader = consumerNode("reader")
+    reader.regions = [.init(path: path, startLine: 2, endLine: 2)]
+    let discovery = SwiftTestingDiscoveryRoots.processRoot("Tests")
+    let nodes = [reader, consumerNode("entry", refs: ["assertion"]), consumerNode("assertion", refs: ["reader"]),
+                 consumerNode("independent"), consumerNode(discovery, refs: ["reader"])]
+    var graph = DependencyGraph(functions: Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0) }),
+                                tests: ["swift": ["entry", discovery], "xctest": ["entry"],
+                                        "separate": ["independent", discovery]])
+    graph.swiftTestingEntryRoots = ["swift": ["entry"], "separate": ["independent"]]
+    func blocker(_ test: String) -> String? {
+        XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph, fileInputs: inputs,
+                                               reviewedApplicationEffects: true, sourceFilesOnly: true)
+    }
+    #expect(blocker("swift")?.contains("source files") == true)
+    #expect(blocker("xctest")?.contains("source files") == true)
+    #expect(blocker("separate") == nil)
+    graph.functions["assertion"]?.dependencies = []
+    graph.functions["assertion"]?.compilerReferences = []
+    #expect(blocker("swift") == nil)
+    #expect(blocker("xctest") == nil)
+}
+
 @Test func helperPasteboardWritesReachReadersInsideAssertions() throws {
     var setter = consumerNode("setter")
     setter.dynamicDeclarations = ["UIPasteboard.general", "UIPasteboard.string"]
