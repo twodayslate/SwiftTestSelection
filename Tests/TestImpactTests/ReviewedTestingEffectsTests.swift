@@ -228,7 +228,7 @@ func helperPreferencesReachCoreFoundationReaders(symbol: String) throws {
     graph.swiftTestingEntryRoots = ["swift": ["entry"], "separate": ["independent"]]
     func blocker(_ test: String) -> String? {
         XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph, fileInputs: inputs,
-                                               reviewedApplicationEffects: true, perEntry: true)
+                                               perEntry: true)
     }
     #expect(blocker("swift")?.contains("source files") == true)
     #expect(blocker("xctest")?.contains("source files") == true)

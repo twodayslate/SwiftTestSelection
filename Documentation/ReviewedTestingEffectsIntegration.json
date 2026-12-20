@@ -1,10 +1,10 @@
 {
-  "artifact": "53C4A6E2-35CE-4FDD-8DB2-014CEE0C0224",
+  "artifact": "58A81D7E-4CC4-4F59-B303-AB4F830AE02C",
   "baseBuilds": 0,
   "capturedModules": 3,
   "comparisons": {
     "cleanup": {
-      "base": "e256ec9e791aabd8dcd4f3f9e4e1933246b0ae87",
+      "base": "a143d70bc9254224b6b380c435dcf76bd26ea553",
       "paths": [
         "CheckoutUITests/Session.swift"
       ],
@@ -157,7 +157,7 @@
       }
     },
     "helper": {
-      "base": "df3e2baf6d7c5f051597a78616c34fb14c25ff03",
+      "base": "230f39b74baf1c857ff460aefba7bf55ab6a3b9e",
       "paths": [
         "CheckoutUITests/CheckoutUITests.swift"
       ],
@@ -377,7 +377,7 @@
       }
     },
     "historical": {
-      "base": "c214d8fe89fb2abc1f2e2d763308c1e3a32754b4",
+      "base": "779eb41a4f66846ccd5d4a74518ec2cedde3391c",
       "paths": [
         "CheckoutUITests/CheckoutUITests.swift"
       ],
@@ -605,7 +605,7 @@
       }
     },
     "initializer": {
-      "base": "829645bdac8a0dce1bff2b094e50b87ace377e43",
+      "base": "574761125c9b8c35db456fee50cd0fc0309cddb8",
       "paths": [
         "UnitTests/Registration.swift"
       ],
@@ -800,7 +800,7 @@
       }
     },
     "runner": {
-      "base": "8290cfda831b6801eed3f1d958be303b294e86cc",
+      "base": "8f1e6f9604daae758490923d967d9280b831f6f3",
       "paths": [
         "runner.json"
       ],
@@ -921,7 +921,7 @@
       }
     },
     "storage": {
-      "base": "0d413216c21d7f7d30b984ddd3b1978e9df7447d",
+      "base": "a19a2e94049d1ba94ee8b91033c6b629ea47f663",
       "paths": [
         "UnitTests/Storage.swift"
       ],
@@ -1072,7 +1072,7 @@
       }
     },
     "ui": {
-      "base": "0daad9c2e910136f49359c8264abe51b9900ecca",
+      "base": "287c8689753167b26183bb7496eaa8c64e1c8e5c",
       "paths": [
         "CheckoutUITests/CheckoutUITests.swift"
       ],
@@ -2611,7 +2611,7 @@
       ]
     }
   },
-  "head": "cb6d99f4a825773675b4cbaf23e26df11ae4bd49",
+  "head": "750a012df42b1119a054eba53506b590377d2a56",
   "headBuilds": 1,
   "verifiedSelection": [
     "CheckoutUITests/Inherited/direct()",

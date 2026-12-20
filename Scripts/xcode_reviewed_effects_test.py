@@ -222,6 +222,22 @@ private struct SourceEquality: Equatable {
 ''')
 
 
+def inject_application_conflicts(app):
+    ui = app / UI
+    ui.write_text(ui.read_text().replace('func testUnrelated() { XCTAssertEqual(fixtureValue, 0) }', '''@MainActor func testUnrelated() {
+        XCTAssertEqual(fixtureValue, 0)
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        XCTAssertTrue(app.staticTexts["base"].exists)
+    }'''))
+    source = app / 'App/App.swift'
+    source.write_text(source.read_text().replace('label.text = "Hello, checkout"', '''let sourcePath = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("CheckoutUITests/CheckoutUITests.swift")
+        let source = (try? String(contentsOf: sourcePath, encoding: .utf8)) ?? ""
+        label.text = source.contains("frame.width > " + "0.6") ? "base" : "head"'''))
+
+
 def lifecycle(work):
     package = work / 'lifecycle'
     tests = package / 'Tests/Lifecycle'
@@ -256,6 +272,8 @@ def main():
                        help='Check a source-reading deinitializer without running tests')
     flags.add_argument('--witness-conflicts', dest='conflicts', action='store_const', const='witness',
                        help='Check a source-reading comparison witness without running tests')
+    flags.add_argument('--application-conflicts', dest='conflicts', action='store_const', const='application',
+                       help='Check a source-reading launched app without running tests')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     tool = args.tool.resolve(strict=True)
@@ -288,6 +306,8 @@ def main():
             inject_lifetime_conflicts(app)
         elif args.conflicts == 'witness':
             inject_witness_conflicts(app)
+        elif args.conflicts == 'application':
+            inject_application_conflicts(app)
         elif args.conflicts:
             inject_conflicts(app)
         variants = {
@@ -324,6 +344,7 @@ def main():
             ('CFPreferencesCopyAppValue' in ui) != (args.conflicts == 'inputs') or
             ('private final class SourceProbe' in ui) != (args.conflicts == 'lifetime') or
             ('private struct SourceEquality' in ui) != (args.conflicts == 'witness') or
+            ('let sourcePath = URL(fileURLWithPath: #filePath)' in (app / 'App/App.swift').read_text()) != (args.conflicts == 'application') or
             ('convenience init(forwarding' in (app / 'UnitTests/ProductionTests.swift').read_text()) != (args.conflicts == 'taskLocal') or
             ('fixtureValue = result' in ui) != (args.conflicts == 'consumers')):
         parser.error('Use a different --work directory for each fixture variant')
@@ -400,13 +421,14 @@ def check_replays(run, tool, conflicts, work, graph, verified):
             assert primary == compact(report['selectionScopes'][0]['report'])
             row[label] = primary
         reviewed, baseline = row['reviewed'], row['withoutRules']
-        if conflicts in ('lifetime', 'witness'):
+        if conflicts in ('lifetime', 'witness', 'application'):
             if case == 'ui':
                 assert compact(capture) == reviewed
             else:
                 helper = reviewed['helpers'][0]
                 reason = helper['retainedByRuntime'][other]
-                expected = 'project deinitializer' if conflicts == 'lifetime' else 'unverified protocol witness'
+                expected = {'lifetime': 'project deinitializer', 'witness': 'unverified protocol witness',
+                            'application': 'unverified runtime file inputs'}[conflicts]
                 assert expected in reason, helper
                 assert other not in helper['excludedFromFallback']
                 assert other in reviewed['reasons'][runtime] and other in reviewed['selected']

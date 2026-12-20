@@ -133,8 +133,10 @@ extension SwiftTestingReview {
         }
         var conflicts: [String: String] = [:]
         for test in candidates.sorted() {
+            // Runner imports do not cover the app's source or runtime inputs.
+            // A reviewed UI state boundary cannot close an app launch here.
             conflicts[test] = XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph, fileInputs: inputs,
-                                                                    reviewedApplicationEffects: true, perEntry: true) ?? lifetimeFailure
+                                                                    perEntry: true) ?? lifetimeFailure
         }
         return conflicts
     }

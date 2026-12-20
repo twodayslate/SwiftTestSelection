@@ -148,6 +148,10 @@ callbacks and every generic assertion specialization. A custom or unverified
 comparison witness retains runtime uncertainty even when its body has no
 direct dependency edge from the assertion call.
 
+An excluded entry that launches or activates an app retains fallback. The
+runner import inventory does not cover source reads or other runtime inputs
+inside that process. A UI state or cleanup review cannot establish those inputs.
+
 ## Retained fixture
 
 ```sh
@@ -184,6 +188,14 @@ event order and the intentional foreground wait failure. Those fault injections
 do not claim to measure worker reuse or simulate a device failure.
 
 ### Conflicting compiler evidence
+
+Use `--application-conflicts` in a fresh directory for the
+[launched-app comparisons](ReviewedTestingEffectsApplicationConflicts.json).
+An XCTest launches the app, which reads the edited helper source and displays
+the observed threshold. The XCTest keeps runtime uncertainty while the
+independent Swift Testing entry keeps its verified exclusion. The variant
+builds and verifies its products and matching scopes without executing the
+deliberately failing test.
 
 Use `--lifetime-conflicts` in a fresh directory for the
 [destruction comparisons](ReviewedTestingEffectsLifetimeConflicts.json).
