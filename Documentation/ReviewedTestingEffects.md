@@ -118,6 +118,16 @@ List all direct and transitive Swift Testing callers, potential shared-state
 readers and exact exclusions. This contract covers a single numeric threshold in
 a synchronous comparison with an unchanged signature. It checks the compiler
 paths and source references through wrappers and inherited support methods.
+The edited helper must have unconditional source operations at both revisions.
+Conditional statements, short-circuit expressions, optional chaining, closures,
+macros and ternary arms with calls or property reads retain fallback. Matching
+literal kinds may choose data for an unconditional write. Calls in the edited
+body are limited to the supported `UserDefaults.standard.set` operation;
+arbitrary Swift calls can inline SDK callbacks even in Debug builds. Debug compilation can
+fold away a branch after a threshold change, so unchanged source tokens do not
+establish the historical effects of that branch. Inlining attributes anywhere
+in the runner sources also retain fallback because calls may disappear from the
+head graph. These checks read both Git revisions, including saved-graph replays.
 If a candidate reaches a global or stored field also reached from the helper
 or its callers, the report identifies that storage in `retainedByRuntime`.
 The selector treats `UserDefaults` access as potentially shared across
@@ -188,6 +198,13 @@ event order and the intentional foreground wait failure. Those fault injections
 do not claim to measure worker reuse or simulate a device failure.
 
 ### Conflicting compiler evidence
+
+Use `--folded-effects-conflicts` in a fresh directory for the
+[historical effect comparisons](ReviewedTestingEffectsFoldedEffectsConflicts.json).
+A threshold change folds a preference write out of Debug SIL. The helper rule
+stays unproven and keeps the preference reader selected in both primary and
+scoped reports. This variant builds and verifies its products without executing
+test bodies.
 
 Use `--application-conflicts` in a fresh directory for the
 [launched-app comparisons](ReviewedTestingEffectsApplicationConflicts.json).

@@ -89,6 +89,55 @@ private func consumerNode(_ id: String, refs: Set<String> = [], state: Set<Strin
     return node
 }
 
+@Test func helperThresholdCannotHideHistoricalEffectsInConditionalCode() throws {
+    func accepts(_ body: String) throws -> Bool {
+        let tree = Parser.parse(source: "func settled() -> Bool {\n" + body + "\n}")
+        #expect(!tree.hasError)
+        let function = try #require(tree.statements.first?.item.as(FunctionDeclSyntax.self))
+        return SwiftTestingHelperSyntax.unconditionalEffects(try #require(function.body))
+    }
+    let write = "UserDefaults.standard.set(true, forKey: \"settled\")"
+    for threshold in ["0.5", "0.6"] {
+        let comparison = "0.55 > " + threshold
+        for body in [
+            "if \(comparison) { \(write) }; return true",
+            "guard \(comparison) else { \(write); return false }; return true",
+            "while \(comparison) { \(write); break }; return true",
+            "repeat { \(write) } while \(comparison); return true",
+            "for _ in 0..<1 where \(comparison) { \(write) }; return true",
+            "return \(comparison) ? readAndWrite() : false",
+            "return \(comparison) ? false : readAndWrite()",
+            "return \(comparison) ? object.changed : false",
+            "return \(comparison) && readAndWrite()",
+            "return \(comparison) || readAndWrite()",
+            "let result = \(comparison); return result ?? readAndWrite()",
+            "let result = \(comparison); defer { \(write) }; return result",
+            "let result = \(comparison); callback { \(write) }; return result",
+            "let result = \(comparison); #expect(result); return result",
+            "let result = \(comparison); return object?.changed == result",
+            "let result = \(comparison); let value: Int? = result ? 0 : nil; value.map(save); return result",
+            "let result = \(comparison); let value = result ? 0 : 0.0; return result",
+            "let result = \(comparison); callWithConditionalCallback(result, save); return result",
+            "switch \(comparison) { case true: \(write); default: break }; return true",
+        ] { #expect(try !accepts(body), "\(body)") }
+    }
+    for body in [
+        "element.frame.width > 0.5", "return element.frame.width > 0.5",
+        "let result = element.frame.width > 0.5; fixtureValue = result ? 1 : 0; return result",
+        "let result = element.frame.width > 0.5; UserDefaults.standard.set(result, forKey: \"settled\"); return result",
+        "let result = element.frame.width > 0.5; UIPasteboard.general.string = result ? \"yes\" : \"no\"; return result",
+    ] { #expect(try accepts(body), "\(body)") }
+}
+
+@Test func helperCannotBorrowInlinedRunnerEffectsFromTheHead() {
+    for attribute in ["@inlinable", "@_transparent", "@inline(__always)", "@_alwaysEmitIntoClient"] {
+        let tree = Parser.parse(source: "\(attribute) func write(_ enabled: Bool) { if enabled { save() } }")
+        #expect(SwiftTestingReview.inlineEffectsBlocker(in: tree, path: "Runner.swift") != nil)
+    }
+    let ordinary = Parser.parse(source: "@inline(never) func write(_ enabled: Bool) { if enabled { save() } }")
+    #expect(SwiftTestingReview.inlineEffectsBlocker(in: ordinary, path: "Runner.swift") == nil)
+}
+
 @Test func helperStateConflictsFollowCallersAccessorsAndAssertionClosures() throws {
     let nodes = [
         consumerNode("caller", refs: ["helper", "setter"]),

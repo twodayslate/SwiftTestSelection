@@ -238,6 +238,16 @@ def inject_application_conflicts(app):
         label.text = source.contains("frame.width > " + "0.6") ? "base" : "head"'''))
 
 
+def inject_folded_effects_conflicts(app):
+    ui = app / UI
+    source = ui.read_text().replace('element.frame.width > 0.5', '''if 0.55 > 0.6 { UserDefaults.standard.set(true, forKey: "settled") }
+        return element.frame.width > 0''')
+    ui.write_text(source.replace('func testUnrelated() { XCTAssertEqual(fixtureValue, 0) }', '''func testUnrelated() {
+        XCTAssertEqual(fixtureValue, 0)
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: "settled"))
+    }'''))
+
+
 def lifecycle(work):
     package = work / 'lifecycle'
     tests = package / 'Tests/Lifecycle'
@@ -274,6 +284,8 @@ def main():
                        help='Check a source-reading comparison witness without running tests')
     flags.add_argument('--application-conflicts', dest='conflicts', action='store_const', const='application',
                        help='Check a source-reading launched app without running tests')
+    flags.add_argument('--folded-effects-conflicts', dest='conflicts', action='store_const', const='folded',
+                       help='Check a historical preference write folded out of Debug SIL without running tests')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     tool = args.tool.resolve(strict=True)
@@ -308,10 +320,12 @@ def main():
             inject_witness_conflicts(app)
         elif args.conflicts == 'application':
             inject_application_conflicts(app)
+        elif args.conflicts == 'folded':
+            inject_folded_effects_conflicts(app)
         elif args.conflicts:
             inject_conflicts(app)
         variants = {
-            'helper': (UI, '> 0.5', '> 0.6'),
+            'helper': (UI, '> 0.6', '> 0.5') if args.conflicts == 'folded' else (UI, '> 0.5', '> 0.6'),
             'historical': (UI, '> 0.5', '> 0.6'),
             'initializer': ('UnitTests/Registration.swift', '{ 4 }', '{ 3 }'),
             'cleanup': ('CheckoutUITests/Session.swift', 'timeout: 5', 'timeout: 3'),
@@ -344,12 +358,24 @@ def main():
             ('CFPreferencesCopyAppValue' in ui) != (args.conflicts == 'inputs') or
             ('private final class SourceProbe' in ui) != (args.conflicts == 'lifetime') or
             ('private struct SourceEquality' in ui) != (args.conflicts == 'witness') or
+            ('if 0.55 > 0.6' in ui) != (args.conflicts == 'folded') or
             ('let sourcePath = URL(fileURLWithPath: #filePath)' in (app / 'App/App.swift').read_text()) != (args.conflicts == 'application') or
             ('convenience init(forwarding' in (app / 'UnitTests/ProductionTests.swift').read_text()) != (args.conflicts == 'taskLocal') or
             ('fixtureValue = result' in ui) != (args.conflicts == 'consumers')):
         parser.error('Use a different --work directory for each fixture variant')
     verified = json.loads(run(tool, 'verify-build', *options, '--report', work / 'capture.json', '--head-graph', graph))
     (work / 'verified.json').write_text(json.dumps(verified))
+    if args.conflicts == 'folded':
+        decoded = work / 'decoded-head.json'
+        run(tool, 'graph', '--head-graph', graph, '--format', 'json', '--output', decoded)
+        functions = json.loads(decoded.read_text())['dependencies']['functions'].values()
+        helpers = [n for n in functions if n['name'] == 'Support.settled(_:)']
+        assert len(helpers) == 1
+        assert helpers[0]['stateAccesses'] == []
+        assert helpers[0]['dynamicDeclarations'] == ['XCUIElement.frame'], helpers[0]
+        # The historical write is present in Git, but absent from sealed SIL.
+        assert 'if 0.55 > 0.5 { UserDefaults.standard.set(true' in run(
+            'git', 'show', (work / 'helper').read_text() + ':' + UI)
     if not args.conflicts:
         subprocess.run(['xcodebuild', 'test-without-building', '-xctestrun', verified['xctestrun'],
                         '-destination', args.destination, '-only-testing:UnitTests/Recovery',
@@ -421,18 +447,21 @@ def check_replays(run, tool, conflicts, work, graph, verified):
             assert primary == compact(report['selectionScopes'][0]['report'])
             row[label] = primary
         reviewed, baseline = row['reviewed'], row['withoutRules']
-        if conflicts in ('lifetime', 'witness', 'application'):
+        if conflicts in ('lifetime', 'witness', 'application', 'folded'):
             if case == 'ui':
                 assert compact(capture) == reviewed
             else:
                 helper = reviewed['helpers'][0]
-                reason = helper['retainedByRuntime'][other]
-                expected = {'lifetime': 'project deinitializer', 'witness': 'unverified protocol witness',
-                            'application': 'unverified runtime file inputs'}[conflicts]
-                assert expected in reason, helper
+                if conflicts == 'folded':
+                    assert 'Conditional helper effects require base compiler evidence' in helper['reason'], helper
+                else:
+                    reason = helper['retainedByRuntime'][other]
+                    expected = {'lifetime': 'project deinitializer', 'witness': 'unverified protocol witness',
+                                'application': 'unverified runtime file inputs'}[conflicts]
+                    assert expected in reason, helper
                 assert other not in helper['excludedFromFallback']
                 assert other in reviewed['reasons'][runtime] and other in reviewed['selected']
-                if conflicts == 'lifetime':
+                if conflicts in ('lifetime', 'folded'):
                     assert helper['status'] == 'unproven' and not helper['excludedFromFallback']
                 else:
                     assert helper['status'] == 'applied' and independent in helper['excludedFromFallback']

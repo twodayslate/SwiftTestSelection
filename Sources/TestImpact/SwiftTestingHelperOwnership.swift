@@ -120,12 +120,14 @@ extension SwiftTestingReview {
                   source.base[key] != nil || files.evidence.addedOnlySourcePaths.contains(path) else {
                 throw ImpactError("Missing runner source input evidence for " + key)
             }
-            for revision in revisions {
+            for (position, revision) in revisions.enumerated() {
                 guard let snapshot = revision[key] else { continue }
                 let reason = XCTestSourceFileAccess.RunnerInputs.supportsTestingImports(in: snapshot)
                     ? XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: snapshot, path: key, reviewedTestingImports: true)
                     : "Unverified runner imports for value and witness effects in " + key
-                if lifetimeFailure == nil { lifetimeFailure = reason }
+                if lifetimeFailure == nil {
+                    lifetimeFailure = try reason ?? Self.inlineEffectsBlocker(in: files.tree(path, historical: position == 0), path: key)
+                }
             }
             if let reason = inputs.record(base: source.base[key], head: head, path: path, graph: graph, module: owner(key)) {
                 throw ImpactError(reason)
@@ -139,6 +141,13 @@ extension SwiftTestingReview {
                                                                     perEntry: true) ?? lifetimeFailure
         }
         return conflicts
+    }
+
+    static func inlineEffectsBlocker(in tree: SourceFileSyntax, path: String) -> String? {
+        tree.tokens(viewMode: .sourceAccurate).contains(where: {
+            $0.tokenKind == .atSign && $0.parent?.as(AttributeSyntax.self)?.canInlineBody == true
+        })
+            ? "Inlined runner effects require base compiler evidence in " + path : nil
     }
 
     /// SDK storage is accessed through methods, without any Swift global or
@@ -326,6 +335,79 @@ extension SwiftTestingReview {
     }
 }
 
+/// A changed constant can erase a branch even under -Onone. Only unconditional
+/// source operations can borrow their effect inventory from the head graph.
+/// Compiler binding and transitive state checks still apply to every operation.
+enum SwiftTestingHelperSyntax {
+    static func unconditionalEffects(_ body: CodeBlockSyntax) -> Bool {
+        func literal(_ value: ExprSyntax) -> Bool {
+            if let string = value.as(StringLiteralExprSyntax.self) {
+                return string.segments.allSatisfy { $0.is(StringSegmentSyntax.self) }
+            }
+            return value.is(IntegerLiteralExprSyntax.self) || value.is(FloatLiteralExprSyntax.self) ||
+                value.is(BooleanLiteralExprSyntax.self) || value.is(NilLiteralExprSyntax.self)
+        }
+        func literalChoice(_ lhs: ExprSyntax, _ rhs: ExprSyntax) -> Bool {
+            // Different literal kinds can select different project literal
+            // constructors; nil can omit payload construction altogether.
+            lhs.kind == rhs.kind && literal(lhs) && literal(rhs)
+        }
+        func expression(_ value: ExprSyntax) -> Bool {
+            if literal(value) { return true }
+            if let reference = value.as(DeclReferenceExprSyntax.self) { return reference.argumentNames == nil }
+            if let member = value.as(MemberAccessExprSyntax.self) {
+                return member.declName.argumentNames == nil && (member.base.map(expression) ?? true)
+            }
+            if let call = value.as(FunctionCallExprSyntax.self) {
+                // This Objective-C operation cannot disappear by inlining an
+                // SDK implementation. Arbitrary Swift calls can specialize or
+                // inline conditional callbacks without a project attribute.
+                return call.calledExpression.trimmedDescription == "UserDefaults.standard.set" &&
+                    call.arguments.map({ $0.label?.text }) == [nil, "forKey"] &&
+                    call.trailingClosure == nil && call.additionalTrailingClosures.isEmpty &&
+                    call.arguments.allSatisfy { expression($0.expression) }
+            }
+            if let sequence = value.as(SequenceExprSyntax.self) {
+                let parts = Array(sequence.elements)
+                if let position = parts.firstIndex(where: { $0.is(UnresolvedTernaryExprSyntax.self) }) {
+                    // SwiftParser leaves the condition and else arm beside
+                    // the unresolved operator until precedence is folded.
+                    guard position > 0, position == parts.count - 2,
+                          let choice = parts[position].as(UnresolvedTernaryExprSyntax.self) else { return false }
+                    return parts[..<position].allSatisfy(expression) &&
+                        literalChoice(choice.thenExpression, parts[position + 1])
+                }
+                return parts.allSatisfy(expression)
+            }
+            if let operation = value.as(BinaryOperatorExprSyntax.self) {
+                return !["&&", "||", "??"].contains(operation.operator.text)
+            }
+            if value.is(AssignmentExprSyntax.self) { return true }
+            if let prefix = value.as(PrefixOperatorExprSyntax.self) { return expression(prefix.expression) }
+            if let tuple = value.as(TupleExprSyntax.self) { return tuple.elements.allSatisfy { expression($0.expression) } }
+            if let choice = value.as(TernaryExprSyntax.self) {
+                // Choosing literal data cannot hide an outgoing call or write.
+                // Calls, property reads and interpolations in either arm need
+                // historical compiler evidence, even if head folded them away.
+                return expression(choice.condition) && literalChoice(choice.thenExpression, choice.elseExpression)
+            }
+            return false
+        }
+        return body.statements.enumerated().allSatisfy { offset, statement in
+            if let variable = statement.item.as(VariableDeclSyntax.self) {
+                return variable.attributes.isEmpty && variable.modifiers.isEmpty && variable.bindings.allSatisfy {
+                    $0.pattern.is(IdentifierPatternSyntax.self) && $0.accessorBlock == nil &&
+                        $0.initializer.map { expression($0.value) } == true
+                }
+            }
+            if let result = statement.item.as(ReturnStmtSyntax.self) {
+                return offset == body.statements.count - 1 && result.expression.map(expression) == true
+            }
+            return statement.item.as(ExprSyntax.self).map(expression) == true
+        }
+    }
+}
+
 extension TestingReviewFiles {
     func verifyComparisonEdit(_ unit: SourceUnit) throws {
         let path = unit.region.path
@@ -346,7 +428,16 @@ extension TestingReviewFiles {
             if let function = ancestor.as(FunctionDeclSyntax.self), function.name.identifier?.name == unit.helperCallableName,
                function.signature.effectSpecifiers == nil, let body = function.body,
                body.position <= b.position, b.position < body.endPosition, !body.tokens(viewMode: .sourceAccurate).contains(where: { $0.text == "await" }),
-               locations.location(for: function.positionAfterSkippingLeadingTrivia).line == unit.region.startLine { return }
+               locations.location(for: function.positionAfterSkippingLeadingTrivia).line == unit.region.startLine {
+                var prior = a.parent
+                while let parent = prior, !parent.is(FunctionDeclSyntax.self) { prior = parent.parent }
+                guard SwiftTestingHelperSyntax.unconditionalEffects(body),
+                      let oldFunction = prior?.as(FunctionDeclSyntax.self),
+                      let oldBody = oldFunction.body, SwiftTestingHelperSyntax.unconditionalEffects(oldBody) else {
+                    throw ImpactError("Conditional helper effects require base compiler evidence")
+                }
+                return
+            }
             if ancestor.is(ClosureExprSyntax.self) || ancestor.is(DeferStmtSyntax.self) { break }
             node = ancestor.parent
         }
