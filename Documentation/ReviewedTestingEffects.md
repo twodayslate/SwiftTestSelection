@@ -158,6 +158,13 @@ callbacks and every generic assertion specialization. A custom or unverified
 comparison witness retains runtime uncertainty even when its body has no
 direct dependency edge from the assertion call.
 
+Foreign Objective-C calls carrying protocol existentials retain fallback:
+the SDK can enter a project implementation without a captured witness edge.
+Item-provider operations also retain fallback for callbacks held in their
+receivers, including initializer and method references. Constructing an
+`NSItemProvider` from an `NSItemProviderWriting` object already invokes its
+`writableTypeIdentifiersForItemProvider` property.
+
 An excluded entry that launches or activates an app retains fallback. The
 runner import inventory does not cover source reads or other runtime inputs
 inside that process. A UI state or cleanup review cannot establish those inputs.
@@ -198,6 +205,15 @@ event order and the intentional foreground wait failure. Those fault injections
 do not claim to measure worker reuse or simulate a device failure.
 
 ### Conflicting compiler evidence
+
+Use `--protocol-conflicts` in a fresh directory for the
+[Objective-C protocol comparisons](ReviewedTestingEffectsProtocolConflicts.json).
+An XCTest constructs an item provider whose protocol property reads the changed
+source. The script verifies that the captured graph has the initializer but no
+edge from the test to that property. The helper audit retains the XCTest in
+both primary and scoped reports; the independent Swift Testing entry still
+receives its verified exclusion. This variant builds and verifies its products
+without executing test bodies.
 
 Use `--folded-effects-conflicts` in a fresh directory for the
 [historical effect comparisons](ReviewedTestingEffectsFoldedEffectsConflicts.json).

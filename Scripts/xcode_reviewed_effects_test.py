@@ -238,6 +238,27 @@ def inject_application_conflicts(app):
         label.text = source.contains("frame.width > " + "0.6") ? "base" : "head"'''))
 
 
+def inject_protocol_conflicts(app):
+    ui = app / UI
+    ui.write_text(ui.read_text().replace('func testUnrelated() { XCTAssertEqual(fixtureValue, 0) }', '''func testUnrelated() {
+        XCTAssertEqual(fixtureValue, 0)
+        _ = NSItemProvider(object: SourceProvider())
+    }''') + '''
+private final class SourceProvider: NSObject, NSItemProviderWriting {
+    static var writableTypeIdentifiersForItemProvider: [String] {
+        let source = (try? String(contentsOfFile: #filePath, encoding: .utf8)) ?? ""
+        XCTAssertTrue(source.contains("frame.width > " + "0.6"), "SDK callback observed changed helper source")
+        return ["public.text"]
+    }
+    func loadData(withTypeIdentifier typeIdentifier: String,
+                  forItemProviderCompletionHandler completionHandler: @escaping (Data?, (any Error)?) -> Void) -> Progress? {
+        completionHandler(Data(), nil)
+        return nil
+    }
+}
+''')
+
+
 def inject_folded_effects_conflicts(app):
     ui = app / UI
     source = ui.read_text().replace('element.frame.width > 0.5', '''if 0.55 > 0.6 { UserDefaults.standard.set(true, forKey: "settled") }
@@ -284,6 +305,8 @@ def main():
                        help='Check a source-reading comparison witness without running tests')
     flags.add_argument('--application-conflicts', dest='conflicts', action='store_const', const='application',
                        help='Check a source-reading launched app without running tests')
+    flags.add_argument('--protocol-conflicts', dest='conflicts', action='store_const', const='protocol',
+                       help='Check a source-reading Objective-C item-provider callback without running tests')
     flags.add_argument('--folded-effects-conflicts', dest='conflicts', action='store_const', const='folded',
                        help='Check a historical preference write folded out of Debug SIL without running tests')
     parser.add_argument('--output', type=Path, required=True)
@@ -320,6 +343,8 @@ def main():
             inject_witness_conflicts(app)
         elif args.conflicts == 'application':
             inject_application_conflicts(app)
+        elif args.conflicts == 'protocol':
+            inject_protocol_conflicts(app)
         elif args.conflicts == 'folded':
             inject_folded_effects_conflicts(app)
         elif args.conflicts:
@@ -358,6 +383,7 @@ def main():
             ('CFPreferencesCopyAppValue' in ui) != (args.conflicts == 'inputs') or
             ('private final class SourceProbe' in ui) != (args.conflicts == 'lifetime') or
             ('private struct SourceEquality' in ui) != (args.conflicts == 'witness') or
+            ('private final class SourceProvider' in ui) != (args.conflicts == 'protocol') or
             ('if 0.55 > 0.6' in ui) != (args.conflicts == 'folded') or
             ('let sourcePath = URL(fileURLWithPath: #filePath)' in (app / 'App/App.swift').read_text()) != (args.conflicts == 'application') or
             ('convenience init(forwarding' in (app / 'UnitTests/ProductionTests.swift').read_text()) != (args.conflicts == 'taskLocal') or
@@ -365,11 +391,25 @@ def main():
         parser.error('Use a different --work directory for each fixture variant')
     verified = json.loads(run(tool, 'verify-build', *options, '--report', work / 'capture.json', '--head-graph', graph))
     (work / 'verified.json').write_text(json.dumps(verified))
-    if args.conflicts == 'folded':
+    if args.conflicts in ('folded', 'protocol'):
         decoded = work / 'decoded-head.json'
         run(tool, 'graph', '--head-graph', graph, '--format', 'json', '--output', decoded)
-        functions = json.loads(decoded.read_text())['dependencies']['functions'].values()
-        helpers = [n for n in functions if n['name'] == 'Support.settled(_:)']
+        dependencies = json.loads(decoded.read_text())['dependencies']
+        functions = dependencies['functions']
+    if args.conflicts == 'protocol':
+        reachable, pending = set(), list(dependencies['tests']['CheckoutUITests/Other/testUnrelated()'])
+        while pending:
+            symbol = pending.pop()
+            if symbol in reachable:
+                continue
+            reachable.add(symbol)
+            pending.extend(functions.get(symbol, {}).get('dependencies', []))
+        assert any(n['name'] == '@nonobjc NSItemProvider.init(object:)' and symbol in reachable
+                   for symbol, n in functions.items())
+        readers = {symbol for symbol, n in functions.items() if 'SourceProvider.writableTypeIdentifiers' in n['name']}
+        assert readers and readers.isdisjoint(reachable), 'The regression must exercise a missing Objective-C callback edge'
+    if args.conflicts == 'folded':
+        helpers = [n for n in functions.values() if n['name'] == 'Support.settled(_:)']
         assert len(helpers) == 1
         assert helpers[0]['stateAccesses'] == []
         assert helpers[0]['dynamicDeclarations'] == ['XCUIElement.frame'], helpers[0]
@@ -447,7 +487,7 @@ def check_replays(run, tool, conflicts, work, graph, verified):
             assert primary == compact(report['selectionScopes'][0]['report'])
             row[label] = primary
         reviewed, baseline = row['reviewed'], row['withoutRules']
-        if conflicts in ('lifetime', 'witness', 'application', 'folded'):
+        if conflicts in ('lifetime', 'witness', 'application', 'folded', 'protocol'):
             if case == 'ui':
                 assert compact(capture) == reviewed
             else:
@@ -457,7 +497,7 @@ def check_replays(run, tool, conflicts, work, graph, verified):
                 else:
                     reason = helper['retainedByRuntime'][other]
                     expected = {'lifetime': 'project deinitializer', 'witness': 'unverified protocol witness',
-                                'application': 'unverified runtime file inputs'}[conflicts]
+                                'application': 'unverified runtime file inputs', 'protocol': 'Foundation callback'}[conflicts]
                     assert expected in reason, helper
                 assert other not in helper['excludedFromFallback']
                 assert other in reviewed['reasons'][runtime] and other in reviewed['selected']
