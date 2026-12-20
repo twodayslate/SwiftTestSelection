@@ -105,6 +105,15 @@ extension SwiftTestingReview {
         let closure = current.runtimeInventory?.importedModules(from: [module])
         func owner(_ key: String) -> String { String(key.prefix { $0 != ":" }) }
         let keys = Set(current.sources.keys).union(source.base.keys).filter { closure?.contains(owner($0)) ?? true }
+        let modules = closure ?? Set(current.modules.values).union(keys.map(owner))
+        guard modules.allSatisfy({ !current.hasUninspectedSwiftInputs(in: $0) && current.unresolvedProductRoles?[$0] == nil }) else {
+            throw ImpactError("Uninspected runner inputs require complete runtime effect evidence")
+        }
+        for target in current.targets where current.modules[target.name].map(modules.contains) == true {
+            guard let module = current.modules[target.name], target.sourceFiles.allSatisfy({ path in
+                path.hasSuffix(".swift") && current.sources[module + ":" + path] != nil
+            }) else { throw ImpactError("Incomplete runner source inventory for " + target.name) }
+        }
         let revisions = [source.base, current.sources].map { $0.filter { keys.contains($0.key) } }
         var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: files.evidence.changedPaths,
             repositoryModules: Set(keys.map(owner)),
@@ -133,12 +142,28 @@ extension SwiftTestingReview {
                 throw ImpactError(reason)
             }
         }
+        lifetimeFailure = lifetimeFailure ?? XCTestCallbackIsolation.blocker(revisions: revisions.map { Array($0.values) })
+        let effects = XCTestRuntimeEffects(graph: graph, inputs: inputs, revisions: revisions, keys: Set(keys),
+            predicateSites: [:], codingSites: [:], expectationOwners: [:], noncopyingArrayModules: [])
         var conflicts: [String: String] = [:]
         for test in candidates.sorted() {
             // Runner imports do not cover the app's source or runtime inputs.
             // A reviewed UI state boundary cannot close an app launch here.
-            conflicts[test] = XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph, fileInputs: inputs,
-                                                                    perEntry: true) ?? lifetimeFailure
+            if let reason = XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph, fileInputs: inputs,
+                                                                   perEntry: true) ?? lifetimeFailure {
+                conflicts[test] = reason
+                continue
+            }
+            // A list of known callback hazards cannot establish SDK purity.
+            // Reuse the closed literal-entry proof for Testing's assertion
+            // machinery; every other entry needs positive runtime contracts.
+            if graph.swiftTestingEntryRoots?[test] != nil,
+               let (body, _, entry) = try? consumerBody(test, module: module, files: files),
+               SwiftTestingScopeSyntax.independent(body),
+               (try? SwiftTestingConsumerProof.verify(entry, test: test, graph: graph)) != nil {
+                continue
+            }
+            conflicts[test] = effects.blocker(for: test, perEntry: true)
         }
         return conflicts
     }

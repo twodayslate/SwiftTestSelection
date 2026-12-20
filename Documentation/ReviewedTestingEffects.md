@@ -158,6 +158,14 @@ callbacks and every generic assertion specialization. A custom or unverified
 comparison witness retains runtime uncertainty even when its body has no
 direct dependency edge from the assertion call.
 
+Passing those veto checks is not sufficient to exclude an entry. Its complete
+runtime closure must also have positive effect contracts for every SDK call,
+external reference and dynamic implementation. An unmodeled SDK method retains
+fallback even without a protocol operand or a known callback owner. Literal-only
+Swift Testing entries may instead use the existing complete source and compiler
+proof, including their suite construction. Runner input and XCTest reporting
+callback checks still apply before either proof can clear fallback.
+
 Foreign Objective-C calls carrying protocol existentials retain fallback:
 the SDK can enter a project implementation without a captured witness edge.
 Item-provider operations also retain fallback for callbacks held in their
@@ -205,6 +213,16 @@ event order and the intentional foreground wait failure. Those fault injections
 do not claim to measure worker reuse or simulate a device failure.
 
 ### Conflicting compiler evidence
+
+Use `--inherited-callback-conflicts` in a fresh directory for the
+[inherited SDK callback comparisons](ReviewedTestingEffectsInheritedConflicts.json).
+An XCTest calls `ValueTransformer.reverseTransformedValue`, whose inherited SDK
+implementation invokes a project `transformedValue` override that reads the
+changed source. The captured graph has the inherited call but no edge to that
+override. The positive runtime contract audit retains the XCTest in both primary
+and scoped reports; the independent literal-only Swift Testing entry keeps its
+verified exclusion. This variant builds and verifies products without executing
+the deliberately failing test.
 
 Use `--protocol-conflicts` in a fresh directory for the
 [Objective-C protocol comparisons](ReviewedTestingEffectsProtocolConflicts.json).

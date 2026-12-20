@@ -162,8 +162,10 @@ extension SwiftTestingReview {
         return (callback, implementation, consumers)
     }
 
-    private func consumerBody(_ test: String, module: String, files: TestingReviewFiles,
-                              allowMessageEdit: Bool = false) throws -> (CodeBlockSyntax, String, FunctionNode) {
+    /// Bind the source entry and its construction before either a scope or
+    /// helper review uses the closed literal-body proof.
+    func consumerBody(_ test: String, module: String, files: TestingReviewFiles,
+                      allowMessageEdit: Bool = false) throws -> (CodeBlockSyntax, String, FunctionNode) {
         let name = test.split(separator: "/").dropFirst().joined(separator: ".")
         let entries = (graph.swiftTestingEntryRoots?[test] ?? []).compactMap { graph.functions[$0] }.filter {
             $0.module == module && $0.name == name
