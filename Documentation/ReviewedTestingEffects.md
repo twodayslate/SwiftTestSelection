@@ -137,6 +137,17 @@ or an unverified external file API retains runtime uncertainty, even when the
 helper has no shared storage. Preference readers using `CFPreferences` share
 the same modeled state as `UserDefaults` readers.
 
+The helper review checks value lifetime evidence in both complete runner
+revisions. A project deinitializer or unmodeled SDK cleanup retains fallback
+because releasing an erased value can invoke code without a captured call edge.
+The reviewed Testing imports admit the standard `@Suite`, `@Test`, `#expect`,
+`#require` and `@MainActor` declarations while retaining the lifetime checks.
+Unknown macros, incomplete declaration inventories and unsupported imports
+prevent exclusion. The compiled audit also checks selectors, Foundation
+callbacks and every generic assertion specialization. A custom or unverified
+comparison witness retains runtime uncertainty even when its body has no
+direct dependency edge from the assertion call.
+
 ## Retained fixture
 
 ```sh
@@ -173,6 +184,19 @@ event order and the intentional foreground wait failure. Those fault injections
 do not claim to measure worker reuse or simulate a device failure.
 
 ### Conflicting compiler evidence
+
+Use `--lifetime-conflicts` in a fresh directory for the
+[destruction comparisons](ReviewedTestingEffectsLifetimeConflicts.json).
+An excluded XCTest releases an erased object whose deinitializer reads the
+changed source. The helper rule retains runtime uncertainty for all candidates
+because the runner has unverified destruction effects.
+
+Use `--witness-conflicts` in a separate directory for the
+[comparison witness controls](ReviewedTestingEffectsWitnessConflicts.json).
+`XCTAssertEqual` invokes a project `Equatable.==` that reads the changed source.
+The XCTest keeps runtime uncertainty while the independent Swift Testing entry
+still receives its verified exclusion. Both variants build and verify their
+products and matching selection scopes without executing the failing tests.
 
 Use `--input-conflicts` in a fresh work directory to check a source-file reader
 and a Core Foundation preferences reader against the helper threshold edit.

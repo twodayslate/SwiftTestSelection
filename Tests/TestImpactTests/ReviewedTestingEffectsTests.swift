@@ -228,7 +228,7 @@ func helperPreferencesReachCoreFoundationReaders(symbol: String) throws {
     graph.swiftTestingEntryRoots = ["swift": ["entry"], "separate": ["independent"]]
     func blocker(_ test: String) -> String? {
         XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph, fileInputs: inputs,
-                                               reviewedApplicationEffects: true, sourceFilesOnly: true)
+                                               reviewedApplicationEffects: true, perEntry: true)
     }
     #expect(blocker("swift")?.contains("source files") == true)
     #expect(blocker("xctest")?.contains("source files") == true)
@@ -237,6 +237,68 @@ func helperPreferencesReachCoreFoundationReaders(symbol: String) throws {
     graph.functions["assertion"]?.compilerReferences = []
     #expect(blocker("swift") == nil)
     #expect(blocker("xctest") == nil)
+}
+
+@Test func testingRunnerLifetimeReviewRejectsDestructorsAndUnknownExpansions() {
+    let declarations = """
+    import Testing
+    import XCUIAutomation
+    @Suite struct Cases {
+        @MainActor @Test func test() { #expect(true) }
+    }
+    """
+    func blocker(_ extra: String) -> String? {
+        let source = SwiftSourceSnapshot.parse(declarations + extra, path: "Tests.swift", module: "UI")
+        return XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: source, path: "UI:Tests.swift",
+                                                                        reviewedTestingImports: true)
+    }
+    #expect(blocker("") == nil)
+    #expect(blocker("\nfinal class Erased { deinit {} }")?.contains("project deinitializer") == true)
+    for extra in ["\n@GenerateMembers struct Other {}", "\nfunc hidden() { #unknown() }", "\nimport CustomSupport",
+                  "\n@attached(peer, names: arbitrary) macro Test() = #externalMacro(module: \"Other\", type: \"Test\")",
+                  "\nvar cache: NSCache<AnyObject, AnyObject>?", "\nvar owner: UIView?", "\nvar handle: FileHandle?"] {
+        #expect(blocker(extra) != nil, "\(extra)")
+    }
+    var legacy = SwiftSourceSnapshot.parse(declarations, path: "Tests.swift", module: "UI")
+    legacy.helperDeclarationIssues = nil
+    #expect(XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: legacy, path: "UI:Tests.swift",
+                                                                   reviewedTestingImports: true) != nil)
+    legacy = .parse(declarations, path: "Tests.swift", module: "UI")
+    for index in legacy.units.indices { legacy.units[index].receiverUnsupportedImports = nil }
+    #expect(!XCTestSourceFileAccess.RunnerInputs.supportsTestingImports(in: legacy))
+}
+
+@Test func perEntryRuntimeAuditRequiresEveryComparisonWitness() throws {
+    let path = "Tests.swift", key = "UI:" + path
+    let equal = "$s6XCTest14XCTAssertEqual___4file4lineyxyKXK_xyKXKSSyXKs12StaticStringVSutSQRzlF"
+    let source = SwiftSourceSnapshot.parse("import Testing\nimport XCTest\n@Test func test() {}", path: path, module: "UI")
+    let revisions = [[key: source], [key: source]]
+    var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: [path], repositoryModules: ["UI"],
+        formattingExtensions: XCTestSourceFileAccess.RunnerInputs.formattingExtensionTypes(in: revisions, runnerKeys: [key],
+                                                                                          reviewedWitnessImports: true),
+        sourceRevisions: revisions, reviewedWitnessImports: true, runtimeModules: ["UI"])
+    try #require(inputs.record(base: source, head: source, path: path, module: "UI") == nil)
+    var entry = consumerNode("entry", refs: [equal])
+    entry.module = "UI"
+    entry.regions = [.init(path: path, startLine: 3, endLine: 3)]
+    entry.fileOperandCallees = []
+    var graph = DependencyGraph(functions: [entry.id: entry], tests: ["test": [entry.id]])
+    graph.swiftTestingEntryRoots = ["test": [entry.id]]
+    graph.compilerImplicitImports = ["UI": []]
+    func blocker(_ calls: Set<String>?) -> String? {
+        graph.functions[entry.id]?.receiverGenericCalls = calls
+        return XCTestSelectorDispatch.compilerBlocker(for: "test", graph: graph, fileInputs: inputs, perEntry: true)
+    }
+    #expect(blocker([equal + "\tInt"]) == nil)
+    for type in ["SourceEquality", "Array<SourceEquality>", "Any"] {
+        #expect(blocker([equal + "\tInt", equal + "\t" + type])?.contains("unverified protocol witness") == true)
+    }
+    #expect(blocker(nil)?.contains("unverified protocol witness") == true)
+    #expect(blocker([])?.contains("unverified protocol witness") == true)
+    graph.functions[entry.id]?.compilerReferences = []
+    graph.functions[entry.id]?.dependencies = []
+    graph.functions[entry.id]?.dynamicDeclarations = ["NSObject.value"]
+    #expect(blocker([])?.contains("key-value coding") == true)
 }
 
 @Test func helperPasteboardWritesReachReadersInsideAssertions() throws {

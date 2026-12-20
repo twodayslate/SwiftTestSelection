@@ -88,12 +88,11 @@
         ],
         "helpers": [
           {
-            "excludedFromFallback": [
-              "CheckoutUITests/Journeys/independent()"
-            ],
+            "excludedFromFallback": [],
             "fallbackCode": "head_only_runtime_uncertainty",
-            "reason": "Polling geometry can change a tap in the two listed journeys. Only the listed readers can observe that interaction.",
+            "reason": "Unverified runner imports for value and witness effects in CheckoutUITests:CheckoutUITests/CheckoutUITests.swift",
             "retainedByRuntime": {
+              "CheckoutUITests/Journeys/independent()": "Unverified runner imports for value and witness effects in CheckoutUITests:CheckoutUITests/CheckoutUITests.swift",
               "CheckoutUITests/Other/testFile()": "Compiled exclusion can observe source files through Other.testFile()",
               "CheckoutUITests/Other/testUnrelated()": "Compiled access to shared helper state UserDefaults in CheckoutUITests/Other/testUnrelated()"
             },
@@ -127,10 +126,11 @@
               "swiftTestingRuntime": true,
               "target": "CheckoutUITests"
             },
-            "status": "applied"
+            "status": "unproven"
           }
         ],
         "observers": [
+          "CheckoutUITests/Journeys/independent()",
           "CheckoutUITests/Journeys/observer()",
           "CheckoutUITests/Journeys/owner()",
           "CheckoutUITests/Other/testFile()",
@@ -140,6 +140,7 @@
           "head_only_runtime_uncertainty": [
             "CheckoutUITests/Inherited/direct()",
             "CheckoutUITests/Inherited/indirect()",
+            "CheckoutUITests/Journeys/independent()",
             "CheckoutUITests/Journeys/observer()",
             "CheckoutUITests/Journeys/owner()",
             "CheckoutUITests/Other/testFile()",

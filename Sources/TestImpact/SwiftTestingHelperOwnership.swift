@@ -97,8 +97,8 @@ extension SwiftTestingReview {
         }
     }
 
-    /// The scope policy bounds application state, but an excluded entry can
-    /// also inspect the edited checkout through a source path or file API.
+    /// The scope policy bounds application state. Source readers, implicit
+    /// destruction and runtime dispatch also need independent evidence.
     private func sourceInputConflicts(excluding candidates: Set<String>, module: String,
                                       files: TestingReviewFiles) throws -> [String: String] {
         guard !candidates.isEmpty else { return [:] }
@@ -108,8 +108,10 @@ extension SwiftTestingReview {
         let revisions = [source.base, current.sources].map { $0.filter { keys.contains($0.key) } }
         var inputs = XCTestSourceFileAccess.RunnerInputs(changedPaths: files.evidence.changedPaths,
             repositoryModules: Set(keys.map(owner)),
-            formattingExtensions: XCTestSourceFileAccess.RunnerInputs.formattingExtensionTypes(in: revisions, runnerKeys: keys),
-            sourceRevisions: revisions, runtimeModules: closure)
+            formattingExtensions: XCTestSourceFileAccess.RunnerInputs.formattingExtensionTypes(in: revisions, runnerKeys: keys,
+                                                                                          reviewedWitnessImports: true),
+            sourceRevisions: revisions, reviewedWitnessImports: true, runtimeModules: closure)
+        var lifetimeFailure: String?
         for key in keys.sorted() {
             let path = String(key.dropFirst(owner(key).count + 1))
             guard let head = current.sources[key], files.evidence.regularSourcePaths.contains(path),
@@ -118,6 +120,13 @@ extension SwiftTestingReview {
                   source.base[key] != nil || files.evidence.addedOnlySourcePaths.contains(path) else {
                 throw ImpactError("Missing runner source input evidence for " + key)
             }
+            for revision in revisions {
+                guard let snapshot = revision[key] else { continue }
+                let reason = XCTestSourceFileAccess.RunnerInputs.supportsTestingImports(in: snapshot)
+                    ? XCTestSourceFileAccess.RunnerInputs.valueLifetimeBlocker(in: snapshot, path: key, reviewedTestingImports: true)
+                    : "Unverified runner imports for value and witness effects in " + key
+                if lifetimeFailure == nil { lifetimeFailure = reason }
+            }
             if let reason = inputs.record(base: source.base[key], head: head, path: path, graph: graph, module: owner(key)) {
                 throw ImpactError(reason)
             }
@@ -125,7 +134,7 @@ extension SwiftTestingReview {
         var conflicts: [String: String] = [:]
         for test in candidates.sorted() {
             conflicts[test] = XCTestSelectorDispatch.compilerBlocker(for: test, graph: graph, fileInputs: inputs,
-                                                                    reviewedApplicationEffects: true, sourceFilesOnly: true)
+                                                                    reviewedApplicationEffects: true, perEntry: true) ?? lifetimeFailure
         }
         return conflicts
     }

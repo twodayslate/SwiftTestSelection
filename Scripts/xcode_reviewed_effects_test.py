@@ -189,6 +189,39 @@ extension TaskLocal where Value == CaseStore? {
 ''')
 
 
+def inject_lifetime_conflicts(app):
+    ui = app / UI
+    ui.write_text(ui.read_text().replace('func testUnrelated() { XCTAssertEqual(fixtureValue, 0) }', '''func testUnrelated() {
+        XCTAssertEqual(fixtureValue, 0)
+        let erased: AnyObject = SourceProbe()
+        withExtendedLifetime(erased) {}
+    }''') + '''
+private final class SourceProbe {
+    deinit {
+        if let source = try? String(contentsOfFile: #filePath, encoding: .utf8),
+           !source.contains("frame.width > " + "0.6") {
+            XCTFail("Deinitializer observed the helper edit")
+        }
+    }
+}
+''')
+
+
+def inject_witness_conflicts(app):
+    ui = app / UI
+    ui.write_text(ui.read_text().replace('func testUnrelated() { XCTAssertEqual(fixtureValue, 0) }', '''func testUnrelated() {
+        XCTAssertEqual(fixtureValue, 0)
+        XCTAssertEqual(SourceEquality(), SourceEquality())
+    }''') + '''
+private struct SourceEquality: Equatable {
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        let source = (try? String(contentsOfFile: #filePath, encoding: .utf8)) ?? ""
+        return source.contains("frame.width > " + "0.6")
+    }
+}
+''')
+
+
 def lifecycle(work):
     package = work / 'lifecycle'
     tests = package / 'Tests/Lifecycle'
@@ -219,6 +252,10 @@ def main():
                        help='Check source-file and Core Foundation preference readers without running tests')
     flags.add_argument('--task-local-conflicts', dest='conflicts', action='store_const', const='taskLocal',
                        help='Check a project TaskLocal constructor overload without running tests')
+    flags.add_argument('--lifetime-conflicts', dest='conflicts', action='store_const', const='lifetime',
+                       help='Check a source-reading deinitializer without running tests')
+    flags.add_argument('--witness-conflicts', dest='conflicts', action='store_const', const='witness',
+                       help='Check a source-reading comparison witness without running tests')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     tool = args.tool.resolve(strict=True)
@@ -247,6 +284,10 @@ def main():
             inject_input_conflicts(app)
         elif args.conflicts == 'taskLocal':
             inject_task_local_conflicts(app)
+        elif args.conflicts == 'lifetime':
+            inject_lifetime_conflicts(app)
+        elif args.conflicts == 'witness':
+            inject_witness_conflicts(app)
         elif args.conflicts:
             inject_conflicts(app)
         variants = {
@@ -281,6 +322,8 @@ def main():
     if (('UIPasteboard.general.string' in ui) != (args.conflicts == 'runtime') or
             ('UserDefaults.standard.set(result' in ui) != (args.conflicts in ('scopes', 'inputs')) or
             ('CFPreferencesCopyAppValue' in ui) != (args.conflicts == 'inputs') or
+            ('private final class SourceProbe' in ui) != (args.conflicts == 'lifetime') or
+            ('private struct SourceEquality' in ui) != (args.conflicts == 'witness') or
             ('convenience init(forwarding' in (app / 'UnitTests/ProductionTests.swift').read_text()) != (args.conflicts == 'taskLocal') or
             ('fixtureValue = result' in ui) != (args.conflicts == 'consumers')):
         parser.error('Use a different --work directory for each fixture variant')
@@ -357,6 +400,25 @@ def check_replays(run, tool, conflicts, work, graph, verified):
             assert primary == compact(report['selectionScopes'][0]['report'])
             row[label] = primary
         reviewed, baseline = row['reviewed'], row['withoutRules']
+        if conflicts in ('lifetime', 'witness'):
+            if case == 'ui':
+                assert compact(capture) == reviewed
+            else:
+                helper = reviewed['helpers'][0]
+                reason = helper['retainedByRuntime'][other]
+                expected = 'project deinitializer' if conflicts == 'lifetime' else 'unverified protocol witness'
+                assert expected in reason, helper
+                assert other not in helper['excludedFromFallback']
+                assert other in reviewed['reasons'][runtime] and other in reviewed['selected']
+                if conflicts == 'lifetime':
+                    assert helper['status'] == 'unproven' and not helper['excludedFromFallback']
+                else:
+                    assert helper['status'] == 'applied' and independent in helper['excludedFromFallback']
+                assert reviewed['selected'] == baseline['selected'] == all_ids
+                assert reviewed['dependencies'] == callers
+            ledger['comparisons'][case] = row
+            print(case, 'retained', len(reviewed['selected']), flush=True)
+            continue
         if conflicts in ('inputs', 'taskLocal'):
             decisions = {d['effect']: d for d in reviewed['decisions']}
             assert decisions['discovery']['status'] == 'applied'
