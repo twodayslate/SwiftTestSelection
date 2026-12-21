@@ -4,7 +4,8 @@ import Foundation
 import Testing
 @testable import TestImpact
 
-@Test func hostlessDiscoveryFollowsTransitiveRetainedFrameworks() throws {
+@Test(arguments: [false, true])
+func hostlessDiscoveryFollowsTransitiveRetainedFrameworks(versioned: Bool) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
     let products = root.appendingPathComponent("Products"), packages = products.appendingPathComponent("PackageFrameworks")
     try FileManager.default.createDirectory(at: packages, withIntermediateDirectories: true)
@@ -17,12 +18,16 @@ import Testing
     let plugins = URL(fileURLWithPath: compiler).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib/swift/host/plugins/testing").path
     let flags = ["-plugin-path", plugins, "-parse-as-library", "-g", "-Onone", "-F", platform + "/Developer/Library/Frameworks", "-I", platform + "/Developer/usr/lib",
                  "-L", platform + "/Developer/usr/lib", "-I", root.path, "-F", packages.path]
+    let binaryPrefix = versioned ? "Versions/A/" : ""
     func framework(_ name: String, source: String, extra: [String] = []) throws {
         let file = root.appendingPathComponent(name + ".swift"), directory = packages.appendingPathComponent(name + ".framework")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: directory.appendingPathComponent(binaryPrefix), withIntermediateDirectories: true)
+        if versioned, !FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).path) {
+            try FileManager.default.createSymbolicLink(atPath: directory.appendingPathComponent(name).path, withDestinationPath: binaryPrefix + name)
+        }
         try Data(source.utf8).write(to: file)
         _ = try query(["swiftc"] + flags + ["-module-name", name, "-emit-library", "-emit-module", "-emit-module-path", root.appendingPathComponent(name + ".swiftmodule").path,
-            "-Xlinker", "-install_name", "-Xlinker", "@rpath/" + name + ".framework/" + name, file.path, "-o", directory.appendingPathComponent(name).path] + extra)
+            "-Xlinker", "-install_name", "-Xlinker", "@rpath/" + name + ".framework/" + binaryPrefix + name, file.path, "-o", directory.appendingPathComponent(binaryPrefix + name).path] + extra)
     }
     try framework("Leaf", source: "import Testing\npublic func leaf() -> Int { 3 }\n@Test func packageRegistration() {}")
     try framework("Middle", source: "import Leaf\npublic func middle() -> Int { leaf() }", extra: ["-framework", "Leaf"])
@@ -63,12 +68,12 @@ import Testing
     // It must not hide an invalid image reached through the actual rpath.
     let originalImage = try Data(contentsOf: image)
     _ = try query(["install_name_tool", "-delete_rpath", packages.path, image.path])
-    try Data().write(to: embedded.appendingPathComponent("Middle"))
+    try Data().write(to: embedded.appendingPathComponent(binaryPrefix + "Middle"))
     try FileManager.default.createDirectory(at: products.appendingPathComponent("Empty"), withIntermediateDirectories: false)
     var libraryPathFailure = ""
     #expect(try capture(["DYLD_FRAMEWORK_PATH": "__TESTROOT__/Empty"], copies: copyMap,
         failures: { _, value in libraryPathFailure = value }) == [:])
-    #expect(libraryPathFailure.contains("Middle.framework/Middle"))
+    #expect(libraryPathFailure.contains("Middle.framework/" + binaryPrefix + "Middle"))
     try originalImage.write(to: image)
     try FileManager.default.removeItem(at: embedded)
     #expect(try capture(hosted: true) == [:])
@@ -92,11 +97,11 @@ import Testing
     try FileManager.default.copyItem(at: packages.appendingPathComponent("Middle.framework"), to: second.appendingPathComponent("Middle.framework"))
     #expect(try capture(["DYLD_FRAMEWORK_PATH": "__TESTROOT__/Other:__TESTROOT__/PackageFrameworks"], failures: { _, value in failure = value }) == [:])
     #expect(failure.contains("ambiguous") && failure.contains("Middle.framework"))
-    let leaf = packages.appendingPathComponent("Leaf.framework/Leaf")
+    let leaf = packages.appendingPathComponent("Leaf.framework/" + binaryPrefix + "Leaf")
     let original = try Data(contentsOf: leaf)
     try Data().write(to: leaf)
     #expect(try capture(failures: { _, value in failure = value }) == [:])
-    #expect(failure.contains("Leaf.framework/Leaf"))
+    #expect(failure.contains("Leaf.framework/" + binaryPrefix + "Leaf"))
     try FileManager.default.removeItem(at: leaf)
     #expect(try capture() == [:])
     let outside = root.appendingPathComponent("OutsideLeaf")
@@ -104,7 +109,7 @@ import Testing
     try FileManager.default.createSymbolicLink(at: leaf, withDestinationURL: outside)
     #expect(try capture() == [:])
     try FileManager.default.removeItem(at: leaf)
-    try Data(contentsOf: packages.appendingPathComponent("Middle.framework/Middle")).write(to: leaf)
+    try Data(contentsOf: packages.appendingPathComponent("Middle.framework/" + binaryPrefix + "Middle")).write(to: leaf)
     #expect(try capture(failures: { _, value in failure = value }) == [:])
     #expect(failure.contains("install name"))
     try original.write(to: leaf)
@@ -121,7 +126,7 @@ import Testing
     _ = try query(["clang", "-c", startup.path, "-o", object.path])
     try framework("Leaf", source: "public func leaf() -> Int { 3 }", extra: [object.path])
     #expect(try capture(failures: { _, value in failure = value }) == [:])
-    #expect(failure.contains("startup") && failure.contains("Leaf.framework/Leaf"))
+    #expect(failure.contains("startup") && failure.contains("Leaf.framework/" + binaryPrefix + "Leaf"))
     try Data("""
         #include <unistd.h>
         static pid_t replacement(void) { return 1; }
@@ -133,7 +138,7 @@ import Testing
     _ = try query(["clang", "-c", startup.path, "-o", object.path])
     try framework("Leaf", source: "public func leaf() -> Int { 3 }", extra: [object.path])
     #expect(try capture(failures: { _, value in failure = value }) == [:])
-    #expect(failure.contains("startup") && failure.contains("Leaf.framework/Leaf"))
+    #expect(failure.contains("startup") && failure.contains("Leaf.framework/" + binaryPrefix + "Leaf"))
     try framework("Leaf", source: "import Darwin\npublic func leaf() -> Int { _ = dlopen(\"plugin.dylib\", RTLD_NOW); return 3 }")
     #expect(try capture(failures: { _, value in failure = value }) == [:])
     #expect(failure.contains("dynamic loading"))

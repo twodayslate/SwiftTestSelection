@@ -62,6 +62,15 @@ final class LinkedTestingImageClosure {
         return XcodeResourceInputs.path(url.resolvingSymlinksInPath().path, relativeTo: "")?.hasPrefix(root + "/") == true
     }
 
+    /// XCBuild copy commands name the framework directory, including when its
+    /// binary lives under Versions/A rather than at the framework root.
+    private func frameworkRoot(of image: URL) -> String? {
+        var directory = image.deletingLastPathComponent()
+        while directory.pathExtension != "framework", directory.path != "/" { directory.deleteLastPathComponent() }
+        guard directory.pathExtension == "framework" else { return nil }
+        return XcodeResourceInputs.path(directory.path, relativeTo: "")
+    }
+
     private func frameworkNames(at image: URL, layout: String) -> Set<String>? {
         let platforms = ["1": ("macosx", "MacOSX"), "7": ("iphonesimulator", "iPhoneSimulator"),
                          "8": ("appletvsimulator", "AppleTVSimulator"), "9": ("watchsimulator", "WatchSimulator"),
@@ -203,9 +212,7 @@ final class LinkedTestingImageClosure {
             return fail("Mismatched framework install name in " + image.path)
         }
         if expectedInstallName != nil {
-            var framework = directory
-            while framework.pathExtension != "framework", framework.path != "/" { framework.deleteLastPathComponent() }
-            guard framework.pathExtension == "framework", let path = XcodeResourceInputs.path(framework.path, relativeTo: "") else {
+            guard let path = frameworkRoot(of: image) else {
                 return fail("Unsupported framework layout: " + image.path)
             }
             reachedFrameworks.insert(path)
@@ -239,10 +246,9 @@ final class LinkedTestingImageClosure {
             let child: URL
             if let override = overrides.first {
                 child = override
-                let source = XcodeResourceInputs.path(override.deletingLastPathComponent().path, relativeTo: "")
+                guard let source = frameworkRoot(of: override) else { return fail("Unsupported framework layout: " + override.path) }
                 for other in linked where other != child {
-                    let destination = XcodeResourceInputs.path(other.deletingLastPathComponent().path, relativeTo: "")!
-                    guard frameworkCopies[destination] == source else {
+                    guard let destination = frameworkRoot(of: other), frameworkCopies[destination] == source else {
                         return fail("Unverified shadowing framework load " + load + " in " + image.path)
                     }
                 }

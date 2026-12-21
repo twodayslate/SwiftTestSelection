@@ -32,7 +32,8 @@ platform load and retains fallback.
 XCBuild normally copies package frameworks into the test bundle before signing
 them. An authenticated copy command explains an otherwise duplicate framework
 location when the environment resolves to the original package product. An
-unrelated copy does not receive this exemption. Repeated test-plan configurations
+unrelated copy does not receive this exemption. Copy provenance uses framework
+roots for both flat binaries and `Versions/A` binaries. Repeated test-plan configurations
 are checked independently; an unresolved configuration keeps the target open.
 
 Reports preserve the first rejected resource task and input or option. The
@@ -57,8 +58,9 @@ The script creates two local dynamic packages and a Git-pinned macro package
 with SwiftSyntax 600.0.1. It captures one retained head, checks resource coverage
 and hostless discovery, compares ordinary selection with saved-graph selection,
 verifies the products, rejects a changed framework and executes the selected
-Swift Testing function. It asserts the xcresult test count to detect an empty
-successful run.
+Swift Testing function. It requires the expected single selected ID, derives the
+execution filter from that selection and checks the xcresult count. Empty or
+unexpected selections fail before any tool execution.
 
 Validated on Xcode 27.3 (27C47), iOS Simulator 26.2: the fixture has complete
 resource coverage and a verified process containing UnitTests, Middle, Leaf and

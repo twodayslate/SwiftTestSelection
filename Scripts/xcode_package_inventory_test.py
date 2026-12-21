@@ -134,6 +134,8 @@ def validate(tool, options, work, app, revision, output_path, destination):
     retained = work / 'retained'
     report = work / 'capture.json'
     capture = json.loads(report.read_text())
+    selected = capture.get('selectedTests')
+    assert selected == ['UnitTests/packageValue()'], f'Unexpected fixture selection: {selected}'
     audit = json.loads(run(tool, 'runtime-audit', '--graph', retained / 'head-graph.json', cwd=app))
     (work / 'audit.json').write_text(json.dumps(audit, indent=2))
     process = audit['processes']['UnitTests']
@@ -164,12 +166,12 @@ def validate(tool, options, work, app, revision, output_path, destination):
     result = Path(tempfile.mkdtemp(prefix='execution-', dir=work)) / 'tests.xcresult'
     xctestrun = next((retained / 'DerivedData/Build/Products').glob('*.xctestrun'))
     output = run('xcodebuild', 'test-without-building', '-xctestrun', xctestrun, '-destination', destination,
-                 '-only-testing:UnitTests/packageValue()', '-resultBundlePath', result, cwd=app)
+                 *(f'-only-testing:{test}' for test in selected), '-resultBundlePath', result, cwd=app)
     (work / 'execution.log').write_text(output)
     summary = json.loads(run('xcrun', 'xcresulttool', 'get', 'test-results', 'summary', '--path', result, '--format', 'json', cwd=app))
-    assert summary['passedTests'] == 1 and summary['failedTests'] == 0, summary
+    assert summary['passedTests'] == len(selected) and summary['failedTests'] == 0, summary
     output_path.write_text(json.dumps(dict(macroRevision=revision, process=process, savedReplayAgrees=True,
-        productsVerified=True, changedProductRejected=True, resourceCoverage=resources['resourceCoverage'], passedTests=summary['passedTests'], retained=str(retained)), indent=2))
+        productsVerified=True, changedProductRejected=True, resourceCoverage=resources['resourceCoverage'], selectedTests=selected, passedTests=summary['passedTests'], retained=str(retained)), indent=2))
 
 
 if __name__ == '__main__':
