@@ -62,7 +62,22 @@ def main():
         fresh = json.loads(report.read_text())
         saved = json.loads(run(tool, 'select', *options, '--base', 'HEAD~1', '--head', 'HEAD', '--head-only', '--head-graph', graph, '--format', 'json'))
         assert saved['selectedTests'] == fresh['selectedTests'], (name, saved, fresh)
-        verified = json.loads(run(tool, 'verify-build', *options, '--report', report, '--head-graph', graph))
+        verify = [tool, 'verify-build', *options, '--report', report, '--head-graph', graph]
+        verified = json.loads(run(*verify))
+        assert verified['selectedTests'] == fresh['selectedTests']
+        if name == 'yes-control':
+            # The final execution check must authenticate the CAS even though
+            # verify-build does not reconstruct the selection-time inventory.
+            store = retained / 'DerivedData/CompilationCache.noindex/builtin'
+            withheld = store.with_name('withheld-builtin')
+            assert store.is_dir() and not withheld.exists()
+            store.rename(withheld)
+            try:
+                rejected = subprocess.run(verify, cwd=app, text=True, capture_output=True)
+                assert rejected.returncode and 'Missing or redirected compiler CAS' in rejected.stderr, rejected
+            finally:
+                withheld.rename(store)
+            assert json.loads(run(*verify)) == verified
         audit = json.loads(run(tool, 'runtime-audit', '--graph', graph))
         (folder / 'audit.json').write_text(json.dumps(audit, indent=2))
         (folder / 'verified.json').write_text(json.dumps(verified, indent=2))

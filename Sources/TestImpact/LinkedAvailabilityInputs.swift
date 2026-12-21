@@ -58,7 +58,7 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
 
     /// Verify the exception and identify the SDK symbols that no product image
     /// may replace, including names resolved indirectly by the runtime itself.
-    func protectedSymbols(image: URL) throws -> Set<String> {
+    func protectedSymbols(image: URL, directFrameworks: Set<String> = []) throws -> Set<String> {
         func reject(_ reason: String) -> ImpactError { ImpactError("Availability runtime proof: " + reason) }
         if let failure { throw reject("capture omitted image: " + failure) }
         guard arguments.first?.hasSuffix("/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang") == true,
@@ -160,11 +160,14 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
         for value in objects.values.sorted() {
             if value == "linker synthesized" || value.hasPrefix("/usr/lib/") || value.hasPrefix("/System/Library/") || value.hasSuffix(".tbd") { continue }
             let path = resolvedObject(value)
-            guard checked.insert(path).inserted else { continue }
-            // These sealed Xcode test libraries are dynamic dependencies. Their
-            // loader identities are independently checked by the image closure.
+            // The loader verifies the selected platform images and recursively
+            // inspects direct framework loads. The map entry must be the same
+            // sealed binary, never a name match or a member of a static archive.
             if platformImages.contains(path) { continue }
+            if value == path, let identity = XcodeResourceInputs.path(path, relativeTo: ""),
+               directFrameworks.contains(identity) { continue }
             guard path.hasSuffix(".o") || path.hasSuffix(".a") else { throw reject("unsupported code input " + value) }
+            guard checked.insert(path).inserted else { continue }
             let symbols = try CommandRunner.run("xcrun", ["nm", "-arch", "arm64", "-A", "-m", path], at: image.deletingLastPathComponent()).text
             guard !symbols.isEmpty else { throw reject("missing object symbol inventory " + value) }
             objectSymbols.append(symbols)
