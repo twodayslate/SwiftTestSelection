@@ -99,6 +99,18 @@ import Testing
     try framework("Leaf", source: "public func leaf() -> Int { 3 }", extra: [object.path])
     #expect(try capture(failures: { _, value in failure = value }) == [:])
     #expect(failure.contains("startup") && failure.contains("Leaf.framework/Leaf"))
+    try Data("""
+        #include <unistd.h>
+        static pid_t replacement(void) { return 1; }
+        __attribute__((used, section("__DATA,__interpose")))
+        static const struct { const void *replacement, *original; } hooks[] = {
+            { (const void *)replacement, (const void *)getpid }
+        };
+        """.utf8).write(to: startup)
+    _ = try query(["clang", "-c", startup.path, "-o", object.path])
+    try framework("Leaf", source: "public func leaf() -> Int { 3 }", extra: [object.path])
+    #expect(try capture(failures: { _, value in failure = value }) == [:])
+    #expect(failure.contains("startup") && failure.contains("Leaf.framework/Leaf"))
     try framework("Leaf", source: "import Darwin\npublic func leaf() -> Int { _ = dlopen(\"plugin.dylib\", RTLD_NOW); return 3 }")
     #expect(try capture(failures: { _, value in failure = value }) == [:])
     #expect(failure.contains("dynamic loading"))

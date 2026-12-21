@@ -19,7 +19,7 @@ The hostless image inventory resolves package frameworks from the retained loade
 search environment and Mach-O rpaths. Each reachable image undergoes registration,
 Objective-C discovery and eager startup checks. SDK framework names cannot be
 replaced through retained search paths. Conflicting overrides, unsupported loads,
-external or symlinked products, initializer sections, categories and dynamic
+external or symlinked products, initializer/interposition sections, categories and dynamic
 loading imports retain fallback. Ordinary `.o`, resource bundles and app
 extensions in the products directory do not themselves load into the test agent.
 App-hosted and UI processes retain their existing startup fallback.
@@ -65,7 +65,7 @@ the unchanged retained capture without another build.
 `hostlessDiscoveryFollowsTransitiveRetainedFrameworks` additionally links a test
 registration in a transitive framework. It checks extra registrations, absent and
 malformed images, incorrect install names, external symlinks, ambiguous overrides,
-SDK shadowing, unsupported injection, versioned search paths, constructors and
+SDK shadowing, unsupported injection, versioned search paths, constructors, interposition and
 `dlopen`. `iOSResourceInventoryAuthenticatesMacOSMacroSDKAndDriverOptions` checks
 host authentication, exact option forms, unknown SDKs and dependency tampering.
 

@@ -234,7 +234,7 @@ enum LinkedTestingRecords {
         for (index, field) in fields.enumerated() {
             problem = "Unsupported startup section or load command: " + field.joined(separator: " ")
             if field == ["cmd", "LC_ROUTINES_64"] || field == ["sectname", "__objc_nlclslist"] ||
-                field == ["sectname", "__objc_nlcatlist"] { return nil }
+                field == ["sectname", "__objc_nlcatlist"] || field == ["sectname", "__interpose"] { return nil }
             // A category can replace a framework discovery hook on an existing class.
             if field.first == "sectname", field.last?.hasPrefix("__objc_catlist") == true { return nil }
             if field.first == "sectname", field.last?.hasPrefix("__objc_classlist") == true {
@@ -243,8 +243,9 @@ enum LinkedTestingRecords {
                       size % 8 == 0 else { return nil }
                 classCount = size / 8
             }
-            // Mach-O section type (low byte): S_MOD_INIT_FUNC_POINTERS or S_INIT_FUNC_OFFSETS.
-            if let flags = hexField(field, name: "flags"), [0x09, 0x16].contains(flags & 0xff) { return nil }
+            // Mach-O section types (low byte): module/thread initializers,
+            // dyld interposition, or initializer offsets can alter discovery.
+            if let flags = hexField(field, name: "flags"), [0x09, 0x0d, 0x15, 0x16].contains(flags & 0xff) { return nil }
         }
         var inventory = Inventory()
         if classCount > 0 {
