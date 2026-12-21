@@ -83,6 +83,7 @@ else: sys.exit('Unexpected Xcode command')
     print('PASS empty delimiters are accepted and trailing help tokens are forwarded')
     for invalid in [['--xcodebuild-arg'], ['--xcodebuild-arg='], ['--xcodebuild-arg', '-derivedDataPath'],
                     ['--xcodebuild-arg', 'OTHER_SWIFT_FLAGS=-O'], ['--xcodebuild-arg', 'clean'],
+                    ['--xcodebuild-arg=LD_GENERATE_MAP_FILE=NO'], ['--', 'LD_GENERATE_MAP_FILE=NO'],
                     ['--', '-derivedDataPath'], ['--', 'OTHER_SWIFT_FLAGS=-O'], ['--', 'clean'], ['--', '--']]:
         calls.write_text('')
         result = subprocess.run([str(tool), 'select', *common, '--base', 'HEAD', *invalid],

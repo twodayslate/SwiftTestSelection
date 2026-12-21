@@ -49,6 +49,13 @@ import Testing
     let incomplete = try load()
     #expect(incomplete.modules.isEmpty)
     #expect(incomplete.diagnostics.contains { $0.contains("replaying") })
+    // A later package snapshot cannot replace the compiler job's original bytes.
+    let originalSource = try Data(contentsOf: source)
+    try Data("func changed() {}".utf8).write(to: source)
+    seal["packageClangInputs"] = ["files": [source.path: try ArtifactFiles.digest(source)], "failures": [:]]
+    #expect(throws: ImpactError.self) { try load() }
+    try originalSource.write(to: source)
+    seal.removeValue(forKey: "packageClangInputs")
     var partialCAS = record
     partialCAS["compiler"] = "/usr/bin/swiftc"
     partialCAS["arguments"] = ["-module-name", "M", "-g", "-Onone", "-cache-compile-job",

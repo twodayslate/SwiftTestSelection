@@ -15,7 +15,7 @@ package enum XcodebuildArguments {
         "-toolchain", "-sdk", "-onlyUsePackageVersionsFromResolvedFile", "--"
     ]
     static let reservedSettings: Set<String> = [
-        "OTHER_SWIFT_FLAGS", "MTL_COMPILER_FLAGS", "SWIFT_EXEC", "SWIFT_DRIVER_SWIFT_FRONTEND_EXEC",
+        "OTHER_SWIFT_FLAGS", "MTL_COMPILER_FLAGS", "LD_GENERATE_MAP_FILE", "SWIFT_EXEC", "SWIFT_DRIVER_SWIFT_FRONTEND_EXEC",
         "DEVELOPER_DIR", "TOOLCHAINS", "SDKROOT", "SYMROOT", "OBJROOT", "BUILD_DIR", "BUILD_ROOT", "CONFIGURATION_BUILD_DIR", "CONFIGURATION_TEMP_DIR"
     ]
 

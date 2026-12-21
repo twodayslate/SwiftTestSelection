@@ -1,0 +1,204 @@
+{
+  "schemaVersion": 1,
+  "date": "2026-12-21",
+  "environment": {
+    "xcode": "27.3 (27C47)",
+    "swift": "6.4.4",
+    "simulator": "iOS 26.2",
+    "architecture": "arm64"
+  },
+  "availabilityControls": {
+    "status": "passed",
+    "results": {
+      "control": {
+        "selectedTests": [
+          "CheckoutUITests/Inherited/direct()",
+          "CheckoutUITests/Inherited/indirect()",
+          "CheckoutUITests/Journeys/independent()",
+          "CheckoutUITests/Journeys/observer()",
+          "CheckoutUITests/Journeys/owner()",
+          "UnitTests/Registered/check()"
+        ],
+        "process": {
+          "eagerDependencies": [
+            "$s9UnitTests13IsolatedStoreVACycfC",
+            "$s9UnitTests4FlagV5valueACSi_tcfC",
+            "$s9UnitTests4flagSiyF",
+            "$s9UnitTests4seedSiyF"
+          ],
+          "factories": [
+            "$s9UnitTests03$s9A38Tests8Recovery5SuitefMp_9generatorfMu_33_C53543B4C54792EE918D124516056A33LL7Testing4TestVyYaYbF",
+            "$s9UnitTests03$s9A41Tests10Registered5SuitefMp_9generatorfMu_33_A636EF605975C60E15549914F68963CALL7Testing4TestVyYaYbF",
+            "$s9UnitTests10RegisteredV03$s9a7Tests10C47V5check4TestfMp_25generator67fa1977d72e79eafMu_33_A636EF605975C60E15549914F68963CALL7Testing4TestVyYaYbFZ",
+            "$s9UnitTests8RecoveryV03$s9a6Tests8C47V5first4TestfMp_25generator2c62c2b1b129b2affMu_33_C53543B4C54792EE918D124516056A33LL7Testing4TestVyYaYbFZ",
+            "$s9UnitTests8RecoveryV03$s9a6Tests8C48V6second4TestfMp_25generator73860731ca7e1176fMu_33_C53543B4C54792EE918D124516056A33LL7Testing4TestVyYaYbFZ"
+          ],
+          "hosts": [
+            "UnitTests"
+          ],
+          "modules": [
+            "UnitTests"
+          ]
+        },
+        "savedReviewAgrees": true,
+        "productsVerified": true
+      },
+      "availability": {
+        "selectedTests": [
+          "CheckoutUITests/Inherited/direct()",
+          "CheckoutUITests/Inherited/indirect()",
+          "CheckoutUITests/Journeys/independent()",
+          "CheckoutUITests/Journeys/observer()",
+          "CheckoutUITests/Journeys/owner()",
+          "UnitTests/Registered/check()"
+        ],
+        "process": {
+          "eagerDependencies": [
+            "$s9UnitTests13IsolatedStoreVACycfC",
+            "$s9UnitTests4FlagV5valueACSi_tcfC",
+            "$s9UnitTests4flagSiyF",
+            "$s9UnitTests4seedSiyF"
+          ],
+          "factories": [
+            "$s9UnitTests03$s9A38Tests8Recovery5SuitefMp_9generatorfMu_33_C53543B4C54792EE918D124516056A33LL7Testing4TestVyYaYbF",
+            "$s9UnitTests03$s9A41Tests10Registered5SuitefMp_9generatorfMu_33_A636EF605975C60E15549914F68963CALL7Testing4TestVyYaYbF",
+            "$s9UnitTests10RegisteredV03$s9a7Tests10C47V5check4TestfMp_25generator67fa1977d72e79eafMu_33_A636EF605975C60E15549914F68963CALL7Testing4TestVyYaYbFZ",
+            "$s9UnitTests8RecoveryV03$s9a6Tests8C47V5first4TestfMp_25generator2c62c2b1b129b2affMu_33_C53543B4C54792EE918D124516056A33LL7Testing4TestVyYaYbFZ",
+            "$s9UnitTests8RecoveryV03$s9a6Tests8C48V6second4TestfMp_25generator73860731ca7e1176fMu_33_C53543B4C54792EE918D124516056A33LL7Testing4TestVyYaYbFZ"
+          ],
+          "hosts": [
+            "UnitTests"
+          ],
+          "modules": [
+            "UnitTests"
+          ]
+        },
+        "savedReviewAgrees": true,
+        "productsVerified": true
+      },
+      "mixed": {
+        "selectedTests": [
+          "CheckoutUITests/Inherited/direct()",
+          "CheckoutUITests/Inherited/indirect()",
+          "CheckoutUITests/Journeys/independent()",
+          "CheckoutUITests/Journeys/observer()",
+          "CheckoutUITests/Journeys/owner()",
+          "UnitTests/Recovery/first()",
+          "UnitTests/Recovery/second()",
+          "UnitTests/Registered/check()"
+        ],
+        "process": {
+          "failure": "Missing linked registration inventory for UnitTests: Unverified dynamic loading _dlsym in $WORK/mixed/retained/DerivedData/Build/Products/Debug-iphonesimulator/UnitTests.xctest/UnitTests: Availability runtime proof: unverified _dlsym reference in object $WORK/mixed/retained/DerivedData/Build/Intermediates.noindex/ImpactDemo.build/Debug-iphonesimulator/UnitTests.build/Objects-normal/arm64/Registration.o:                  (undefined) external _dlsym",
+          "hosts": [
+            "UnitTests"
+          ],
+          "modules": [
+            "UnitTests"
+          ]
+        },
+        "savedReviewAgrees": true,
+        "productsVerified": true
+      }
+    }
+  },
+  "targetedCompilerTests": {
+    "status": "passed",
+    "declarations": 6,
+    "coverage": [
+      "Relative PCM imports in one and mixed directories",
+      "Missing, stale, ambiguous and symlinked PCM dependencies",
+      "Tracked and generated pinned package maps; changed headers, added umbrella members, substituted maps and remapping",
+      "Positive SDK header probes, absent and computed probes, search overrides and comment-separated embed directives",
+      "Package path aliases and saved evidence validation",
+      "Availability-only runtime lookup; missing and substituted objects; application and mixed lookup",
+      "SDK lookup-name definitions in static inputs and other reachable product images",
+      "Conflicting package and compiler input digests",
+      "Token pasting, computed pragmas and include aliases retain conservative fallback"
+    ],
+    "durationSeconds": 36.479,
+    "finalExportGuardCheck": {
+      "status": "passed",
+      "declarations": 2,
+      "durationSeconds": 24.574
+    },
+    "finalWorkspaceBuild": "passed"
+  },
+  "existingAffectedTests": {
+    "status": "passed",
+    "declarations": 62
+  },
+  "pythonUnitTests": {
+    "status": "passed",
+    "tests": 17
+  },
+  "cliChecks": {
+    "status": "passed",
+    "coverage": [
+      "Xcode argv and reserved map setting",
+      "Saved JSON/compact graphs",
+      "Package inventory validation",
+      "Coverage and inline mapping CLI",
+      "Mapping maintenance CLI",
+      "Five-process diagnostic determinism"
+    ]
+  },
+  "fullSwiftSuite": {
+    "status": "passed",
+    "declarations": 902,
+    "durationSeconds": 2800.269,
+    "command": "swift test --jobs 2 --no-parallel",
+    "coverageNote": "Final conservative guards were verified separately by six targeted tests against the final workspace build."
+  },
+  "packageMacroIntegration": {
+    "status": "passed",
+    "results": {
+      "fresh": {
+        "packageCheckouts": [
+          "$WORK/retained/DerivedData/SourcePackages/checkouts/fixture-macros",
+          "$WORK/retained/DerivedData/SourcePackages/checkouts/swift-syntax"
+        ],
+        "verified": true
+      },
+      "savedReviewAgrees": true,
+      "productsVerified": true,
+      "selectedTests": [
+        "UnitTests/packageValue()"
+      ],
+      "controls": {
+        "changedHeader": {
+          "failure": "Package Clang input changed or became a symlink: $WORK/retained/DerivedData/SourcePackages/checkouts/fixture-macros/Sources/NativeShim/include/Value.h",
+          "packageCheckouts": [
+            "$WORK/retained/DerivedData/SourcePackages/checkouts/fixture-macros",
+            "$WORK/retained/DerivedData/SourcePackages/checkouts/swift-syntax"
+          ],
+          "verified": false
+        },
+        "addedUmbrellaMember": {
+          "failure": "Package Clang inventory changed: $WORK/retained/DerivedData/SourcePackages/checkouts/fixture-macros",
+          "packageCheckouts": [
+            "$WORK/retained/DerivedData/SourcePackages/checkouts/fixture-macros",
+            "$WORK/retained/DerivedData/SourcePackages/checkouts/swift-syntax"
+          ],
+          "verified": false
+        },
+        "substitutedMap": {
+          "failure": "Package Clang input changed or became a symlink: $WORK/retained/DerivedData/Build/Intermediates.noindex/GeneratedModuleMaps-iphonesimulator/NativeShim.modulemap",
+          "packageCheckouts": [
+            "$WORK/retained/DerivedData/SourcePackages/checkouts/fixture-macros",
+            "$WORK/retained/DerivedData/SourcePackages/checkouts/swift-syntax"
+          ],
+          "verified": false
+        }
+      }
+    },
+    "finalBinarySavedReplay": "passed"
+  },
+  "installedSDKHeaderProbeClosure": {
+    "status": "passed",
+    "source": "Fresh availability capture; exact sealed PCM import inventory",
+    "headers": [
+      "System/Library/Frameworks/UIKit.framework/Headers/UIKit.h",
+      "usr/include/TargetConditionals.h"
+    ]
+  }
+}

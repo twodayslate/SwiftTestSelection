@@ -5,7 +5,7 @@ import Foundation
 /// Persist the original head-only build audit so saved selection cannot discard
 /// script/generated-input uncertainty or invent documentation exemptions.
 public struct HeadOnlyBuildEvidence: Codable, Sendable {
-    static let currentVersion = 9
+    static let currentVersion = 10
     public var version = Self.currentVersion
     public var buildLogDigest: String
     public var buildSettingsDigest: String
@@ -22,8 +22,10 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
     var resourceFailure: String? = nil
     /// A missing field on replay cannot establish complete input coverage.
     var resourceCoverage: XcodeResourceInputs.Coverage? = .complete
-    /// Version 9 also recognizes sealed empty Clang driver overlays.
+    /// Version 10 seals relative PCM closures and bounded pinned package maps.
     var hasOnlySystemClangInputs: Bool?
+    var clangInputFailure: String? = nil
+    var clangPackageInputs: PackageClangInputs.Evidence? = nil
 
     func matches(_ artifact: XcodeBuildArtifact) -> Bool {
         (1...Self.currentVersion).contains(version) && !buildLogDigest.isEmpty && !buildSettingsDigest.isEmpty &&
@@ -47,7 +49,8 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
         if let uncertainty = resourceCoverage.uncertainty { return resourceFailure.map { uncertainty + " " + $0 } ?? uncertainty }
         // Earlier audits did not verify both transitive PCM inputs and the
         // driver options that can redirect those inputs to different files.
-        return version == Self.currentVersion && hasOnlySystemClangInputs == true ? nil : "The Swift Clang importer may consume project files outside the recorded build inputs."
+        if version == Self.currentVersion && hasOnlySystemClangInputs == true { return clangPackageInputs?.validationFailure() }
+        return "The Swift Clang importer may consume project files outside the recorded build inputs." + (clangInputFailure.map { " " + $0 } ?? "")
     }
 
     /// Recheck an older graph against its original compiled modules, import maps
@@ -57,7 +60,8 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
               binding.matches(artifact), binding.fingerprint == artifact.helperBindingInputs else { return nil }
         let data = try Data(contentsOf: workspace.appendingPathComponent("build.log"))
         guard XcodeGraphCache.digest(data) == artifact.buildLogDigest, let log = String(data: data, encoding: .utf8) else { return nil }
-        let clang = XcodeResourceInputs.ClangImporter(derived: workspace.appendingPathComponent("DerivedData"))
+        let clang = XcodeResourceInputs.ClangImporter(derived: workspace.appendingPathComponent("DerivedData"),
+            source: workspace.appendingPathComponent("source"), log: log)
         let (files, imports, cas) = try HelperBindingBuildEvidence.compilerInputs(log: log, source: workspace.appendingPathComponent("source"),
             inspectClangImports: clang.record)
         return cas == binding.casEvidence && files == binding.inputFiles && imports == binding.importedModules ? clang.onlySystemInputs : nil

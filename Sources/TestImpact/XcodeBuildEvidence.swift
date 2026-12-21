@@ -512,3 +512,38 @@ struct XcodeBuildEvidence {
         return result
     }
 }
+
+extension XcodeBuildEvidence {
+    /// Match the exact retained PIF bytes and the unique auxiliary/copy task
+    /// chain. A generated map's directory or basename is never provenance.
+    func packageModuleMap(path: String, name: String, contents: String) throws -> [String: String] {
+        var files = inputs, visiting = Set<String>()
+        func producer(_ path: String) throws {
+            guard visiting.insert(path).inserted, visiting.count <= 8,
+                  XcodeResourceInputs.path(path, relativeTo: "")?.hasPrefix(XcodeResourceInputs.path(derived.path, relativeTo: "")! + "/Build/Intermediates.noindex/") == true, PackageClangInputs.regular(path),
+                  try String(contentsOfFile: path, encoding: .utf8) == contents else { throw ImpactError("Unverified generated package map: " + path) }
+            files[path] = try ArtifactFiles.digest(URL(fileURLWithPath: path))
+            let candidates = commands.filter { $0.value.outputs?.map { XcodeResourceInputs.path($0, relativeTo: "") } == [XcodeResourceInputs.path(path, relativeTo: "")] }
+            guard candidates.count == 1, let (key, command) = candidates.first,
+                  key.hasPrefix("P2:target-" + name + "-PACKAGE-TARGET:" + name + "-"), command.args?.isEmpty != false else {
+                throw ImpactError("Missing or ambiguous generated module map producer: " + path)
+            }
+            if command.tool == "file-copy" {
+                let operands = (command.inputs ?? []).filter { !$0.hasPrefix("<") }.map { $0.hasSuffix("/") ? String($0.dropLast()) : $0 }
+                guard operands.count == 1 else { throw ImpactError("Ambiguous module map copy: " + path) }
+                try producer(operands[0])
+            } else {
+                guard command.tool == "auxiliary-file", command.inputs?.count == 1,
+                      command.inputs?.first?.hasPrefix("<target-" + name + "-PACKAGE-TARGET:" + name + "-") == true,
+                      command.inputs?.first?.hasSuffix("-immediate>") == true else { throw ImpactError("Unsupported module map generator: " + path) }
+                let matching = records.filter { $0["guid"] as? String == "PACKAGE-TARGET:" + name && $0["name"] as? String == name }
+                guard matching.count == 1, let configs = matching[0]["buildConfigurations"] as? [[String: Any]], !configs.isEmpty,
+                      configs.allSatisfy({ ($0["buildSettings"] as? [String: Any])?["MODULEMAP_FILE_CONTENTS"] as? String == contents }) else {
+                    throw ImpactError("Generated module map differs from authenticated PIF inputs: " + path)
+                }
+            }
+        }
+        try producer(path)
+        return files
+    }
+}

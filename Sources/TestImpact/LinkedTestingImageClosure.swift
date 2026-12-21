@@ -29,6 +29,7 @@ final class LinkedTestingImageClosure {
     let plainCases: [XCTestDiscoveryCase]
     let diagnostic: (String) -> Void
     let frameworkCopies: [String: String]
+    let availabilityInputs: [String: LinkedAvailabilityInputs]
     private var visited = Set<URL>()
     private var checkedDirectories = Set<URL>()
     private var platformNames: Set<String>?
@@ -36,13 +37,16 @@ final class LinkedTestingImageClosure {
     private var imagePlatform: String?
     private var potentialFrameworks = Set<String>()
     private var reachedFrameworks = Set<String>()
+    private var availabilitySymbols = Set<String>()
+    private var definedSymbols: [URL: Set<String>] = [:]
 
-    init(productsPath: String?, searchDirectories: [URL], frameworkDirectories: [URL] = [], plainCases: [XCTestDiscoveryCase], frameworkCopies: [String: String] = [:], diagnostic: @escaping (String) -> Void = { _ in }) {
+    init(productsPath: String?, searchDirectories: [URL], frameworkDirectories: [URL] = [], plainCases: [XCTestDiscoveryCase], frameworkCopies: [String: String] = [:], availabilityInputs: [String: LinkedAvailabilityInputs] = [:], diagnostic: @escaping (String) -> Void = { _ in }) {
         self.productsPath = productsPath
         self.searchDirectories = searchDirectories
         self.frameworkDirectories = frameworkDirectories
         self.plainCases = plainCases
         self.frameworkCopies = frameworkCopies
+        self.availabilityInputs = availabilityInputs
         self.diagnostic = diagnostic
     }
 
@@ -265,8 +269,33 @@ final class LinkedTestingImageClosure {
             return fail("Missing imported-symbol inventory: " + image.path)
         }
         let loaders = Set(["_dlopen", "_dlsym", "_NSCreateObjectFileImageFromFile", "_NSLinkModule", "_CFBundleLoadExecutable", "_CFBundleLoadExecutableAndReturnError"])
-        if let loader = undefined.split(separator: "\n").map({ $0.trimmingCharacters(in: .whitespaces) }).first(where: loaders.contains) {
-            return fail("Unverified dynamic loading " + loader + " in " + image.path)
+        for loader in undefined.split(separator: "\n").map({ $0.trimmingCharacters(in: .whitespaces) }).filter(loaders.contains).sorted() {
+            let proofs = availabilityInputs.filter { XcodeResourceInputs.path($0.key, relativeTo: "") == XcodeResourceInputs.path(image.path, relativeTo: "") }
+            if loader == "_dlsym", proofs.count == 1, let inputs = proofs.first?.value {
+                do { availabilitySymbols.formUnion(try inputs.protectedSymbols(image: image)) }
+                catch { return fail("Unverified dynamic loading _dlsym in " + image.path + ": " + String(describing: error)) }
+            } else {
+                return fail("Unverified dynamic loading " + loader + " in " + image.path + "; missing sealed caller/object proof")
+            }
+        }
+        if !availabilityInputs.isEmpty {
+            // Read the loader's exports, which remain relevant even if an
+            // ordinary symbol table has been stripped.
+            guard let exports = try? CommandRunner.run("xcrun", ["llvm-objdump", "--macho", "--exports-trie", image.path], at: directory).text,
+                  exports.components(separatedBy: "\nExports trie:\n").count == 2,
+                  let body = exports.components(separatedBy: "\nExports trie:\n").last else {
+                return fail("Missing exported-symbol inventory: " + image.path)
+            }
+            var names = Set<String>()
+            for line in body.split(separator: "\n") {
+                let fields = line.split(whereSeparator: \.isWhitespace)
+                guard fields.count >= 2, fields[0].hasPrefix("0x"), UInt64(fields[0].dropFirst(2), radix: 16) != nil,
+                      fields[1].range(of: #"^_[A-Za-z_0-9.$]*$"#, options: .regularExpression) != nil else {
+                    return fail("Unsupported exported-symbol record in " + image.path + ": " + line)
+                }
+                names.insert(String(fields[1]))
+            }
+            definedSymbols[image] = names
         }
         guard var inventory = LinkedTestingRecords.inspectImage(image, layout: layout, plainCases: plainCases, diagnostic: diagnostic) else { return nil }
         for (child, load) in children.sorted(by: { $0.0.path < $1.0.path }) {
@@ -276,6 +305,11 @@ final class LinkedTestingImageClosure {
         }
         guard (try? ArtifactFiles.digest(image)) == digest else { return fail("Linked image changed during inventory: " + image.path) }
         if expectedInstallName == nil {
+            for (product, symbols) in definedSymbols.sorted(by: { $0.key.path < $1.key.path }) {
+                if let symbol = symbols.intersection(availabilitySymbols).sorted().first {
+                    return fail("Interposed availability runtime symbol " + symbol + " in " + product.path)
+                }
+            }
             for framework in potentialFrameworks.sorted() where !reachedFrameworks.contains(framework) {
                 let copiedFromReached = frameworkCopies[framework].map(reachedFrameworks.contains) == true
                 let copiedToReached = frameworkCopies.contains { $0.value == framework && reachedFrameworks.contains($0.key) }

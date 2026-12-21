@@ -16,6 +16,8 @@ struct CapturedSIL: Sendable {
     var helperIdentity: String? = nil
     var exportedSources: (root: URL, files: [String: String])? = nil
     var macroInputs: CapturedMacroInputs? = nil
+    var packageClangInputs: PackageClangSeal? = nil
+    var linkedInputs: [String: LinkedAvailabilityInputs] = [:]
     var pluginBinaries: [String: String] = [:]
     // Keep the sealed requirement even when partial coverage forces replay.
     // Such maps cannot establish the complete compiler input inventory.
@@ -38,6 +40,11 @@ struct CapturedSIL: Sendable {
         return URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
     }
 
+    struct PackageClangSeal: Decodable, Sendable {
+        var files: [String: String]
+        var failures: [String: String]
+    }
+
     struct Seal: Decodable {
         struct Identity: Decodable { var context: String?; var helper: String?; var xcodebuildArguments: [String]? }
         var inputIdentity: Identity?
@@ -55,6 +62,8 @@ struct CapturedSIL: Sendable {
         var helperIdentity: String?
         var buildSeconds: Double?
         var macroInputs: CapturedMacroInputs?
+        var packageClangInputs: PackageClangSeal?
+        var linkedInputs: [String: LinkedAvailabilityInputs]?
     }
     struct Job: Decodable {
         var status: String
@@ -238,6 +247,18 @@ struct CapturedSIL: Sendable {
         result.compiledSourcePaths = Set(seal.inventory.values.flatMap { $0.map(canonical) })
         result.moduleSources = seal.inventory.mapValues { $0.map(canonical) }
         result.macroInputs = seal.macroInputs
+        result.packageClangInputs = seal.packageClangInputs
+        result.linkedInputs = seal.linkedInputs ?? [:]
+        for inputs in result.linkedInputs.values {
+            for (path, digest) in inputs.files {
+                if let old = result.fingerprints[path], old != digest { throw ImpactError("Conflicting linked input: " + path) }
+                result.fingerprints[path] = digest
+            }
+        }
+        for (path, digest) in seal.packageClangInputs?.files ?? [:] {
+            if let old = result.fingerprints[path], old != digest { throw ImpactError("Conflicting package Clang input: " + path) }
+            result.fingerprints[path] = digest
+        }
         result.pluginBinaries = pluginBinaries
         result.moduleInterfaceCommands = printingArguments.filter { modules[$0.key] != nil && !conflictingArguments.contains($0.key) }
         result.buildSeal = (inputs.derivedData.appendingPathComponent("Build/Products"), products, logDigest, settingsDigest)
