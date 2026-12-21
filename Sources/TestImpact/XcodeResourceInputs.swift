@@ -412,9 +412,10 @@ enum XcodeResourceInputs {
             guard let working = workingDirectory(command) else { return nil }
             var commandRoots = sdkRoots, commandSDKs = sdks
             if let sdk = hostSDK(command) {
-                commandSDKs.insert(sdk)
+                let canonicalSDK = URL(fileURLWithPath: sdk).resolvingSymlinksInPath().path
+                commandSDKs.formUnion([sdk, canonicalSDK])
                 let platform = String(sdk.prefix(upTo: sdk.range(of: "/Developer/SDKs/")!.lowerBound))
-                commandRoots.formUnion([sdk + "/", platform + "/Developer/Library/", platform + "/Developer/usr/"])
+                commandRoots.formUnion([sdk + "/", canonicalSDK + "/", platform + "/Developer/Library/", platform + "/Developer/usr/"])
             }
             let systemRoots = commandRoots.union(["/System/Library/", "/usr/lib/"])
             let executable = command.args?.first.flatMap { path($0, relativeTo: working) }
@@ -447,7 +448,8 @@ enum XcodeResourceInputs {
                         if let prefix = systemRoots.first(where: input.hasPrefix) {
                             // XCTest framework paths can traverse .. inside the same SDK.
                             let opened = URL(fileURLWithPath: input).resolvingSymlinksInPath().standardizedFileURL.path
-                            guard opened.hasPrefix(prefix) else { return nil }
+                            let trusted = URL(fileURLWithPath: prefix).resolvingSymlinksInPath().standardizedFileURL.path + "/"
+                            guard opened.hasPrefix(trusted) else { return nil }
                             if let stub = sdkStub(for: input, resolved: opened, sdks: commandSDKs) { sdkStubs.insert(stub) }
                         } else { operands.append(input) }
                     }

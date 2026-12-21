@@ -976,7 +976,11 @@ func compiledMetalPathAliasesCannotHideRepositoryInputs(kind: String) throws {
     try writeRecords()
     try f.save(commands: commands)
     let evidence = try f.evidence()
-    #expect(evidence.resourceInputs(settings: settings)?.coverage == .complete)
+    var positiveFailure: String?
+    #expect(evidence.resourceInputs(settings: settings, diagnostic: { positiveFailure = $0 })?.coverage == .complete, "\(positiveFailure ?? "")")
+    try writeRecords(URL(fileURLWithPath: stub).resolvingSymlinksInPath().path)
+    #expect(try f.evidence().resourceInputs(settings: settings)?.coverage == .complete)
+    try writeRecords()
     for flags in [["-emit-executable=yes"], ["-suppress-warnings=yes"], ["-no-stdlib-rpath=yes"], ["-Xlinker", "-emit-executable"],
                   ["-fobjc-arc"], ["-unknown-link-option"], ["-Xlinker", "@hidden.rsp"]] {
         commands["macro-link"]?["args"] = [compiler, "-sdk", hostSDK, "-target", target] + flags + ["-o", product]
