@@ -1568,9 +1568,9 @@ private func verifyDiscoveryEdit(scenario: String) throws {
         }
         var graph = try boundaryGraph(files, tests: inventory, root: root, compilerArguments: flags, allowTestDiagnostics: true,
                                       compiler: compiler, allowedUnbound: scenario == "physical" ? [marked] : [], linkArguments: linkArguments)
-        // A linked project library or a class-side dynamic dispatch hook leaves the
-        // bundle's process inventory open. The consumer checks below still apply.
-        let openInventory = scenario == "linkedSuite" || scenario == "selectorResolution"
+        // An unretained library, class-side dispatch hook or dynamic symbol
+        // lookup leaves the process inventory open. Consumer checks still apply.
+        let openInventory = ["linkedSuite", "selectorResolution", "opaqueCallback", "wrappedCallback"].contains(scenario)
         #expect((graph.dependencies?.swiftTestingFactoriesByTarget?["UI"] == nil) == openInventory)
         graph.mappings = nil
         if scenario == "retainedV12" {

@@ -66,3 +66,24 @@ import Testing
     #expect(oneMethod.selectedTests == ["ChainOfCustodyUITests/PairingNotesSearchAndSortUITests/" + method + "()"])
     try write(oneMethod, "test-method")
 }
+
+/// Opt-in diagnostic replay of a retained consumer without changing its evidence.
+@Test func retainedXcodeInventoryReplay() throws {
+    guard let path = ProcessInfo.processInfo.environment["IMPACT_INVENTORY_REPLAY"] else { return }
+    let config = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+    let retained = URL(fileURLWithPath: try #require(config["retained"]))
+    let root = retained.appendingPathComponent("source"), derived = retained.appendingPathComponent("DerivedData")
+    let log = try String(contentsOf: retained.appendingPathComponent("build.log"), encoding: .utf8)
+    let settings = try Data(contentsOf: retained.appendingPathComponent("build-settings.json"))
+    let evidence = try XcodeBuildEvidence(log: log, root: root, derived: derived, captureResourceDependencies: true)
+    var problems: [String] = []
+    let resources = evidence.resourceInputs(settings: settings, diagnostic: { problems.append($0) })
+    var failures: [String: String] = [:]
+    let records = LinkedTestingRecords.capture(testRun: nil, products: derived.appendingPathComponent("Build/Products"),
+        frameworkCopies: evidence.frameworkCopies(), diagnostic: { target, reason in if failures[target] == nil { failures[target] = reason } })
+    let result: [String: Any] = ["coverage": resources?.coverage.rawValue ?? "missing", "resourceFailures": problems,
+        "linkedCounts": records?.mapValues { $0.records.count } ?? [:], "linkedFailures": failures]
+    try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])
+        .write(to: URL(fileURLWithPath: try #require(config["output"])))
+    try evidence.validate(log: log)
+}

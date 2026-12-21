@@ -195,10 +195,28 @@ struct XcodeBuildEvidence {
         }
     }
 
-    func resourceInputs(settings: Data) -> XcodeResourceInputs.Inventory? {
+    /// XCBuild copies package frameworks into a test bundle before signing them.
+    /// Preserve that provenance when the loader can see both locations.
+    func frameworkCopies() -> [String: String] {
+        var copies: [String: String] = [:]
+        for command in commands.values where command.tool == "file-copy" && command.args?.isEmpty != false {
+            let inputs = (command.inputs ?? []).compactMap { XcodeResourceInputs.path($0, relativeTo: "") }
+                .filter { $0.hasSuffix(".framework") }
+            let outputs = (command.outputs ?? []).compactMap { XcodeResourceInputs.path($0, relativeTo: "") }
+                .filter { $0.hasSuffix(".framework") }
+            guard inputs.count == 1, outputs.count == 1, let source = inputs.first, let destination = outputs.first,
+                  source.hasPrefix(derived.path + "/Build/Products/") || source.hasPrefix(XcodeResourceInputs.path(derived.path, relativeTo: "")! + "/Build/Products/"),
+                  (source as NSString).lastPathComponent == (destination as NSString).lastPathComponent else { continue }
+            if let prior = copies[destination], prior != source { copies[destination] = "" }
+            else { copies[destination] = source }
+        }
+        return copies
+    }
+
+    func resourceInputs(settings: Data, diagnostic: (String) -> Void = { _ in }) -> XcodeResourceInputs.Inventory? {
         try? XcodeResourceInputs.collect(commands: XcodeLinkInputs.commands(commands, log: log), root: root, derived: derived, settings: settings,
             fingerprints: inputs.merging(resourceDependencies ?? [:]) { prior, _ in prior },
-            exportedFiles: captured?.exportedSources?.files ?? ArtifactFiles.manifest(at: root))
+            exportedFiles: captured?.exportedSources?.files ?? ArtifactFiles.manifest(at: root), diagnostic: diagnostic)
     }
 
     static func resourceInputs(log: String, root: URL, derived: URL, settings: Data, sealedSourceInputs: String,

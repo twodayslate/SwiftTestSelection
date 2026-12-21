@@ -313,7 +313,8 @@ enum XcodeResourceInputs {
     }
 
     static func collect(commands: [String: XcodeBuildEvidence.Command], root: URL, derived: URL, settings: Data,
-                        fingerprints: [String: String], exportedFiles: [String: String], historical: Bool = false) throws -> Inventory? {
+                        fingerprints: [String: String], exportedFiles: [String: String], historical: Bool = false,
+                        diagnostic: (String) -> Void = { _ in }) throws -> Inventory? {
         guard let source = path(root.path, relativeTo: "/"), let build = path(derived.path, relativeTo: "/") else { return nil }
         // A directory operand may contain links that a processor follows. Only the
         // build's exported inventory can establish this during historical replay.
@@ -351,6 +352,34 @@ enum XcodeResourceInputs {
         func workingDirectory(_ command: XcodeBuildEvidence.Command) -> String? {
             path(command.workingDirectory ?? source, relativeTo: source)
         }
+        var hostSDKs: [String: String] = [:]
+        func hostSDK(_ command: XcodeBuildEvidence.Command) -> String? {
+            guard command.isLinkJob, command.tool == "shell", let args = command.args,
+                  let compiler = args.first,
+                  let driver = ["swiftc", "clang", "clang++"].first(where: { compiler.hasSuffix("/Toolchains/XcodeDefault.xctoolchain/usr/bin/" + $0) }),
+                  let developer = developers.first(where: { compiler == $0 + "/Toolchains/XcodeDefault.xctoolchain/usr/bin/" + driver }),
+                  args.filter({ $0 == "-sdk" || $0 == "-isysroot" }).count == 1,
+                  let index = args.firstIndex(of: driver == "swiftc" ? "-sdk" : "-isysroot"), index + 1 < args.count,
+                  args.filter({ $0 == "-target" }).count == 1, let target = args.firstIndex(of: "-target"), target + 1 < args.count,
+                  args[target + 1].range(of: #"^(arm64|x86_64)-apple-macosx?[0-9]+(\.[0-9]+){0,2}$"#, options: .regularExpression) != nil,
+                  let sdk = path(args[index + 1], relativeTo: ""),
+                  sdk.hasPrefix(developer + "/Platforms/MacOSX.platform/Developer/SDKs/"), sdk.hasSuffix(".sdk") else { return nil }
+            let installed: String
+            if let cached = hostSDKs[developer] { installed = cached }
+            else {
+                guard let output = try? CommandRunner.run("/usr/bin/env", ["DEVELOPER_DIR=" + developer, "/usr/bin/xcrun",
+                    "--sdk", "macosx", "--show-sdk-path"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+                installed = URL(fileURLWithPath: output).resolvingSymlinksInPath().path
+                hostSDKs[developer] = installed
+            }
+            let platform = developer + "/Platforms/MacOSX.platform/"
+            guard installed == URL(fileURLWithPath: sdk).resolvingSymlinksInPath().path,
+                  installed.hasPrefix(URL(fileURLWithPath: platform).resolvingSymlinksInPath().path + "/"),
+                  FileManager.default.isExecutableFile(atPath: compiler),
+                  URL(fileURLWithPath: compiler).resolvingSymlinksInPath().path.hasPrefix(
+                    URL(fileURLWithPath: developer + "/Toolchains/XcodeDefault.xctoolchain").resolvingSymlinksInPath().path + "/") else { return nil }
+            return sdk
+        }
         var compiled = Set<String>(), outputs = Set<String>(), linkFileLists = Set<String>()
         for command in commands.values where command.tool != "phony" {
             guard let working = workingDirectory(command) else { return nil }
@@ -370,13 +399,25 @@ enum XcodeResourceInputs {
         }
 
         var result = Set<String>(), checkedPackages = Set<String>()
-        let systemRoots = sdkRoots.union(["/System/Library/", "/usr/lib/"])
         var nativeCompilation = false, unverifiedLinkCommand = false
         var packagePins: [String: Set<String>]?
         let checkoutRoot = build + "/SourcePackages/checkouts/"
         let sourceComponents = (source as NSString).pathComponents
-        for command in commands.values where command.tool != "phony" {
+        for key in commands.keys.sorted() {
+            let command = commands[key]!
+            if command.tool == "phony" { continue }
+            var accepted = false
+            var problem = "Unsupported task inputs or command"
+            defer { if !accepted { diagnostic("Xcode task " + key + ": " + problem) } }
             guard let working = workingDirectory(command) else { return nil }
+            var commandRoots = sdkRoots, commandSDKs = sdks
+            if let sdk = hostSDK(command) {
+                let canonicalSDK = URL(fileURLWithPath: sdk).resolvingSymlinksInPath().path
+                commandSDKs.formUnion([sdk, canonicalSDK])
+                let platform = String(sdk.prefix(upTo: sdk.range(of: "/Developer/SDKs/")!.lowerBound))
+                commandRoots.formUnion([sdk + "/", canonicalSDK + "/", platform + "/Developer/Library/", platform + "/Developer/usr/"])
+            }
+            let systemRoots = commandRoots.union(["/System/Library/", "/usr/lib/"])
             let executable = command.args?.first.flatMap { path($0, relativeTo: working) }
             let swiftPrerequisites = command.tool == "swift-driver-compilation" || command.tool == "swift-driver-compilation-requirement" ||
                 command.tool == "code-sign-task" || (command.tool == "shell" && executable.map(metadataTools.contains) == true)
@@ -398,25 +439,29 @@ enum XcodeResourceInputs {
                 let recorded = !historical && command.tool != "linker"
                 var sdkStubs = Set<String>()
                 if recorded {
+                    problem = "Missing, changed or malformed linker dependency records: " + (command.deps ?? []).joined(separator: ", ")
                     guard command.depsStyle == "dependency-info", let data = verifiedDependencies(command), let output = XcodeLinkInputs.output(command.args ?? []),
                           let linked = XcodeLinkInputs.dependencies(data, primaryOutput: output,
                               declaredOutputs: Set((command.outputs ?? []).filter { $0.hasPrefix("/") })) else { return nil }
                     for input in linked {
+                        problem = "Unverified linker dependency input: " + input
                         if let prefix = systemRoots.first(where: input.hasPrefix) {
                             // XCTest framework paths can traverse .. inside the same SDK.
                             let opened = URL(fileURLWithPath: input).resolvingSymlinksInPath().standardizedFileURL.path
-                            guard opened.hasPrefix(prefix) else { return nil }
-                            if let stub = sdkStub(for: input, resolved: opened, sdks: sdks) { sdkStubs.insert(stub) }
+                            let trusted = URL(fileURLWithPath: prefix).resolvingSymlinksInPath().standardizedFileURL.path + "/"
+                            guard opened.hasPrefix(trusted) else { return nil }
+                            if let stub = sdkStub(for: input, resolved: opened, sdks: commandSDKs) { sdkStubs.insert(stub) }
                         } else { operands.append(input) }
                     }
                 }
                 if let explicit = XcodeLinkInputs.manifestOperands(command, fileLists: linkFileLists, build: build,
-                    sdkRoots: sdkRoots, sdkStubs: sdkStubs) {
+                    sdkRoots: commandRoots, sdkStubs: sdkStubs, hasDependencyRecords: recorded, diagnostic: { problem = $0 }) {
                     operands += explicit
                 } else {
                     // ld can omit response files. Preserve its positive records even
                     // when the command cannot prove a negative.
                     guard recorded else { return nil }
+                    diagnostic("Xcode task " + key + ": " + problem)
                     unverifiedLinkCommand = true
                 }
             } else if command.depsStyle == "makefile" || (command.isMetal && command.deps?.isEmpty == false) {
@@ -428,6 +473,7 @@ enum XcodeResourceInputs {
                 }
             }
             for operand in operands {
+                problem = "Unverified input: " + operand
                 guard let input = path(operand, relativeTo: working) else { return nil }
                 // Signing and App Intents extraction also list the target's Swift sources
                 // as prerequisites. A separate task consuming those bytes still counts.
@@ -447,7 +493,12 @@ enum XcodeResourceInputs {
                     result.insert(file)
                     continue
                 }
-                if sdkRoots.contains(where: input.hasPrefix) || metalHeaders.map(input.hasPrefix) == true { continue }
+                if let trusted = commandRoots.first(where: input.hasPrefix) {
+                    let actual = URL(fileURLWithPath: input).resolvingSymlinksInPath().path
+                    guard actual.hasPrefix(URL(fileURLWithPath: trusted).resolvingSymlinksInPath().path + "/") else { return nil }
+                    continue
+                }
+                if metalHeaders.map(input.hasPrefix) == true { continue }
                 if input.hasPrefix(build + "/"), outputs.contains(input) { continue }
                 guard input.hasPrefix(checkoutRoot) else { return nil }
                 if checkedPackages.insert(input).inserted {
@@ -456,6 +507,7 @@ enum XcodeResourceInputs {
                         checkouts: derived.appendingPathComponent("SourcePackages/checkouts"), pins: packagePins) else { return nil }
                 }
             }
+            accepted = true
         }
         // Clang's preprocessor depfile proves positive inputs. It cannot
         // certify a negative: integrated assembly (e.g. .incbin) can read a
