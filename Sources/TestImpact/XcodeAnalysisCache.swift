@@ -386,7 +386,7 @@ extension XcodeAnalysis {
             guard !decoded.isEmpty else { throw ImpactError("Cannot cache empty build settings.") }
             let normalized = try XcodeGraphCache.normalizedSettings(settings, workspace: workspace, aliases: keepBuild ? retained.map { [$0] } ?? [] : [])
             var identity = context
-            identity["schema"] = "xcode-analysis-cache-1/graph-15-generic-dispatch-11-inline-5-helper-contract-12-testing-records-42"
+            identity["schema"] = "xcode-analysis-cache-1/graph-15-generic-dispatch-11-inline-5-helper-contract-12-testing-records-43"
             identity["sourceParserVersion"] = String(SwiftSourceSnapshot.currentParserVersion)
             identity["repository"] = XcodeGraphCache.digest(Data(repository.utf8))
             identity["revision"] = revision
@@ -484,10 +484,11 @@ extension XcodeAnalysis {
                     let proof = evidence.documentationEvidence(files: files, compiler: compiler)
                     headDocumentation = Set(proof.allowed)
                     if !proof.uncertainty.isEmpty { headBuildUncertainty = proof.uncertainty.joined(separator: "; ") }
-                    let resources = evidence.resourceInputs(settings: settings)
+                    var resourceFailure: String?
+                    let resources = evidence.resourceInputs(settings: settings, diagnostic: { if resourceFailure == nil { resourceFailure = $0 } })
                     headOnlyEvidence = .init(buildLogDigest: XcodeGraphCache.digest(Data(buildText.utf8)),
                         buildSettingsDigest: XcodeGraphCache.digest(settings), documentation: proof.allowed, uncertainty: headBuildUncertainty,
-                        gitExport: gitExport, resourceInputs: resources?.paths, resourceCoverage: resources?.coverage,
+                        gitExport: gitExport, resourceInputs: resources?.paths, resourceFailure: resourceFailure, resourceCoverage: resources?.coverage,
                         hasOnlySystemClangInputs: nil)
                 }
             }

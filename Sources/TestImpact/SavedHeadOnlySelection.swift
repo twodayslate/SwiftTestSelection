@@ -19,6 +19,7 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
 
     /// Version 2 covers file and directory inputs of resource processors as well as copies.
     var resourceInputs: [String]?
+    var resourceFailure: String? = nil
     /// A missing field on replay cannot establish complete input coverage.
     var resourceCoverage: XcodeResourceInputs.Coverage? = .complete
     /// Version 9 also recognizes sealed empty Clang driver overlays.
@@ -30,7 +31,7 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
     }
 
     func resourceValidationFailure(for changedPaths: Set<String>) -> String? {
-        guard (4...Self.currentVersion).contains(version), let resourceInputs, let resourceCoverage else { return "Xcode resource inputs could not be verified for this build." }
+        guard (4...Self.currentVersion).contains(version), let resourceInputs, let resourceCoverage else { return resourceFailure.map { "Xcode resource inputs could not be verified for this build. " + $0 } ?? "Xcode resource inputs could not be verified for this build." }
 
         // Xcode may address the same file with different case on macOS.
         let consumed = Set(resourceInputs.map(XcodeResourceInputs.folded))
@@ -43,7 +44,7 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
                 component = GitSourceTree.parent(of: candidate)
             }
         }
-        if let uncertainty = resourceCoverage.uncertainty { return uncertainty }
+        if let uncertainty = resourceCoverage.uncertainty { return resourceFailure.map { uncertainty + " " + $0 } ?? uncertainty }
         // Earlier audits did not verify both transitive PCM inputs and the
         // driver options that can redirect those inputs to different files.
         return version == Self.currentVersion && hasOnlySystemClangInputs == true ? nil : "The Swift Clang importer may consume project files outside the recorded build inputs."

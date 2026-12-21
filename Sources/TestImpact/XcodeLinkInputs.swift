@@ -64,12 +64,29 @@ enum XcodeLinkInputs {
     /// seal ld's dependency-info file. Interpret only ordinary Xcode link recipes.
     /// Unknown options and response files require a new capture.
     static func manifestOperands(_ command: XcodeBuildEvidence.Command, fileLists: Set<String>,
-                                   build: String, sdkRoots: Set<String>, sdkStubs: Set<String> = []) -> [String]? {
+                                   build: String, sdkRoots: Set<String>, sdkStubs: Set<String> = [],
+                                   hasDependencyRecords: Bool = false, diagnostic: (String) -> Void = { _ in }) -> [String]? {
         guard let args = command.args, let executable = args.first,
               ["clang", "clang++", "swiftc"].contains((executable as NSString).lastPathComponent) else { return nil }
+        var completed = false
+        var current = executable
+        defer { if !completed { diagnostic("Unsupported linker argument or operand: " + current) } }
+        let driver = (executable as NSString).lastPathComponent
         var words = ArraySlice<String>()
         var raw = args.dropFirst()
         while let argument = raw.popFirst() {
+            current = argument
+            // These are driver switches, not ld options. None accepts an operand.
+            if ["-emit-executable", "-suppress-warnings", "-no-stdlib-rpath"].contains(argument) {
+                guard driver == "swiftc", argument != "-emit-executable" || hasDependencyRecords else { return nil }
+                continue
+            }
+            if argument == "-fobjc-arc" {
+                guard hasDependencyRecords, driver == "clang" || driver == "clang++" else { return nil }
+                // Older deployment targets can add libarclite implicitly. Require
+                // sealed positive ld records, not merely the explicit operands.
+                continue
+            }
             if argument == "-Xlinker" || argument == "-Xclang-linker" {
                 guard let forwarded = raw.popFirst() else { return nil }
                 words.append(forwarded)
@@ -91,6 +108,7 @@ enum XcodeLinkInputs {
         var inputs: [String] = [], requiredSDKStubs: [String] = []
         var sdkPaths = Set<String>()
         while let word = words.popFirst() {
+            current = word
             switch word {
             case "-reproducible", "-bundle", "-dynamiclib", "-emit-library", "-no_warn_duplicate_libraries",
                  "-fobjc-link-runtime", "-fprofile-instr-generate", "-no_deduplicate", "-rdynamic", "-dead_strip",
@@ -150,6 +168,7 @@ enum XcodeLinkInputs {
             guard sdkPaths.count == 1, let activeSDK = sdkPaths.first,
                   requiredSDKStubs.allSatisfy({ sdkStubs.contains(activeSDK + $0) }) else { return nil }
         }
+        completed = true
         return inputs
     }
 }

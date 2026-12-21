@@ -234,11 +234,24 @@ enum XcodeCompilerGraph {
         let inventory = SwiftTestingDiscoveryRoots.registrationInventory(tables: tables, graph: graph)
         graph.swiftTestingRegisteredFactories = inventory.factories
         graph.swiftTestingProcessInventoryVersion = linkedTestingRecords.map { _ in LinkedTestingRecords.inventoryVersion }
-        graph.swiftTestingFactoriesByTarget = linkedTestingRecords?.compactMapValues { image in
-            guard image.assertions.allSatisfy({ $0.verified(in: graph) }) else { return nil }
-            let factories = Set(image.records.compactMap { inventory.byRecord[$0] })
-            return factories.count == image.records.count ? factories : nil
-        }
+        if let records = linkedTestingRecords {
+            var verified: [String: Set<String>] = [:]
+            for target in records.keys.sorted() {
+                let image = records[target]!
+                if let assertion = image.assertions.sorted(by: { $0.thunk < $1.thunk }).first(where: { !$0.verified(in: graph) }) {
+                    graph.swiftTestingProcessFailures = (graph.swiftTestingProcessFailures ?? [:]).merging(
+                        [target: "Unverified linked XCTest assertion: " + assertion.thunk]) { prior, _ in prior }
+                    continue
+                }
+                if let missing = image.records.sorted().first(where: { inventory.byRecord[$0] == nil }) {
+                    graph.swiftTestingProcessFailures = (graph.swiftTestingProcessFailures ?? [:]).merging(
+                        [target: "Uncaptured linked Swift Testing registration: " + missing]) { prior, _ in prior }
+                    continue
+                }
+                verified[target] = Set(image.records.compactMap { inventory.byRecord[$0] })
+            }
+            graph.swiftTestingFactoriesByTarget = verified
+        } else { graph.swiftTestingFactoriesByTarget = nil }
         graph.swiftTestingCasesByTarget = linkedTestingRecords?.filter { graph.swiftTestingFactoriesByTarget?[$0.key] != nil }.mapValues(\.cases)
         SwiftTestingDiscoveryRoots.bindTraitWitnesses(graph: &graph, tables: tables, compiler: compiler)
         let localModules = projectModules ?? Set(graph.functions.values.filter { !$0.regions.isEmpty }.map(\.module))

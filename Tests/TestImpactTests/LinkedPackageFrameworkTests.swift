@@ -1,0 +1,115 @@
+// SPDX-FileCopyrightText: 2026 Zachary Gorak
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+import Foundation
+import Testing
+@testable import TestImpact
+
+@Test func hostlessDiscoveryFollowsTransitiveRetainedFrameworks() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+    let products = root.appendingPathComponent("Products"), packages = products.appendingPathComponent("PackageFrameworks")
+    try FileManager.default.createDirectory(at: packages, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    func query(_ args: [String]) throws -> String {
+        try CommandRunner.run("xcrun", args, at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    let platform = try query(["--sdk", "macosx", "--show-sdk-platform-path"])
+    let compiler = try query(["--find", "swiftc"])
+    let plugins = URL(fileURLWithPath: compiler).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib/swift/host/plugins/testing").path
+    let flags = ["-plugin-path", plugins, "-parse-as-library", "-g", "-Onone", "-F", platform + "/Developer/Library/Frameworks", "-I", platform + "/Developer/usr/lib",
+                 "-L", platform + "/Developer/usr/lib", "-I", root.path, "-F", packages.path]
+    func framework(_ name: String, source: String, extra: [String] = []) throws {
+        let file = root.appendingPathComponent(name + ".swift"), directory = packages.appendingPathComponent(name + ".framework")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data(source.utf8).write(to: file)
+        _ = try query(["swiftc"] + flags + ["-module-name", name, "-emit-library", "-emit-module", "-emit-module-path", root.appendingPathComponent(name + ".swiftmodule").path,
+            "-Xlinker", "-install_name", "-Xlinker", "@rpath/" + name + ".framework/" + name, file.path, "-o", directory.appendingPathComponent(name).path] + extra)
+    }
+    try framework("Leaf", source: "import Testing\npublic func leaf() -> Int { 3 }\n@Test func packageRegistration() {}")
+    try framework("Middle", source: "import Leaf\npublic func middle() -> Int { leaf() }", extra: ["-framework", "Leaf"])
+    let bundle = products.appendingPathComponent("Fixture.xctest"), image = bundle.appendingPathComponent("Fixture")
+    try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+    let source = root.appendingPathComponent("Fixture.swift")
+    try Data("import Testing\nimport Middle\n@Test func local() { _ = middle() }".utf8).write(to: source)
+    _ = try query(["swiftc"] + flags + ["-module-name", "Fixture", "-Xlinker", "-bundle", "-Xlinker", "-rpath", "-Xlinker", packages.path,
+        "-Xlinker", "-rpath", "-Xlinker", "@loader_path/Frameworks", "-framework", "Middle", source.path, "-o", image.path])
+    try PropertyListSerialization.data(fromPropertyList: ["CFBundleExecutable": "Fixture", "CFBundlePackageType": "BNDL"], format: .binary, options: 0)
+        .write(to: bundle.appendingPathComponent("Info.plist"))
+    // Normal XCBuild products that cannot supply a framework/dylib install name.
+    for path in ["Support.o", "Resources.bundle", "Extension.appex"] { try Data().write(to: products.appendingPathComponent(path)) }
+    let run = products.appendingPathComponent("Fixture.xctestrun")
+    func capture(_ environment: [String: String] = [:], hosted: Bool = false, copies: [String: String] = [:], failures: @escaping (String, String) -> Void = { _, _ in }) throws -> [String: LinkedTestingRecords.Inventory]? {
+        let target: [String: Any] = ["BlueprintName": "Fixture", "TestBundlePath": "__TESTROOT__/Fixture.xctest", "IsAppHostedTestBundle": hosted,
+            "TestingEnvironmentVariables": ["DYLD_FRAMEWORK_PATH": "__TESTROOT__/PackageFrameworks", "DYLD_LIBRARY_PATH": "__TESTROOT__/PackageFrameworks"].merging(environment) { _, new in new }]
+        try PropertyListSerialization.data(fromPropertyList: ["TestConfigurations": [["TestTargets": [target]]]], format: .binary, options: 0).write(to: run)
+        return LinkedTestingRecords.capture(testRun: run, products: products, frameworkCopies: copies, diagnostic: failures)
+    }
+    var positiveFailures: [String] = []
+    let positive = try #require(capture(failures: { _, value in positiveFailures.append(value) })?["Fixture"], "\(positiveFailures)")
+    #expect(positive.records.count == 2)
+    #expect(positive.records.contains { $0.contains("Leaf") })
+    let embedded = bundle.appendingPathComponent("Frameworks/Middle.framework")
+    try FileManager.default.createDirectory(at: embedded.deletingLastPathComponent(), withIntermediateDirectories: false)
+    try FileManager.default.copyItem(at: packages.appendingPathComponent("Middle.framework"), to: embedded)
+    #expect(try capture() == [:])
+    let copyMap = [XcodeResourceInputs.path(embedded.path, relativeTo: "")!: XcodeResourceInputs.path(packages.appendingPathComponent("Middle.framework").path, relativeTo: "")!]
+    #expect(try capture(copies: copyMap)?["Fixture"] == positive)
+    try FileManager.default.removeItem(at: embedded)
+    #expect(try capture(hosted: true) == [:])
+    #expect(try capture(["DYLD_INSERT_LIBRARIES": "__TESTROOT__/PackageFrameworks/Leaf.framework/Leaf"]) == [:])
+    #expect(try capture(["DYLD_IMAGE_SUFFIX": "_debug"]) == [:])
+    #expect(try capture(["DYLD_VERSIONED_FRAMEWORK_PATH": "__TESTROOT__/PackageFrameworks"]) == [:])
+    let shadow = packages.appendingPathComponent("Testing.framework")
+    try FileManager.default.createDirectory(at: shadow, withIntermediateDirectories: false)
+    var failure = ""
+    #expect(try capture(failures: { _, value in failure = value }) == [:])
+    #expect(failure.contains("Testing.framework"))
+    try FileManager.default.removeItem(at: shadow)
+    let second = products.appendingPathComponent("Other")
+    try FileManager.default.createDirectory(at: second, withIntermediateDirectories: false)
+    try FileManager.default.copyItem(at: packages.appendingPathComponent("Middle.framework"), to: second.appendingPathComponent("Middle.framework"))
+    #expect(try capture(["DYLD_FRAMEWORK_PATH": "__TESTROOT__/Other:__TESTROOT__/PackageFrameworks"], failures: { _, value in failure = value }) == [:])
+    #expect(failure.contains("ambiguous") && failure.contains("Middle.framework"))
+    let leaf = packages.appendingPathComponent("Leaf.framework/Leaf")
+    let original = try Data(contentsOf: leaf)
+    try Data().write(to: leaf)
+    #expect(try capture(failures: { _, value in failure = value }) == [:])
+    #expect(failure.contains("Leaf.framework/Leaf"))
+    try FileManager.default.removeItem(at: leaf)
+    #expect(try capture() == [:])
+    let outside = root.appendingPathComponent("OutsideLeaf")
+    try original.write(to: outside)
+    try FileManager.default.createSymbolicLink(at: leaf, withDestinationURL: outside)
+    #expect(try capture() == [:])
+    try FileManager.default.removeItem(at: leaf)
+    try Data(contentsOf: packages.appendingPathComponent("Middle.framework/Middle")).write(to: leaf)
+    #expect(try capture(failures: { _, value in failure = value }) == [:])
+    #expect(failure.contains("install name"))
+    try original.write(to: leaf)
+    try framework("Leaf", source: "import Testing\npublic func leaf() -> Int { 3 }\n@Test func packageRegistration() {}\n@Test func extraRegistration() {}")
+    let extra = try #require(capture()?["Fixture"])
+    #expect(extra.records.count == 3)
+    var graph = DependencyGraph()
+    XcodeCompilerGraph.resolveDispatch(&graph, tables: [:], linkedTestingRecords: ["Fixture": extra])
+    #expect(graph.swiftTestingFactoriesByTarget?["Fixture"] == nil)
+    #expect(graph.swiftTestingProcessFailures?["Fixture"]?.contains("registration") == true)
+    // A constructor in a transitive framework can register or load arbitrary code.
+    let startup = root.appendingPathComponent("Startup.c"), object = root.appendingPathComponent("Startup.o")
+    try Data("int started; __attribute__((constructor)) static void start(void) { started = 1; }".utf8).write(to: startup)
+    _ = try query(["clang", "-c", startup.path, "-o", object.path])
+    try framework("Leaf", source: "public func leaf() -> Int { 3 }", extra: [object.path])
+    #expect(try capture(failures: { _, value in failure = value }) == [:])
+    #expect(failure.contains("startup") && failure.contains("Leaf.framework/Leaf"))
+    try framework("Leaf", source: "import Darwin\npublic func leaf() -> Int { _ = dlopen(\"plugin.dylib\", RTLD_NOW); return 3 }")
+    #expect(try capture(failures: { _, value in failure = value }) == [:])
+    #expect(failure.contains("dynamic loading"))
+}
+
+@Test func linkedProcessFailureSurvivesCompactArchives() throws {
+    var snapshot = XcodeTestGraph(targets: [], tests: [])
+    var graph = DependencyGraph()
+    graph.swiftTestingProcessInventoryVersion = LinkedTestingRecords.inventoryVersion
+    graph.swiftTestingProcessFailures = ["Tests": "Uncaptured linked Swift Testing registration: missing"]
+    snapshot.dependencies = graph
+    let restored = try GraphArchive.decode(GraphArchive.encode(snapshot))
+    #expect(restored.dependencies?.swiftTestingProcessFailures == graph.swiftTestingProcessFailures)
+}

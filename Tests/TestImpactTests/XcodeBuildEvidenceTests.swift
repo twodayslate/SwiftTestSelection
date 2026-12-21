@@ -949,3 +949,79 @@ func compiledMetalPathAliasesCannotHideRepositoryInputs(kind: String) throws {
     #expect(report.ignoredChanges.isEmpty)
     #expect(report.diagnostics.contains { $0.code == "documentation_exclusion_blocked" })
 }
+
+@Test func iOSResourceInventoryAuthenticatesMacOSMacroSDKAndDriverOptions() throws {
+    let f = try EvidenceFixture()
+    func query(_ args: [String]) throws -> String {
+        try CommandRunner.run("xcrun", args, at: f.root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    let developer = try CommandRunner.run("xcode-select", ["-p"], at: f.root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let hostSDK = try query(["--sdk", "macosx", "--show-sdk-path"])
+    let targetSDK = try query(["--sdk", "iphonesimulator", "--show-sdk-path"])
+    let targetPlatform = try query(["--sdk", "iphonesimulator", "--show-sdk-platform-path"])
+    let settings = try JSONSerialization.data(withJSONObject: [["buildSettings": ["DEVELOPER_DIR": developer,
+        "PLATFORM_DIR": targetPlatform, "SDKROOT": targetSDK, "TOOLCHAIN_DIR": developer + "/Toolchains/XcodeDefault.xctoolchain"]]])
+    let product = f.derived.appendingPathComponent("Build/Products/Debug/FixtureMacros").path
+    let info = f.derived.appendingPathComponent("macro.dat")
+    let stub = hostSDK + "/System/Library/Frameworks/CFNetwork.framework/CFNetwork.tbd"
+    let compiler = developer + "/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc"
+    let target = "arm64-apple-macosx13.0"
+    var commands = f.resourceCommands
+    let arguments = [compiler, "-sdk", hostSDK, "-target", target, "-emit-executable", "-suppress-warnings", "-no-stdlib-rpath", "-o", product]
+    commands["macro-link"] = ["tool": "shell", "args": arguments, "inputs": [f.list.path], "outputs": [product],
+        "deps-style": "dependency-info", "deps": [info.path]]
+    func writeRecords(_ input: String = "") throws {
+        try Data(("\0ld-test\0\u{10}" + (input.isEmpty ? stub : input) + "\0\u{40}" + product + "\0").utf8).write(to: info)
+    }
+    try writeRecords()
+    try f.save(commands: commands)
+    let evidence = try f.evidence()
+    #expect(evidence.resourceInputs(settings: settings)?.coverage == .complete)
+    for flags in [["-emit-executable=yes"], ["-suppress-warnings=yes"], ["-no-stdlib-rpath=yes"], ["-Xlinker", "-emit-executable"],
+                  ["-fobjc-arc"], ["-unknown-link-option"], ["-Xlinker", "@hidden.rsp"]] {
+        commands["macro-link"]?["args"] = [compiler, "-sdk", hostSDK, "-target", target] + flags + ["-o", product]
+        try f.save(commands: commands)
+        var failure: String?
+        #expect(try f.evidence().resourceInputs(settings: settings, diagnostic: { failure = $0 })?.coverage == .unverifiedLinkCommand)
+        #expect(failure?.contains("macro-link") == true)
+        #expect(failure?.contains(flags.last!) == true)
+    }
+    for args in [arguments.map { $0 == hostSDK ? hostSDK + ".unknown" : $0 },
+                 arguments.map { $0 == compiler ? "/usr/bin/swiftc" : $0 },
+                 arguments.map { $0 == target ? "arm64-apple-ios26.0-simulator" : $0 },
+                 arguments + ["-sdk", hostSDK]] {
+        commands["macro-link"]?["args"] = args
+        try f.save(commands: commands)
+        #expect(try f.evidence().resourceInputs(settings: settings) == nil)
+    }
+    commands["macro-link"]?["args"] = arguments
+    try f.save(commands: commands)
+    for input in [f.folder.appendingPathComponent("outside.tbd").path, hostSDK + "/../../../../../../outside.tbd",
+                  URL(fileURLWithPath: hostSDK).deletingLastPathComponent().appendingPathComponent("Unknown.sdk/usr/lib/libunknown.tbd").path] {
+        try writeRecords(input)
+        #expect(try f.evidence().resourceInputs(settings: settings) == nil)
+    }
+    try writeRecords()
+    try f.write("changed", to: info)
+    #expect(evidence.resourceInputs(settings: settings) == nil)
+    try FileManager.default.removeItem(at: info)
+    #expect(try f.evidence().resourceInputs(settings: settings) == nil)
+}
+
+@Test func arcLinkFlagHasOnlyTheClangDriverForm() throws {
+    let command = try JSONDecoder().decode(XcodeBuildEvidence.Command.self, from: Data(#"{"tool":"shell","args":[]}"#.utf8))
+    for (driver, flags, valid) in [("clang", ["-fobjc-arc"], true), ("clang++", ["-fobjc-arc"], true),
+                                   ("swiftc", ["-fobjc-arc"], false), ("clang", ["-fobjc-arc=yes"], false),
+                                   ("clang", ["-Xlinker", "-fobjc-arc"], false)] {
+        var candidate = command
+        candidate.args = ["/usr/bin/" + driver] + flags + ["-o", "/build/product"]
+        #expect((XcodeLinkInputs.manifestOperands(candidate, fileLists: [], build: "/build", sdkRoots: [], hasDependencyRecords: true) != nil) == valid)
+    }
+}
+
+@Test func executableDriverModeNeedsSealedImplicitInputs() throws {
+    var command = try JSONDecoder().decode(XcodeBuildEvidence.Command.self, from: Data(#"{"tool":"shell","args":[]}"#.utf8))
+    command.args = ["/usr/bin/swiftc", "-emit-executable", "-suppress-warnings", "-no-stdlib-rpath", "-o", "/build/product"]
+    #expect(XcodeLinkInputs.manifestOperands(command, fileLists: [], build: "/build", sdkRoots: []) == nil)
+    #expect(XcodeLinkInputs.manifestOperands(command, fileLists: [], build: "/build", sdkRoots: [], hasDependencyRecords: true) == [])
+}

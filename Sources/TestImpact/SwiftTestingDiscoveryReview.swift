@@ -27,7 +27,7 @@ public struct SwiftTestingProcessAudit: Encodable, Sendable {
               let process = graph.functions[root], process.dynamicDeclarations.isEmpty,
               process.uncertainties.isSubset(of: [SwiftTestingDiscoveryRoots.unresolvedEffects]),
               let registrations = graph.swiftTestingRegisteredFactories else {
-            failure = "Missing linked registration inventory for " + target
+            failure = "Missing linked registration inventory for " + target + (graph.swiftTestingProcessFailures?[target].map { ": " + $0 } ?? "")
             return
         }
         factories = linked.sorted()

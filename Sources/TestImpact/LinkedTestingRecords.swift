@@ -7,8 +7,8 @@ import Foundation
 /// Unknown dylibs, image layouts and stripped registration symbols leave
 /// discovery open. A source import list cannot establish these facts.
 enum LinkedTestingRecords {
-    // Version 8 checks loader search directories before closing the process inventory.
-    static let inventoryVersion = 8
+    // Version 9 follows retained package framework loads and checks each image for startup effects.
+    static let inventoryVersion = 9
 
     struct Assertion: Hashable {
         let thunk: String
@@ -37,7 +37,8 @@ enum LinkedTestingRecords {
         }
     }
 
-    static func capture(testRun: URL?, products: URL, plainCases: [String: [XCTestDiscoveryCase]] = [:]) -> [String: Inventory]? {
+    static func capture(testRun: URL?, products: URL, plainCases: [String: [XCTestDiscoveryCase]] = [:],
+                        frameworkCopies: [String: String] = [:], diagnostic: @escaping (String, String) -> Void = { _, _ in }) -> [String: Inventory]? {
         let run: URL
         if let testRun { run = testRun }
         else {
@@ -60,7 +61,6 @@ enum LinkedTestingRecords {
         }
         // A test target runs its bundle in its own host process. Repeated plan
         // configurations may load different images for the same target.
-        var inspected: [String: [URL: Inventory]] = [:]
         lazy var runtimeCheckers = installedMainThreadCheckers(at: products)
         var checkedLibraries: [URL: Bool] = [:]
         func platformInjection(_ path: Substring) -> Bool {
@@ -79,6 +79,10 @@ enum LinkedTestingRecords {
             return verified
         }
         func processRecords(_ target: [String: Any], name: String) -> Inventory? {
+            var complete = false, reported = false
+            func report(_ reason: String) { reported = true; diagnostic(name, reason) }
+            defer { if !complete && !reported { diagnostic(name, "Unverified hostless process configuration, injection or image metadata") } }
+            var directories: [URL] = []
             for key in ["TestingEnvironmentVariables", "EnvironmentVariables"] {
                 guard let raw = target[key] else { continue }
                 guard let environment = raw as? [String: String] else { return nil }
@@ -90,7 +94,17 @@ enum LinkedTestingRecords {
                          "DYLD_VERSIONED_FRAMEWORK_PATH", "DYLD_VERSIONED_LIBRARY_PATH":
                         for component in value.components(separatedBy: ":") {
                             if platformSearchDirectories.contains(component) { continue }
-                            guard let directory = product(component), unshadowedDirectory(directory, productsPath: productsPath) else { return nil }
+                            guard let directory = product(component) else {
+                                report("Unverified loader search directory: " + component)
+                                return nil
+                            }
+                            if variable.contains("VERSIONED") {
+                                guard unshadowedDirectory(directory, productsPath: productsPath) else {
+                                    report("Unsupported versioned loader search directory: " + component)
+                                    return nil
+                                }
+                            }
+                            if !directories.contains(directory) { directories.append(directory) }
                         }
                     default: return nil
                     }
@@ -103,10 +117,10 @@ enum LinkedTestingRecords {
                   target["IsUITestBundle"] as? Bool != true, target["UseDestinationArtifacts"] as? Bool != true,
                   let path = target["TestBundlePath"] as? String, let bundle = product(path),
                   let image = executableWithoutPrincipalClass(in: bundle) else { return nil }
-            if let cached = inspected[name]?[image] { return cached }
-            guard let symbols = recordsInImage(image, plainCases: plainCases[name] ?? [], productsPath: productsPath) else { return nil }
-            inspected[name, default: [:]][image] = symbols
-            return symbols
+            let result = LinkedTestingImageClosure(productsPath: productsPath, searchDirectories: directories,
+                plainCases: plainCases[name] ?? [], frameworkCopies: frameworkCopies, diagnostic: report).records(image)
+            complete = result != nil
+            return result
         }
         var recordsByTarget: [String: Inventory] = [:], incomplete = Set<String>()
         for configuration in configurations {
@@ -198,52 +212,26 @@ enum LinkedTestingRecords {
         }
     }
 
-    private static let testingLibraries = Set(["Testing", "XCTest"].flatMap {
+    static let testingLibraries = Set(["Testing", "XCTest"].flatMap {
         ["@rpath/\($0).framework/\($0)", "@rpath/\($0).framework/Versions/A/\($0)"]
     } + ["@rpath/libXCTestSwiftSupport.dylib"])
 
     static func recordsInImage(_ image: URL, plainCases: [XCTestDiscoveryCase] = [], productsPath: String? = nil) -> Inventory? {
-        let directory = image.deletingLastPathComponent()
-        // Support the 64-bit little-endian thin image ABI. Do not silently
-        // inspect only the host slice of a universal test product.
-        guard let file = try? FileHandle(forReadingFrom: image) else { return nil }
-        defer { try? file.close() }
-        guard (try? file.read(upToCount: 4)) == Data([0xcf, 0xfa, 0xed, 0xfe]),
-              let loads = try? CommandRunner.run("xcrun", ["otool", "-L", image.path], at: directory).text,
-              let layout = try? CommandRunner.run("xcrun", ["otool", "-l", image.path], at: directory).text,
-              layout.contains("cmd LC_SEGMENT_64") else { return nil }
-        let lines = loads.split(separator: "\n")
-        guard lines.first == Substring(image.path + ":"), lines.count > 1 else { return nil }
-        for line in lines.dropFirst() {
-            guard let end = line.range(of: " (compatibility version ") else { return nil }
-            let path = line[..<end.lowerBound].trimmingCharacters(in: .whitespaces)
-            guard !path.split(separator: "/").contains("..") else { return nil }
-            guard path.hasPrefix("/System/Library/") || path.hasPrefix("/usr/lib/") ||
-                    testingLibraries.contains(path) else { return nil }
-        }
+        LinkedTestingImageClosure(productsPath: productsPath, searchDirectories: [], plainCases: plainCases).records(image)
+    }
 
+    static func inspectImage(_ image: URL, layout: String, plainCases: [XCTestDiscoveryCase], diagnostic: (String) -> Void) -> Inventory? {
+        let directory = image.deletingLastPathComponent()
+        var completed = false
+        var problem = "Unverified image metadata"
+        defer { if !completed { diagnostic(image.path + ": " + problem) } }
         let linesOfLayout = layout.split(separator: "\n")
         let fields = linesOfLayout.map { $0.split(whereSeparator: \.isWhitespace) }
         // A bundle initializer or Objective-C +load method can load another
         // image before the platform agent begins Swift Testing discovery.
         var classCount: UInt64 = 0
         for (index, field) in fields.enumerated() {
-            if field == ["cmd", "LC_DYLD_ENVIRONMENT"] { return nil }
-            if field == ["cmd", "LC_RPATH"] {
-                guard index + 2 < fields.count else { return nil }
-                let entry = linesOfLayout[index + 2].drop(while: \.isWhitespace)
-                guard entry.hasPrefix("path "), let end = entry.range(of: " (offset ", options: .backwards) else { return nil }
-                let path = entry.dropFirst(5)[..<end.lowerBound]
-                if path == "/usr/lib/swift" { continue }
-                // The executable is a platform xctest agent. Other executable-
-                // relative paths could escape the agent's installed frameworks.
-                if path == "@executable_path/Frameworks" { continue }
-                guard path.hasPrefix("@loader_path/"), let productsPath,
-                      path == "@loader_path/../Frameworks" || !path.split(separator: "/").contains("..") else { return nil }
-                let resolved = directory.appendingPathComponent(String(path.dropFirst("@loader_path/".count)))
-                    .standardizedFileURL.resolvingSymlinksInPath()
-                guard resolved.path.hasPrefix(productsPath + "/"), unshadowedDirectory(resolved, productsPath: productsPath) else { return nil }
-            }
+            problem = "Unsupported startup section or load command: " + field.joined(separator: " ")
             if field == ["cmd", "LC_ROUTINES_64"] || field == ["sectname", "__objc_nlclslist"] ||
                 field == ["sectname", "__objc_nlcatlist"] { return nil }
             // A category can replace a framework discovery hook on an existing class.
@@ -259,11 +247,13 @@ enum LinkedTestingRecords {
         }
         var inventory = Inventory()
         if classCount > 0 {
+            problem = "Unverified Objective-C discovery classes or hooks"
             guard let metadata = try? CommandRunner.run("xcrun", ["otool", "-ov", image.path], at: directory).text,
                   verifiedClasses(in: metadata, count: classCount, plainCases: plainCases, inventory: &inventory) else { return nil }
         }
         let sections = fields.indices.filter { fields[$0] == ["sectname", "__swift5_tests"] }
-        if sections.isEmpty { return inventory }
+        if sections.isEmpty { completed = true; return inventory }
+        problem = "Missing or malformed Swift Testing registration symbols"
         guard sections.count == 1, let index = sections.first, index + 3 < fields.count,
               fields[index + 1].count == 2, fields[index + 1][0] == "segname",
               let start = hexField(fields[index + 2], name: "addr"),
@@ -278,7 +268,8 @@ enum LinkedTestingRecords {
         }
         // Each SDK record has two UInt32 fields and three pointer-sized fields.
         // Checking the section extent detects missing symbols even if nm succeeds.
-        return UInt64(inventory.records.count) == size / 32 ? inventory : nil
+        completed = UInt64(inventory.records.count) == size / 32
+        return completed ? inventory : nil
     }
 
     // XCTest calls class hooks and constructs case instances while discovering suites.
