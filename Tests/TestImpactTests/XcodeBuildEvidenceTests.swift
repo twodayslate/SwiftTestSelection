@@ -309,6 +309,21 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
     #expect(!allows(["-vfsoverlay", "/project/overlay.yaml"], clang))
     #expect(!allows(["-Xcc", "-isystem", "-Xcc", "/project/headers"], clang))
     #expect(allows(["-I/derived/Build/Products/Debug/include"], clang))
+    let literalDefinitions = [["-DFEATURE"], ["-D", "DEBUG=1"], ["-DEMPTY="], ["-DCOUNT=0xffUL"],
+        ["--define-macro=OFFSET=-1"], ["--define-macro", "COUNT=2"],
+        ["-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_DEBUG"]]
+    for definitions in literalDefinitions {
+        #expect(allows(definitions.flatMap { ["-Xcc", $0] }, clang))
+        #expect(allows(["-Xcc", "-Wp," + definitions.joined(separator: ",")], clang))
+    }
+    let unsupportedDefinitions = [["-DVALUE(x)=x"], ["-D", "ALIAS=OTHER"], ["-DTEXT=\"fixture\""],
+        ["--define-macro=ALIAS=OTHER"], ["--define-macro", "VALUE(x)=1"],
+        ["-DINVALID-NAME=1"], ["-DCOUNT=(1)"], ["-D"], ["--define-macro"]]
+    for definitions in unsupportedDefinitions {
+        #expect(!allows(definitions.flatMap { ["-Xcc", $0] }, clang))
+        #expect(!allows(["-Xcc", "-Wp," + definitions.joined(separator: ",")], clang))
+    }
+    #expect(!allows(["-Xfrontend", "-Xcc", "-Xfrontend", "-DVALUE(x)=x"], clang))
     #expect(!allows([], clang.merging(["isBridgingHeaderDependency": true]) { _, new in new }))
     #expect(!allows([], clang.merging(["clangModuleMapPath": "/project/EmbeddedBytes/module.modulemap"]) { _, new in new }))
     #expect(!allows([], ["moduleName": "Unverified", "clangModulePath": "/build/Unverified.pcm"]))
@@ -320,7 +335,7 @@ private func legacyResourceArtifact(_ f: EvidenceFixture) throws -> XcodeBuildAr
         let saved = try JSONDecoder().decode(HeadOnlyBuildEvidence.self, from: data)
         #expect((saved.resourceValidationFailure(for: ["Reviewed.swift"]) == nil) == (evidence == true))
     }
-    for version in 5...8 {
+    for version in 5..<HeadOnlyBuildEvidence.currentVersion {
         proof.version = version
         proof.hasOnlySystemClangInputs = true
         #expect(proof.resourceValidationFailure(for: ["Reviewed.swift"]) != nil)

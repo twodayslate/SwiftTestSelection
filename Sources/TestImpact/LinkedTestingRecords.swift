@@ -7,8 +7,8 @@ import Foundation
 /// Unknown dylibs, image layouts and stripped registration symbols leave
 /// discovery open. A source import list cannot establish these facts.
 enum LinkedTestingRecords {
-    // Version 9 follows retained package framework loads and checks each image for startup effects.
-    static let inventoryVersion = 9
+    // Version 10 requires sealed link inputs and actual callers for runtime lookups.
+    static let inventoryVersion = 10
 
     struct Assertion: Hashable {
         let thunk: String
@@ -38,7 +38,7 @@ enum LinkedTestingRecords {
     }
 
     static func capture(testRun: URL?, products: URL, plainCases: [String: [XCTestDiscoveryCase]] = [:],
-                        frameworkCopies: [String: String] = [:], diagnostic: @escaping (String, String) -> Void = { _, _ in }) -> [String: Inventory]? {
+                        frameworkCopies: [String: String] = [:], availabilityInputs: [String: LinkedAvailabilityInputs] = [:], diagnostic: @escaping (String, String) -> Void = { _, _ in }) -> [String: Inventory]? {
         let run: URL
         if let testRun { run = testRun }
         else {
@@ -120,7 +120,7 @@ enum LinkedTestingRecords {
                   let path = target["TestBundlePath"] as? String, let bundle = product(path),
                   let image = executableWithoutPrincipalClass(in: bundle) else { return nil }
             let result = LinkedTestingImageClosure(productsPath: productsPath, searchDirectories: directories,
-                frameworkDirectories: frameworkDirectories, plainCases: plainCases[name] ?? [], frameworkCopies: frameworkCopies, diagnostic: report).records(image)
+                frameworkDirectories: frameworkDirectories, plainCases: plainCases[name] ?? [], frameworkCopies: frameworkCopies, availabilityInputs: availabilityInputs, diagnostic: report).records(image)
             complete = result != nil
             return result
         }

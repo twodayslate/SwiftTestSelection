@@ -180,3 +180,7 @@ Xcode's generated JSON `all-product-headers.yaml` with version zero and no roots
 is accepted as an empty Clang overlay. Repository overlays, redirections,
 fallthrough changes, unsupported keys,
 missing files and unverified PCM overlays remain conservative.
+
+[Compiler input closures](CompilerInputClosures.md) describes authenticated
+relative PCM imports and unchanged pinned package module maps. The saved runtime
+audit preserves the first rejected module, dependency or package input.

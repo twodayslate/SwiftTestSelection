@@ -56,6 +56,20 @@ enum XcodeLinkInputs {
             var bound = command
             bound.args = matches[0].args
             bound.workingDirectory = matches[0].directory
+            // XCBuild's built-in linker omits LD_GENERATE_MAP_FILE from its
+            // output list. Bind this output-only operand from the same unique
+            // logged invocation; manifestOperands still requires a build path.
+            var words: [String] = [], raw = matches[0].args.dropFirst()
+            while let word = raw.popFirst() {
+                if word == "-Xlinker" || word == "-Xclang-linker" {
+                    guard let value = raw.popFirst() else { return command }
+                    words.append(value)
+                } else if word.hasPrefix("-Wl,") { words += word.dropFirst(4).components(separatedBy: ",") }
+                else { words.append(word) }
+            }
+            if words.filter({ $0 == "-map" }).count == 1, let index = words.firstIndex(of: "-map"), index + 1 < words.count {
+                bound.outputs = (bound.outputs ?? []) + [words[index + 1]]
+            }
             return bound
         }
     }

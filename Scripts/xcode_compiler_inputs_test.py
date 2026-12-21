@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Zachary Gorak
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+"""Matched availability controls: fresh capture, saved review and product verification."""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+from xcode_reviewed_effects_test import prepare, ROOT, UI
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--tool', type=Path, required=True)
+    parser.add_argument('--destination', required=True)
+    parser.add_argument('--work', type=Path)
+    args = parser.parse_args()
+    tool = args.tool.resolve(strict=True)
+    work = (args.work or Path(tempfile.mkdtemp(prefix='compiler-input-controls-'))).resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    ledger = {}
+    for name, version, loader in [('control', 16, False), ('availability', 27, False), ('mixed', 27, True)]:
+        folder = work / name
+        folder.mkdir(exist_ok=True)
+        app, retained = folder / 'source', folder / 'retained'
+        graph = retained / 'head-graph.json'
+        def run(*command): return subprocess.check_output(list(map(str, command)), cwd=app, text=True).strip()
+        if not app.exists():
+            prepare(app)
+            registration = app / 'UnitTests/Registration.swift'
+            text = registration.read_text().replace('#expect(true)', f'if #available(iOS {version}.0, *) {{ #expect(seed() == 4) }} else {{ #expect(seed() > 0) }}')
+            if loader: text += '\nimport Darwin\npublic func projectLookup() { _ = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "projectHook") }\n'
+            registration.write_text(text)
+            run('git', 'init', '-q')
+            mappings = app / '.swift-test-selection.json'
+            policy = json.loads(mappings.read_text())
+            policy['swiftTestingDiscoveryRules'][0]['inputs']['UnitTests/Registration.swift'] = run('git', 'hash-object', 'UnitTests/Registration.swift')
+            mappings.write_text(json.dumps(policy))
+            ui = app / UI
+            ui.write_text(ui.read_text().replace('"after"', '"before"'))
+            run('git', 'add', '.')
+            run('git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Base')
+            ui.write_text(ui.read_text().replace('"before"', '"after"'))
+            run('git', 'add', '.')
+            run('git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Assertion message')
+        options = ['--project', app / 'ImpactDemo.xcodeproj', '--scheme', 'ImpactDemo', '--test-plan', 'AllTests', '--configuration', 'Debug',
+                   '--destination', args.destination, '--strict-mappings', '--xcodebuild-arg=-enableCodeCoverage', '--xcodebuild-arg=NO']
+        report = folder / 'capture.json'
+        if not graph.exists():
+            run(tool, 'select', *options, '--base', 'HEAD~1', '--head', 'HEAD', '--head-only', '--build-time-sil', ROOT / 'Scripts/capture-build.py',
+                '--retain-build', retained, '--format', 'json', '--output', report)
+        fresh = json.loads(report.read_text())
+        saved = json.loads(run(tool, 'select', *options, '--base', 'HEAD~1', '--head', 'HEAD', '--head-only', '--head-graph', graph, '--format', 'json'))
+        assert saved['selectedTests'] == fresh['selectedTests'], (name, saved, fresh)
+        verified = json.loads(run(tool, 'verify-build', *options, '--report', report, '--head-graph', graph))
+        audit = json.loads(run(tool, 'runtime-audit', '--graph', graph))
+        (folder / 'audit.json').write_text(json.dumps(audit, indent=2))
+        (folder / 'verified.json').write_text(json.dumps(verified, indent=2))
+        process = audit['processes']['UnitTests']
+        if loader:
+            assert 'dynamic loading' in process.get('failure', ''), process
+            assert 'UnitTests/Recovery/first()' in fresh['selectedTests']
+        else:
+            assert not process.get('failure'), process
+            assert 'UnitTests/Recovery/first()' not in fresh['selectedTests']
+        ledger[name] = dict(selectedTests=fresh['selectedTests'], process=process, savedReviewAgrees=True, productsVerified=True)
+        (work / 'results.json').write_text(json.dumps(ledger, indent=2))
+        print(name, len(fresh['selectedTests']), process.get('failure', 'verified'), flush=True)
+    assert ledger['control']['selectedTests'] == ledger['availability']['selectedTests']
+    print('Matched controls converged; real lookup retained fallback:', work, flush=True)
+
+
+if __name__ == '__main__': main()

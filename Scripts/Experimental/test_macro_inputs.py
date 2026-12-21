@@ -68,6 +68,15 @@ class MacroInputsTests(unittest.TestCase):
         self.local.write_text('changed repository resource')
         self.assertNotEqual(before, self.snapshot())  # pre/post build mismatch
 
+    def test_local_source_control_requires_the_same_pin_and_bytes(self):
+        resolution = self.source / 'Package.resolved'
+        value = json.loads(resolution.read_text())
+        value['pins'][0]['kind'] = 'localSourceControl'
+        resolution.write_text(json.dumps(value))
+        self.assertEqual(self.snapshot()['modules'], {'ExampleMacros': 'example-macros'})
+        self.plugin.write_text('edited local package')
+        with self.assertRaises(ValueError): self.snapshot()
+
     def test_missing_untracked_symlink_and_stale_pin_inputs_are_rejected(self):
         for path in [self.plugin, self.resource, self.local, self.external]:
             original = path.read_bytes()

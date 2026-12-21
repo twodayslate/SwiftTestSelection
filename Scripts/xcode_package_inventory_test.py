@@ -22,7 +22,7 @@ def write(path, text):
     path.write_text(text)
 
 
-def prepare(work):
+def prepare(work, clang_inputs=False):
     app = work / 'source'
     shutil.copytree(ROOT / 'Fixtures/XcodeUITests', app)
     macro = work / 'fixture-macros'
@@ -47,6 +47,14 @@ public struct Answer: ExpressionMacro {
 }
 @main struct Plugin: CompilerPlugin { let providingMacros: [Macro.Type] = [Answer.self] }
 ''')
+    if clang_inputs:
+        manifest = macro / 'Package.swift'
+        manifest.write_text(manifest.read_text().replace('.target(name: "MacroSupport", dependencies: ["AnswerPlugin"])',
+            '.target(name: "NativeShim"), .target(name: "MacroSupport", dependencies: ["AnswerPlugin", "NativeShim"])'))
+        write(macro / 'Sources/NativeShim/include/Value.h', 'static inline int nativeValue(void) { return 0; }\n')
+        write(macro / 'Sources/NativeShim/Value.c', '#include "Value.h"\n')
+        support = macro / 'Sources/MacroSupport/Answer.swift'
+        support.write_text('import NativeShim\n' + support.read_text())
     run('git', 'init', '-q', cwd=macro)
     run('git', 'add', '.', cwd=macro)
     run('git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Pinned macro', cwd=macro)
@@ -88,6 +96,12 @@ let package = Package(name: "Middle", platforms: [.iOS(.v16)], products: [.libra
     data['testTargets'] = [t for t in data['testTargets'] if t['target']['name'] == 'UnitTests']
     plan.write_text(json.dumps(data))
     run('xcodebuild', '-resolvePackageDependencies', '-project', app / 'ImpactDemo.xcodeproj', '-scheme', 'ImpactDemo', cwd=app)
+    if clang_inputs:
+        resolution = json.loads(next(app.rglob('Package.resolved')).read_text())
+        pins = {p['identity']: p['state']['revision'] for p in resolution['pins']}
+        write(app / '.swift-test-selection-macro-inputs.json', json.dumps(dict(version=1,
+            plugins=[dict(module='AnswerPlugin', package='fixture-macros', access='syntax-and-declared-files')],
+            packages={name: pins[name] for name in ['fixture-macros', 'swift-syntax']}, files=[], externalFiles={})))
     run('git', 'init', '-q', cwd=app)
     run('git', 'add', '.', cwd=app)
     unit_source = app / 'UnitTests/ProductionTests.swift'

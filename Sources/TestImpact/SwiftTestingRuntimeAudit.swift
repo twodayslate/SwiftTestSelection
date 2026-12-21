@@ -34,6 +34,12 @@ public struct SwiftTestingRuntimeAudit: Encodable, Sendable {
         var witnesses: [String: Bool]?
         var argumentProviders: [String]?
     }
+    public struct ClangInputs: Encodable, Sendable {
+        var verified: Bool
+        var failure: String?
+        var packageCheckouts: [String]
+    }
+    public var clangInputs: ClangInputs? = nil
     public var schemaVersion = 1
     public var revision: String?
     public var toolchain: String
@@ -102,7 +108,15 @@ public struct SwiftTestingRuntimeAudit: Encodable, Sendable {
         }
         let discovery = graph.functions.filter { SwiftTestingDiscoveryRoots.isDiscoveryRoot($0.key) }
             .mapValues { $0.uncertainties.sorted() }
-        return Self(revision: snapshot.buildArtifact?.revision, toolchain: graph.toolchain,
+        let clang: ClangInputs? = snapshot.buildArtifact.flatMap { artifact in
+            artifact.headOnlyBuildEvidence.map { proof in
+                let failure = proof.clangInputFailure ?? proof.clangPackageInputs?.validationFailure() ?? artifact.helperBindingBuildFailure
+                return ClangInputs(verified: proof.matches(artifact) && proof.version == HeadOnlyBuildEvidence.currentVersion &&
+                    proof.hasOnlySystemClangInputs == true && failure == nil, failure: failure,
+                    packageCheckouts: (proof.clangPackageInputs?.inventories.keys.map { $0 } ?? []).sorted())
+            }
+        }
+        return Self(clangInputs: clang, revision: snapshot.buildArtifact?.revision, toolchain: graph.toolchain,
             runtimeInventory: snapshot.runtimeInventory, graphDiagnostics: graph.diagnostics,
             testDiagnostics: graph.testDiagnostics, discoveryEffects: discovery,
             processes: Set(snapshot.targets.filter(\.isTest).map(\.name)).reduce(into: [:]) {

@@ -30,7 +30,7 @@ class XcodebuildArgumentTests(unittest.TestCase):
 
     def test_analyzer_owned_arguments_and_hidden_response_files_are_rejected(self):
         for argument in ['clean', 'build', '-derivedDataPath', '-project=Other.xcodeproj', '-only-testing:UI/Suite', '-showBuildSettings',
-                         'OTHER_SWIFT_FLAGS=-O', 'MTL_COMPILER_FLAGS[sdk=iphone*]=', 'SWIFT_EXEC=/tmp/compiler', '@hidden-arguments', '', 'bad\narg']:
+                         'OTHER_SWIFT_FLAGS=-O', 'MTL_COMPILER_FLAGS[sdk=iphone*]=', 'LD_GENERATE_MAP_FILE=NO', 'SWIFT_EXEC=/tmp/compiler', '@hidden-arguments', '', 'bad\narg']:
             with self.subTest(argument=argument), self.assertRaises(ValueError):
                 capture['validate_xcodebuild_arguments']([argument])
 

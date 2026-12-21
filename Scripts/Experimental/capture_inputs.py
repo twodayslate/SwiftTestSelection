@@ -85,7 +85,7 @@ def macro_input_snapshot(root, derived):
         if resolution.get('version') not in [2, 3]: raise ValueError('Unsupported macro package resolution: ' + str(path))
         for pin in resolution['pins']:
             identity = pin['identity']
-            if pin.get('kind') == 'remoteSourceControl':
+            if pin.get('kind') in ['remoteSourceControl', 'localSourceControl']:
                 pins.setdefault(identity, set()).add(pin['state'].get('revision'))
     package_roots = {}
     for identity, revision in packages.items():
@@ -166,3 +166,127 @@ def frontend_inputs(arguments, directory):
         raise ValueError('Primary files are absent from the source inventory')
     sources = list(dict.fromkeys(sources))
     return sources, [name for name in sources if name in primary_set], lists
+
+
+def package_clang_snapshot(root, derived):
+    """Authenticate complete pinned checkouts, including umbrella membership.
+
+    Invalid packages remain absent from the optional proof; they never prevent
+    an ordinary conservative capture. A change during the build invalidates it.
+    """
+    root, derived = pathlib.Path(root).resolve(), pathlib.Path(derived).resolve()
+    pins = {}
+    for directory, dirs, names in os.walk(root, followlinks=False):
+        dirs[:] = [n for n in dirs if n != '.git' and not (pathlib.Path(directory) / n).is_symlink()]
+        if 'Package.resolved' not in names: continue
+        try:
+            value = json.loads((pathlib.Path(directory) / 'Package.resolved').read_bytes())
+            if not isinstance(value, dict) or not isinstance(value.get('pins'), list): continue
+            file_pins = {}
+            for pin in value['pins']:
+                if not isinstance(pin, dict): raise ValueError('Invalid package pin')
+                if pin.get('kind') in ['remoteSourceControl', 'localSourceControl']:
+                    identity, state = pin.get('identity'), pin.get('state')
+                    if not isinstance(identity, str) or not isinstance(state, dict): raise ValueError('Invalid package pin')
+                    revision = state.get('revision')
+                    if revision is not None and not isinstance(revision, str): raise ValueError('Invalid package revision')
+                    file_pins.setdefault(identity.lower(), set()).add(revision)
+            # Publish only complete files; a malformed trailing pin must not
+            # leave a partial resolution in the optional package proof.
+            for identity, revisions in file_pins.items():
+                pins.setdefault(identity, set()).update(revisions)
+        except (OSError, ValueError): continue
+    files, failures = {}, {}
+    for identity, revisions in sorted(pins.items()):
+        if not re.fullmatch(r'[a-z0-9][a-z0-9._-]*', identity): continue
+        checkout = derived / 'SourcePackages/checkouts' / identity
+        if not checkout.exists(): continue
+        try:
+            if len(revisions) != 1: raise ValueError('Ambiguous package pin')
+            revision = next(iter(revisions))
+            if not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', revision): raise ValueError('Unpinned package')
+            if checkout != checkout.resolve(strict=True): raise ValueError('Symlinked package checkout')
+            tree = subprocess.check_output(['git', '--no-replace-objects', 'ls-tree', '-rz', revision, '--'], cwd=checkout, stderr=subprocess.PIPE)
+            package_files, expected = {}, set()
+            for record in tree.split(b'\0'):
+                if not record: continue
+                metadata, name = record.split(b'\t', 1)
+                mode, kind, blob = metadata.decode().split()
+                path = checkout / os.fsdecode(name)
+                if mode not in ['100644', '100755'] or kind != 'blob': raise ValueError('Package symlink/submodule: ' + str(path))
+                if path != path.resolve(strict=True) or not stat.S_ISREG(path.lstat().st_mode): raise ValueError('Unbounded package input: ' + str(path))
+                content = path.read_bytes()
+                algorithm = hashlib.sha1 if len(blob) == 40 else hashlib.sha256
+                if algorithm(b'blob ' + str(len(content)).encode() + b'\0' + content).hexdigest() != blob: raise ValueError('Package input differs from pin: ' + str(path))
+                if bool(path.stat().st_mode & stat.S_IXUSR) != (mode == '100755'): raise ValueError('Package mode differs from pin: ' + str(path))
+                package_files[str(path)] = hashlib.sha256(content).hexdigest()
+                expected.add(str(path))
+            actual = set()
+            for directory, dirs, names in os.walk(checkout, followlinks=False):
+                dirs[:] = [n for n in dirs if n != '.git']
+                for n in dirs:
+                    if (pathlib.Path(directory) / n).is_symlink(): raise ValueError('Package directory symlink')
+                actual.update(str(pathlib.Path(directory) / n) for n in names if n != '.git')
+            if not expected or actual != expected: raise ValueError('Added or missing package input: ' + str(checkout))
+            files.update(package_files)
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            failures[identity] = str(error)
+    return dict(files=files, failures=failures)
+
+
+def linked_input_snapshot(log, root):
+    """Seal actual ld map objects with the invocation and final image identity."""
+    import shlex
+    result = {}
+    lines = log.splitlines()
+    for i, line in enumerate(lines):
+        if not line.startswith('Ld ') or i + 2 >= len(lines): continue
+        try:
+            directory = shlex.split(lines[i + 1])
+            args = shlex.split(lines[i + 2])
+            if len(directory) != 2 or directory[0] != 'cd' or not args: continue
+            words, cursor = [], 0
+            while cursor < len(args):
+                word = args[cursor]
+                if word in ['-Xlinker', '-Xclang-linker']:
+                    cursor += 1
+                    words.append(args[cursor])
+                elif word.startswith('-Wl,'): words.extend(word[4:].split(','))
+                else: words.append(word)
+                cursor += 1
+            if words.count('-map') != 1 or words.count('-o') != 1: continue
+            output = pathlib.Path(words[words.index('-o') + 1])
+            map_path = pathlib.Path(words[words.index('-map') + 1])
+            contents = map_path.read_text()
+            if '# Path: ' + str(output) not in contents.splitlines(): continue
+            files = {str(map_path): hashlib.sha256(map_path.read_bytes()).hexdigest(),
+                     str(output): hashlib.sha256(output.read_bytes()).hexdigest()}
+            if not args[0].startswith('/'): continue
+            compiler = pathlib.Path(args[0]).resolve(strict=True)
+            files[str(compiler)] = hashlib.sha256(compiler.read_bytes()).hexdigest()
+            for flag in ['-filelist', '-dependency_info', '-add_ast_path', '-bundle_loader']:
+                for pos, word in enumerate(words):
+                    if word == flag:
+                        auxiliary = pathlib.Path(words[pos + 1])
+                        files[str(auxiliary)] = hashlib.sha256(auxiliary.read_bytes()).hexdigest()
+            in_objects = False
+            for row in contents.splitlines():
+                if row == '# Object files:': in_objects = True; continue
+                if in_objects and row.startswith('#'): break
+                if not in_objects: continue
+                match = re.fullmatch(r'\[\s*\d+\]\s+(.+)', row)
+                if not match: raise ValueError('Malformed object map')
+                value = match[1]
+                if value == 'linker synthesized': continue
+                if value.startswith(('/usr/lib/', '/System/Library/')) or value.endswith('.tbd'): continue
+                archive = re.fullmatch(r'(.+\.a)\(([^()]+)\)', value)
+                path = pathlib.Path(archive[1] if archive else value)
+                if not path.is_absolute(): raise ValueError('Relative link input: ' + str(path))
+                canonical = str(path.resolve(strict=True))
+                logical = str(path)
+                if logical.startswith(('/var/', '/tmp/')): logical = '/private' + logical
+                if logical != canonical: raise ValueError('Unbounded link input: ' + str(path))
+                files[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
+            result[str(output)] = dict(map=str(map_path), arguments=args, files=files)
+        except (OSError, ValueError, IndexError): continue
+    return result

@@ -68,11 +68,14 @@ enum RetainedXcodeBuild {
         }
         graph.buildArtifact?.helperFormattingBuild = try? .capture(log: Data(contentsOf: logFile), settings: settings,
             source: workspace.appendingPathComponent("source"), derived: workspace.appendingPathComponent("DerivedData"), captured: capture)
-        let clang = XcodeResourceInputs.ClangImporter(derived: workspace.appendingPathComponent("DerivedData"))
+        let clang = XcodeResourceInputs.ClangImporter(derived: workspace.appendingPathComponent("DerivedData"),
+            source: workspace.appendingPathComponent("source"), log: String(decoding: try Data(contentsOf: logFile), as: UTF8.self), packageSeal: capture?.packageClangInputs)
         try graph.buildArtifact?.captureBindingInputs(log: String(decoding: Data(contentsOf: logFile), as: UTF8.self),
             source: workspace.appendingPathComponent("source"), captured: capture, inspectClangImports: clang.record)
         if let evidence = graph.buildArtifact?.helperBindingBuild {
             graph.buildArtifact?.headOnlyBuildEvidence?.hasOnlySystemClangInputs = clang.onlySystemInputs
+            graph.buildArtifact?.headOnlyBuildEvidence?.clangInputFailure = clang.failure
+            graph.buildArtifact?.headOnlyBuildEvidence?.clangPackageInputs = clang.packageEvidence
             if let capture, capture.diagnostics.isEmpty, let headOnlyEvidence, headOnlyEvidence.uncertainty == nil {
                 let uiModules = Set(graph.targets.filter(\.isUITest).compactMap { graph.modules[$0.name] })
                 let modules = Set(graph.sources.compactMap { key, snapshot -> String? in

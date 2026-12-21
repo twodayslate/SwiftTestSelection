@@ -1,5 +1,8 @@
 # Xcode package resource and discovery inventories
 
+[Availability runtime and pinned package Clang inputs (#145–147)](CompilerInputClosures.md)
+describes the additional sealed linker and module-map proofs.
+
 Fixes #142 and #143. An iOS build can also compile and link macOS macro tools.
 A hostless test process can load package frameworks and their transitive dependencies.
 Neither the exported test target settings nor the test bundle's own registration

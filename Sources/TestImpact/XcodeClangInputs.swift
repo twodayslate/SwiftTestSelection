@@ -1,0 +1,164 @@
+// SPDX-FileCopyrightText: 2026 Zachary Gorak
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+import Foundation
+
+extension XcodeResourceInputs {
+    final class ClangImporter {
+        let derived: URL
+        private let packages: PackageClangInputs?
+        private var modules: [String: (inventory: String, info: ClangModuleInputs)] = [:]
+        private var resolvedHeaders: [String: String] = [:]
+        private(set) var onlySystemInputs = true
+        private(set) var failure: String?
+        var packageEvidence: PackageClangInputs.Evidence? { packages?.evidence }
+
+        init(derived: URL, source: URL? = nil, log: String? = nil, packageSeal: CapturedSIL.PackageClangSeal? = nil) {
+            self.derived = derived
+            packages = source.map { PackageClangInputs(source: $0, derived: derived, log: log, seal: packageSeal) }
+        }
+
+        /// The caller merges these additional inputs into the compiler seal and
+        /// checks them again before publishing. Inventory lookup is local to this
+        /// exact compiler invocation, including when a PCM was already inspected.
+        @discardableResult
+        func record(_ compiler: String, _ arguments: [String], _ imports: [[String: Any]]) -> [String: String] {
+            guard onlySystemInputs else { return [:] }
+            let module = arguments.firstIndex(of: "-module-name").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil } ?? "<unknown>"
+            do {
+                let packageMaps = try packages?.maps(arguments: arguments, imports: imports) ?? []
+                guard let roots = systemClangRoots(compiler: compiler, arguments: arguments, imports: imports, derived: derived,
+                    packageMaps: packageMaps, packageSearchRoots: packages?.searchRoots ?? []) else {
+                    throw ImpactError("Unsupported Clang driver inputs, macro definitions or module maps: " + arguments.filter { $0.contains("module-map") || $0.contains("overlay") || $0.contains("remap") || $0.hasPrefix("-D") || $0.contains("define-macro") }.joined(separator: " "))
+                }
+                var identities: [String: (name: String, map: String)] = [:], basenames: [String: String] = [:], names = Set<String>()
+                for entry in imports where entry["clangModulePath"] != nil {
+                    guard let path = entry["clangModulePath"] as? String, path.hasPrefix("/"),
+                          let name = entry["moduleName"] as? String, let map = entry["clangModuleMapPath"] as? String,
+                          identities[path] == nil, names.insert(name).inserted,
+                          Self.regularInput(path) else { throw ImpactError("Missing, duplicate or symlinked PCM identity: " + (entry["moduleName"] as? String ?? "<unknown>") + ": " + (entry["clangModulePath"] as? String ?? "<missing>")) }
+                    let basename = URL(fileURLWithPath: path).lastPathComponent
+                    guard basenames[basename] == nil else { throw ImpactError("Ambiguous PCM basename: " + basename) }
+                    identities[path] = (name, map)
+                    basenames[basename] = path
+                }
+                // Clang opens serialized relative imports from its working directory.
+                // Supply only exact entries from the authenticated import map; never
+                // search the checkout, module cache or a neighboring build directory.
+                let staging = FileManager.default.temporaryDirectory.appendingPathComponent("clang-inventory-" + UUID().uuidString)
+                try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(at: staging) }
+                for (basename, path) in basenames { try FileManager.default.createSymbolicLink(atPath: staging.appendingPathComponent(basename).path, withDestinationPath: path) }
+                var seals: [String: String] = [:]
+                for path in identities.keys { seals[path] = try ArtifactFiles.digest(URL(fileURLWithPath: path)) }
+                let inventory = try XcodeGraphCache.key(seals)
+                var headers = Set<String>()
+                for path in identities.keys.sorted() {
+                    if modules[path]?.inventory != inventory {
+                        let inspector = URL(fileURLWithPath: compiler).deletingLastPathComponent().appendingPathComponent("clang").path
+                        let output = try CommandRunner.run(inspector, ["-module-file-info", "-x", "pcm", path], at: staging, allowFailure: true)
+                        guard output.status == 0 else {
+                            throw ImpactError("PCM \(path): " + String(decoding: output.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+                        }
+                        modules[path] = (inventory, try ClangModuleInputs.parse(output.text, path: path))
+                    }
+                    guard let info = modules[path]?.info, let identity = identities[path], info.name == identity.name,
+                          info.map == identity.map else { throw ImpactError("PCM module/map identity mismatch: " + path) }
+                    for (name, reference) in info.imports {
+                        let resolved: String?
+                        if reference.hasPrefix("/") { resolved = identities[reference] == nil ? nil : reference }
+                        else if reference == URL(fileURLWithPath: reference).lastPathComponent { resolved = basenames[reference] }
+                        else { resolved = nil }
+                        guard let resolved, identities[resolved]?.name == name else {
+                            throw ImpactError("PCM \(path) imports \(name): \(reference): missing or ambiguous authenticated dependency")
+                        }
+                    }
+                    for header in info.headers.sorted() {
+                        if isSystemHeader(header, roots: roots) { continue }
+                        guard try packages?.header(header) == true else { throw ImpactError("PCM \(path): unverified input \(header)") }
+                    }
+                    headers.formUnion(info.headers)
+                }
+                try packages?.validateHeaderQueries(headers: headers, arguments: arguments)
+                seals.merge(packages?.evidence.files ?? [:]) { saved, _ in saved }
+                return seals
+            } catch {
+                onlySystemInputs = false
+                failure = "Module \(module): \(error)"
+                return [:]
+            }
+        }
+
+        private static func regularInput(_ path: String) -> Bool { PackageClangInputs.regular(path) }
+
+        private func isSystemHeader(_ path: String, roots: ClangSystemRoots) -> Bool {
+            let resolved: String
+            if let cached = resolvedHeaders[path] { resolved = cached }
+            else {
+                resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+                resolvedHeaders[path] = resolved
+            }
+            if let root = wrapperRoots.first(where: path.hasPrefix) {
+                guard !path.split(separator: "/").contains("..") else { return false }
+                // The capture helper links its lib directory to this exact
+                // toolchain. Resolve the suffix on both sides of that mapping.
+                let lib = roots.toolchain + "usr/lib"
+                guard wrapperLibrary?.path == URL(fileURLWithPath: lib).resolvingSymlinksInPath().path else { return false }
+                let header = URL(fileURLWithPath: lib).appendingPathComponent(String(path.dropFirst(root.count)))
+                return resolved.hasPrefix(roots.toolchain) && header.resolvingSymlinksInPath().path == resolved
+            }
+            // A project path that points into Xcode today may have held
+            // different bytes when this archived module was compiled.
+            let original = path.hasPrefix(roots.compilerDeveloper + "/")
+                ? roots.developer + path.dropFirst(roots.compilerDeveloper.count) : path
+            return roots.containsTraversal(original) && roots.contains(resolved)
+        }
+
+        private var wrapper: URL { derived.deletingLastPathComponent().appendingPathComponent("SILCapture/wrapper") }
+
+        private lazy var wrapperLibrary: URL? = {
+            let lib = wrapper.appendingPathComponent("lib")
+            guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: lib.path), target.hasPrefix("/") else { return nil }
+            return URL(fileURLWithPath: target).resolvingSymlinksInPath()
+        }()
+
+        private lazy var wrapperRoots: [String] = {
+            // Clang records the POSIX spelling, while Foundation can preserve /tmp.
+            guard let physical = realpath(wrapper.path, nil) else { return [] }
+            defer { free(physical) }
+            return [wrapper.path + "/lib/", String(cString: physical) + "/lib/"]
+        }()
+    }
+
+    private struct ClangModuleInputs {
+        var name = ""
+        var map = ""
+        var headers = Set<String>()
+        var imports: [(String, String)] = []
+
+        static func parse(_ text: String, path: String) throws -> Self {
+            var result = Self(), overlays = false, heading = false
+            for line in text.components(separatedBy: "\n") {
+                if overlays && line.hasPrefix("      ") { throw ImpactError("PCM \(path): unverified VFS overlay \(line)") }
+                if line.hasPrefix("Information for module file '") {
+                    guard !heading, line == "Information for module file '\(path)':" else { throw ImpactError("PCM heading mismatch: " + path) }
+                    heading = true
+                } else if line.hasPrefix("  Module name: ") { result.name = String(line.dropFirst("  Module name: ".count)) }
+                else if line.hasPrefix("  Module map file: ") { result.map = String(line.dropFirst("  Module map file: ".count)) }
+                else if line.hasPrefix("  Input file: ") {
+                    var input = String(line.dropFirst("  Input file: ".count))
+                    if input.hasSuffix(" [System]") { input.removeLast(" [System]".count) }
+                    guard input.hasPrefix("/") else { throw ImpactError("PCM \(path): relative input \(input)") }
+                    result.headers.insert(input)
+                } else if line.hasPrefix("  Imports module '") {
+                    guard let split = line.range(of: "': ") else { throw ImpactError("Malformed PCM import: " + line) }
+                    result.imports.append((String(line.dropFirst("  Imports module '".count).prefix(upTo: split.lowerBound)), String(line[split.upperBound...])))
+                }
+                if line == "    VFS overlay files:" { overlays = true }
+            }
+            guard heading, overlays, !result.name.isEmpty, result.map.hasPrefix("/"), !result.headers.isEmpty else {
+                throw ImpactError("Incomplete PCM header, identity or overlay inventory: " + path)
+            }
+            return result
+        }
+    }
+}

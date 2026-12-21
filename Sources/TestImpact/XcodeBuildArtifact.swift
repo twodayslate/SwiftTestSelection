@@ -40,7 +40,7 @@ public struct XcodeBuildArtifact: Codable, Sendable {
     public var helperFormattingBuild: HelperFormattingBuildEvidence? = nil
 
     mutating func captureBindingInputs(log: String, source: URL, sourceInputs: [String: String]? = nil,
-                                       captured: CapturedSIL?, inspectClangImports: ((String, [String], [[String: Any]]) -> Void)? = nil) throws {
+                                       captured: CapturedSIL?, inspectClangImports: ((String, [String], [[String: Any]]) -> [String: String])? = nil) throws {
         requiredCASMaps = captured?.requiredCASMaps
         if let captured, !captured.missingCASModules.isEmpty {
             missingCASModules = captured.missingCASModules.sorted()
@@ -445,7 +445,7 @@ enum ArtifactFiles {
             let argument = arguments[cursor]
             if ownedWithValues.contains(argument) { cursor += 2; continue }
             if argument != "build-for-testing", argument != "-onlyUsePackageVersionsFromResolvedFile",
-               !argument.hasPrefix("OTHER_SWIFT_FLAGS="), !argument.hasPrefix("MTL_COMPILER_FLAGS=") {
+               !argument.hasPrefix("OTHER_SWIFT_FLAGS="), !argument.hasPrefix("MTL_COMPILER_FLAGS="), argument != "LD_GENERATE_MAP_FILE=YES" {
                 additional.append(argument)
             }
             cursor += 1

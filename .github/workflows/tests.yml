@@ -41,6 +41,7 @@ jobs:
         run: |
           python3 Scripts/capture_build_test.py
           python3 Scripts/Experimental/test_macro_inputs.py
+          python3 Scripts/Experimental/test_clang_inputs.py
           python3 Scripts/xcode_arguments_cli_test.py --tool .build/debug/swift-test-impact
           python3 Scripts/xcode_saved_graph_cli_test.py --tool .build/debug/swift-test-impact
           python3 Scripts/xcode_package_inventory_validator_test.py

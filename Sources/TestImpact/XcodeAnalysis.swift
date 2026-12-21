@@ -301,7 +301,7 @@ public struct XcodeAnalysis {
         }
         var linkedFailures: [String: String] = [:]
         let linkedRecords = sources.values.contains { $0.swiftTestingDeclarations?.tests.isEmpty == false }
-            ? LinkedTestingRecords.capture(testRun: xctestrun, products: derived.appendingPathComponent("Build/Products"), plainCases: plainCases, frameworkCopies: evidence?.frameworkCopies() ?? [:],
+            ? LinkedTestingRecords.capture(testRun: xctestrun, products: derived.appendingPathComponent("Build/Products"), plainCases: plainCases, frameworkCopies: evidence?.frameworkCopies() ?? [:], availabilityInputs: captured?.linkedInputs ?? [:],
                 diagnostic: { target, reason in if linkedFailures[target] == nil { linkedFailures[target] = reason } }) : nil
         var dependencies = XcodeCompilerGraph.extract(log: log, sourceRoot: sourceRoot, directory: directory, derived: scratch, progress: progress, ownership: ownership, workers: configuration.extractionWorkers, cancellation: extractionCancellation, moduleCache: moduleCache, captured: captured, measurement: measurement, allowCompilerReplay: allowCompilerReplay, linkedTestingRecords: linkedRecords)
         dependencies.swiftTestingProcessFailures = (dependencies.swiftTestingProcessFailures ?? [:]).merging(linkedFailures) { prior, _ in prior }
