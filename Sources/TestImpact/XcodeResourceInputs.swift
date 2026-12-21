@@ -63,6 +63,7 @@ enum XcodeResourceInputs {
                 } else { clang.append(forwarded) }
             } else { swift.append(option) }
         }
+        guard hasOnlyLiteralClangDefinitions(clang) else { return nil }
         guard swiftHeaderInputs.isDisjoint(with: swift), !swift.contains(where: { $0.hasPrefix("-vfsoverlay") }) else { return nil }
         // Clang's long directory options use a separate or '=' operand. Other
         // joined --include spellings are forced headers (e.g. --includeFoo).
@@ -123,6 +124,37 @@ enum XcodeResourceInputs {
             return (roots.containsTraversal(map) && roots.contains(path)) || packageMaps.contains(map)
         }
         return systemMaps ? roots : nil
+    }
+
+    /// Command-line macros are not present in a package header's lexical audit.
+    /// Restrict their replacement tokens even when that header has no literal
+    /// file probes. The one identifier alias is Xcode's standard libc++ setting;
+    /// its possible replacements are constants supplied by the selected SDK.
+    private static func hasOnlyLiteralClangDefinitions(_ arguments: [String]) -> Bool {
+        var index = 0
+        while index < arguments.count {
+            let argument = arguments[index]
+            let definition: String
+            if argument == "-D" || argument == "--define-macro" {
+                index += 1
+                guard index < arguments.count else { return false }
+                definition = arguments[index]
+            } else if argument.hasPrefix("-D") {
+                definition = String(argument.dropFirst(2))
+            } else if argument.hasPrefix("--define-macro=") {
+                definition = String(argument.dropFirst("--define-macro=".count))
+            } else {
+                guard !argument.hasPrefix("--define-macro") else { return false }
+                index += 1
+                continue
+            }
+            let literal = #"\A[A-Za-z_][A-Za-z_0-9]*(?:=(?:[+-]?(?:0[xX][0-9a-fA-F]+|[0-9]+)[uUlL]*)?)?\z"#
+            let hardening = #"\A_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_(?:NONE|FAST|EXTENSIVE|DEBUG)\z"#
+            guard definition.range(of: literal, options: .regularExpression) != nil ||
+                  definition.range(of: hardening, options: .regularExpression) != nil else { return false }
+            index += 1
+        }
+        return true
     }
 
     private static func emptyClangOverlay(_ path: String, derived: URL) -> Bool {

@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from capture_inputs import package_clang_snapshot, linked_input_snapshot
 
 
@@ -29,6 +30,26 @@ class ClangInputsTests(unittest.TestCase):
             good = snapshot()
             self.assertEqual(good['files'], {str(header): hashlib.sha256(header.read_bytes()).hexdigest()})
             self.assertEqual(good['failures'], {})
+            original = pin.read_text()
+            resolution = json.loads(original)
+            resolution['pins'].append('invalid trailing pin')
+            pin.write_text(json.dumps(resolution))
+            self.assertEqual(snapshot(), dict(files={}, failures={}))
+            pin.write_text(original)
+            fixture = source / 'Fixtures/InvalidResolution/Package.resolved'
+            fixture.parent.mkdir(parents=True)
+            fixture.write_text('{"pins":["invalid-fixture"]}')
+            self.assertEqual(snapshot(), good)
+            read_bytes = Path.read_bytes
+            def unreadable(path):
+                if path == fixture: raise PermissionError('unreadable resolution fixture')
+                return read_bytes(path)
+            with patch.object(Path, 'read_bytes', unreadable):
+                self.assertEqual(snapshot(), good)
+            fixture.unlink()
+            fixture.symlink_to(source / 'Missing.resolved')
+            self.assertEqual(snapshot(), good)
+            fixture.unlink()
             pin.write_text(pin.read_text().replace('remoteSourceControl', 'localSourceControl'))
             self.assertEqual(snapshot(), good)
             header.write_text('int changed(void);')
@@ -45,6 +66,23 @@ class ClangInputsTests(unittest.TestCase):
             self.assertEqual(snapshot(), good)
             pin.write_text(pin.read_text().replace(git('rev-parse', 'HEAD'), '0' * 40))
             self.assertEqual(snapshot()['files'], {})
+
+    def test_malformed_resolution_shapes_are_optional(self):
+        invalid = [None, [], {}, {'pins': None}, {'pins': 'invalid'}, {'pins': {}},
+                   {'pins': [None]}, {'pins': ['invalid']}, {'pins': [[]]}]
+        for identity, state in [(None, {}), ([], {}), ('shims', None), ('shims', []),
+                                ('shims', {'revision': []}), ('shims', {'revision': {}}),
+                                ('shims', {'revision': 1})]:
+            invalid.append(dict(pins=[dict(kind='remoteSourceControl', identity=identity, state=state)]))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            pin = root / 'Package.resolved'
+            for value in invalid:
+                with self.subTest(value=value):
+                    pin.write_text(json.dumps(value))
+                    self.assertEqual(package_clang_snapshot(root, root / 'DerivedData'), dict(files={}, failures={}))
+            pin.write_text('{invalid JSON')
+            self.assertEqual(package_clang_snapshot(root, root / 'DerivedData'), dict(files={}, failures={}))
 
     def test_link_map_objects_and_image_are_sealed_without_directory_search(self):
         with tempfile.TemporaryDirectory() as folder:

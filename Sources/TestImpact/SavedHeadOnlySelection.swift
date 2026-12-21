@@ -5,7 +5,7 @@ import Foundation
 /// Persist the original head-only build audit so saved selection cannot discard
 /// script/generated-input uncertainty or invent documentation exemptions.
 public struct HeadOnlyBuildEvidence: Codable, Sendable {
-    static let currentVersion = 10
+    static let currentVersion = 11
     public var version = Self.currentVersion
     public var buildLogDigest: String
     public var buildSettingsDigest: String
@@ -22,7 +22,7 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
     var resourceFailure: String? = nil
     /// A missing field on replay cannot establish complete input coverage.
     var resourceCoverage: XcodeResourceInputs.Coverage? = .complete
-    /// Version 10 seals relative PCM closures and bounded pinned package maps.
+    /// Version 11 also bounds command-line macros before trusting header reads.
     var hasOnlySystemClangInputs: Bool?
     var clangInputFailure: String? = nil
     var clangPackageInputs: PackageClangInputs.Evidence? = nil

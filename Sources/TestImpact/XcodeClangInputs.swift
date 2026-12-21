@@ -28,7 +28,7 @@ extension XcodeResourceInputs {
                 let packageMaps = try packages?.maps(arguments: arguments, imports: imports) ?? []
                 guard let roots = systemClangRoots(compiler: compiler, arguments: arguments, imports: imports, derived: derived,
                     packageMaps: packageMaps, packageSearchRoots: packages?.searchRoots ?? []) else {
-                    throw ImpactError("Unsupported Clang driver inputs or module maps: " + arguments.filter { $0.contains("module-map") || $0.contains("overlay") || $0.contains("remap") }.joined(separator: " "))
+                    throw ImpactError("Unsupported Clang driver inputs, macro definitions or module maps: " + arguments.filter { $0.contains("module-map") || $0.contains("overlay") || $0.contains("remap") || $0.hasPrefix("-D") || $0.contains("define-macro") }.joined(separator: " "))
                 }
                 var identities: [String: (name: String, map: String)] = [:], basenames: [String: String] = [:], names = Set<String>()
                 for entry in imports where entry["clangModulePath"] != nil {

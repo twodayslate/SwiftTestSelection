@@ -29,7 +29,9 @@ PCM bytes in the invocation. No neighboring directory or module cache is searche
 Explicit package module maps qualify only for unchanged source-control pins from
 `Package.resolved`. The helper checks every checkout file against its Git blob,
 seals the complete inventory before and after the build, and rejects added files,
-symlinks and submodules. The analyzer authenticates each map and included header,
+symlinks and submodules. Malformed or unreadable resolution files cannot abort
+the optional capture snapshot, and partially parsed files contribute no pins.
+The analyzer authenticates each map and included header,
 its PCM closure and compiler search roots. Supported maps have explicit `header`
 entries or a package `umbrella`, with optional `export *`. Generated maps also
 require a unique retained XCBuild auxiliary-file/copy producer and matching PIF
@@ -37,6 +39,12 @@ require a unique retained XCBuild auxiliary-file/copy producer and matching PIF
 `_SwiftSyntaxCShims` map and SwiftPM's generated umbrella maps. Remapping,
 external module directives and unsupported transitive header reads retain fallback.
 Token pasting, computed pragmas and header aliases also remain unsupported.
+Forwarded compiler macro definitions must be simple object-like integer or empty
+definitions, including ordinary `DEBUG` and `SWIFT_PACKAGE` flags. Xcode's
+`_LIBCPP_HARDENING_MODE` aliases to SDK constants are also supported. Other
+replacement expressions and function-like macros retain fallback, even in
+headers without literal probes. Saved graphs from earlier audits must be
+rechecked before their Clang input proof can be used.
 UIKitNavigationShim's [literal header probes](https://github.com/pointfreeco/swift-navigation/blob/2.11.2/Sources/UIKitNavigationShim/include/shim.h) for `TargetConditionals.h` and `UIKit/UIKit.h`
 require the selected SDK header in the authenticated PCM closure, with no
 system search override. Missing headers and computed or unrelated probes remain

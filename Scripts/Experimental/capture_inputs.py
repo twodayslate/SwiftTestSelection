@@ -181,10 +181,21 @@ def package_clang_snapshot(root, derived):
         if 'Package.resolved' not in names: continue
         try:
             value = json.loads((pathlib.Path(directory) / 'Package.resolved').read_bytes())
+            if not isinstance(value, dict) or not isinstance(value.get('pins'), list): continue
+            file_pins = {}
             for pin in value['pins']:
+                if not isinstance(pin, dict): raise ValueError('Invalid package pin')
                 if pin.get('kind') in ['remoteSourceControl', 'localSourceControl']:
-                    pins.setdefault(pin['identity'].lower(), set()).add(pin['state'].get('revision'))
-        except (ValueError, KeyError, TypeError): continue
+                    identity, state = pin.get('identity'), pin.get('state')
+                    if not isinstance(identity, str) or not isinstance(state, dict): raise ValueError('Invalid package pin')
+                    revision = state.get('revision')
+                    if revision is not None and not isinstance(revision, str): raise ValueError('Invalid package revision')
+                    file_pins.setdefault(identity.lower(), set()).add(revision)
+            # Publish only complete files; a malformed trailing pin must not
+            # leave a partial resolution in the optional package proof.
+            for identity, revisions in file_pins.items():
+                pins.setdefault(identity, set()).update(revisions)
+        except (OSError, ValueError): continue
     files, failures = {}, {}
     for identity, revisions in sorted(pins.items()):
         if not re.fullmatch(r'[a-z0-9][a-z0-9._-]*', identity): continue

@@ -117,6 +117,14 @@ func packageModuleMapsRequirePinnedBuildTimeBytesAndProducer(generated: Bool) th
     let entries = [f.entry("Shims", pcm, map)]
     let fresh = f.audit(entries, flags: flags, log: log, seal: seal)
     #expect(fresh.onlySystemInputs, "\(fresh.failure ?? "")")
+    // Even headers without literal probes must validate the invocation macros.
+    let ordinaryMacros = ["-Xcc", "-DSWIFT_PACKAGE", "-Xcc", "-DDEBUG=1", "-Xcc", "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_DEBUG"]
+    #expect(f.audit(entries, flags: flags + ordinaryMacros, log: log, seal: seal).onlySystemInputs)
+    for definition in ["-DVALUE(x)=x", "--define-macro=ALIAS=OTHER", "-Wp,-D,ALIAS=OTHER"] {
+        let rejected = f.audit(entries, flags: flags + ["-Xcc", definition], log: log, seal: seal)
+        #expect(!rejected.onlySystemInputs)
+        #expect(rejected.failure?.contains("macro definitions") == true)
+    }
     let evidence = try #require(fresh.packageEvidence)
     #expect(evidence.validationFailure() == nil)
     let alternate = f.derived.path.hasPrefix("/private/") ? String(f.derived.path.dropFirst("/private".count)) : "/private" + f.derived.path
