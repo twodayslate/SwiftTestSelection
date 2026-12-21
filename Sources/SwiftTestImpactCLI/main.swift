@@ -727,10 +727,13 @@ if arguments.isEmpty || analyzerArguments.contains("--help") || analyzerArgument
             let analysis = XcodeAnalysis(options: xcode, progress: log)
             if options.command == "run" || options.command == "verify-build" {
                 let report = try ImpactReportArchive.decode(Data(contentsOf: URL(fileURLWithPath: options.reportPath!)))
-                let graph = try XcodeAnalysis.executionGraph(at: URL(fileURLWithPath: options.headGraph!))
+                let path = URL(fileURLWithPath: options.headGraph!)
                 let products = options.testProducts.map { URL(fileURLWithPath: $0) }
-                if options.command == "run" { exit(try analysis.run(report, using: graph, productsDirectory: products)) }
-                let testRun = try analysis.verifyBuild(report, using: graph, productsDirectory: products)
+                if options.command == "run" {
+                    let graph = try XcodeAnalysis.executionGraph(at: path)
+                    exit(try analysis.run(report, using: graph, productsDirectory: products))
+                }
+                let testRun = try analysis.verifyBuild(report, usingGraphAt: path, productsDirectory: products)
                 try write(try JSONSerialization.data(withJSONObject: ["xctestrun": testRun.path,
                     "headRevision": report.headRevision!, "buildArtifactID": report.buildArtifactID!,
                     "shouldRun": !report.selectedTests.isEmpty, "selectedTests": report.selectedTests,

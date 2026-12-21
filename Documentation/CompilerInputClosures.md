@@ -52,6 +52,10 @@ While collecting compiler inputs, repeated imports of the same PCM reuse a
 successfully read include-tree identity within that inventory. Every import
 still checks the file bytes against the authenticated result. A fresh inventory
 reads the producer again, as does retained CAS verification.
+The `verify-build` command checks the retained graph seal and authenticates
+the CAS at the product handoff. It consumes the saved selection, so it skips
+the separate CAS walk used to reconstruct runtime imports for selection.
+Graph loads for selection and runtime audits still reconstruct those imports.
 Standalone input paths in the cached command preserve spaces and quote characters.
 Words such as `overlay` and `remap` remain valid in paths, include/map operands,
 module names and literal macro definitions. VFS overlay, remapping, cross-import
