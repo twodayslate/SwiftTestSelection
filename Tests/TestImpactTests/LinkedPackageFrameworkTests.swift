@@ -69,12 +69,14 @@ import Testing
     #expect(try capture(["DYLD_INSERT_LIBRARIES": "__TESTROOT__/PackageFrameworks/Leaf.framework/Leaf"]) == [:])
     #expect(try capture(["DYLD_IMAGE_SUFFIX": "_debug"]) == [:])
     #expect(try capture(["DYLD_VERSIONED_FRAMEWORK_PATH": "__TESTROOT__/PackageFrameworks"]) == [:])
-    let shadow = packages.appendingPathComponent("Testing.framework")
-    try FileManager.default.createDirectory(at: shadow, withIntermediateDirectories: false)
     var failure = ""
-    #expect(try capture(failures: { _, value in failure = value }) == [:])
-    #expect(failure.contains("Testing.framework"))
-    try FileManager.default.removeItem(at: shadow)
+    for name in ["Testing.framework", "testing.framework", "AE.framework"] {
+        let shadow = packages.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: shadow, withIntermediateDirectories: false)
+        #expect(try capture(failures: { _, value in failure = value }) == [:])
+        #expect(failure.contains(name))
+        try FileManager.default.removeItem(at: shadow)
+    }
     let second = products.appendingPathComponent("Other")
     try FileManager.default.createDirectory(at: second, withIntermediateDirectories: false)
     try FileManager.default.copyItem(at: packages.appendingPathComponent("Middle.framework"), to: second.appendingPathComponent("Middle.framework"))
