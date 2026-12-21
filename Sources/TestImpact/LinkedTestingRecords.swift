@@ -82,7 +82,7 @@ enum LinkedTestingRecords {
             var complete = false, reported = false
             func report(_ reason: String) { reported = true; diagnostic(name, reason) }
             defer { if !complete && !reported { diagnostic(name, "Unverified hostless process configuration, injection or image metadata") } }
-            var directories: [URL] = []
+            var directories: [URL] = [], frameworkDirectories: [URL] = []
             for key in ["TestingEnvironmentVariables", "EnvironmentVariables"] {
                 guard let raw = target[key] else { continue }
                 guard let environment = raw as? [String: String] else { return nil }
@@ -106,6 +106,7 @@ enum LinkedTestingRecords {
                                 }
                             }
                             if !directories.contains(directory) { directories.append(directory) }
+                            if variable == "DYLD_FRAMEWORK_PATH", !frameworkDirectories.contains(directory) { frameworkDirectories.append(directory) }
                         }
                     default: return nil
                     }
@@ -119,7 +120,7 @@ enum LinkedTestingRecords {
                   let path = target["TestBundlePath"] as? String, let bundle = product(path),
                   let image = executableWithoutPrincipalClass(in: bundle) else { return nil }
             let result = LinkedTestingImageClosure(productsPath: productsPath, searchDirectories: directories,
-                plainCases: plainCases[name] ?? [], frameworkCopies: frameworkCopies, diagnostic: report).records(image)
+                frameworkDirectories: frameworkDirectories, plainCases: plainCases[name] ?? [], frameworkCopies: frameworkCopies, diagnostic: report).records(image)
             complete = result != nil
             return result
         }

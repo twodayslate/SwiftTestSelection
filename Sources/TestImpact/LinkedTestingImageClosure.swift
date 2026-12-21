@@ -8,6 +8,7 @@ import Foundation
 final class LinkedTestingImageClosure {
     let productsPath: String?
     let searchDirectories: [URL]
+    let frameworkDirectories: [URL]
     let plainCases: [XCTestDiscoveryCase]
     let diagnostic: (String) -> Void
     let frameworkCopies: [String: String]
@@ -17,9 +18,10 @@ final class LinkedTestingImageClosure {
     private var resolvedLoads: [String: URL] = [:]
     private var imagePlatform: String?
 
-    init(productsPath: String?, searchDirectories: [URL], plainCases: [XCTestDiscoveryCase], frameworkCopies: [String: String] = [:], diagnostic: @escaping (String) -> Void = { _ in }) {
+    init(productsPath: String?, searchDirectories: [URL], frameworkDirectories: [URL] = [], plainCases: [XCTestDiscoveryCase], frameworkCopies: [String: String] = [:], diagnostic: @escaping (String) -> Void = { _ in }) {
         self.productsPath = productsPath
         self.searchDirectories = searchDirectories
+        self.frameworkDirectories = frameworkDirectories
         self.plainCases = plainCases
         self.frameworkCopies = frameworkCopies
         self.diagnostic = diagnostic
@@ -176,7 +178,7 @@ final class LinkedTestingImageClosure {
             // Library search paths can also supply a framework's bare binary.
             // Such an override lacks the bounded framework layout/provenance.
             guard !searchDirectories.contains(where: { FileManager.default.fileExists(atPath: $0.appendingPathComponent(String(parts.last!)).path) }),
-                  let overrides = candidates(searchDirectories), let linked = candidates(rpaths), overrides.count <= 1 else {
+                  let overrides = candidates(frameworkDirectories), let linked = candidates(rpaths), overrides.count <= 1 else {
                 return fail("Escaping or ambiguous framework override " + load + " in " + image.path)
             }
             let child: URL

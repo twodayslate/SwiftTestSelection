@@ -53,6 +53,17 @@ import Testing
     #expect(try capture() == [:])
     let copyMap = [XcodeResourceInputs.path(embedded.path, relativeTo: "")!: XcodeResourceInputs.path(packages.appendingPathComponent("Middle.framework").path, relativeTo: "")!]
     #expect(try capture(copies: copyMap)?["Fixture"] == positive)
+    // DYLD_LIBRARY_PATH supplies bare library names, not framework directories.
+    // It must not hide an invalid image reached through the actual rpath.
+    let originalImage = try Data(contentsOf: image)
+    _ = try query(["install_name_tool", "-delete_rpath", packages.path, image.path])
+    try Data().write(to: embedded.appendingPathComponent("Middle"))
+    try FileManager.default.createDirectory(at: products.appendingPathComponent("Empty"), withIntermediateDirectories: false)
+    var libraryPathFailure = ""
+    #expect(try capture(["DYLD_FRAMEWORK_PATH": "__TESTROOT__/Empty"], copies: copyMap,
+        failures: { _, value in libraryPathFailure = value }) == [:])
+    #expect(libraryPathFailure.contains("Middle.framework/Middle"))
+    try originalImage.write(to: image)
     try FileManager.default.removeItem(at: embedded)
     #expect(try capture(hosted: true) == [:])
     #expect(try capture(["DYLD_INSERT_LIBRARIES": "__TESTROOT__/PackageFrameworks/Leaf.framework/Leaf"]) == [:])
