@@ -5,20 +5,62 @@ import Foundation
 /// This proof is optional. A final symbol name alone never authorizes a lookup.
 /// The capture helper seals the selected link objects, runtime archive, map and
 /// invocation before analysis; the final image supplies the actual caller sites.
-struct LinkedAvailabilityInputs: Decodable, Sendable {
+struct LinkedAvailabilityInputs: Codable, Sendable {
     var map: String
     var arguments: [String]
     var files: [String: String]
+    var resolutions: [String: String]? = nil
+    var failure: String? = nil
 
     func failure(image: URL) -> String? {
         do { _ = try protectedSymbols(image: image); return nil }
         catch { return String(describing: error) }
     }
 
+    /// Replay must check the original path, including components removed by '..'.
+    func verifyPlatformResolutions() throws {
+        guard let resolutions, !resolutions.isEmpty else { return }
+        guard let compiler = arguments.first, compiler.hasPrefix("/"),
+              compiler.hasSuffix("/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang"),
+              arguments.filter({ $0 == "-isysroot" }).count == 1,
+              let index = arguments.firstIndex(of: "-isysroot"), index + 1 < arguments.count,
+              let developerEnd = compiler.range(of: "/Toolchains/") else {
+            throw ImpactError("Availability runtime proof: missing selected platform for link resolution")
+        }
+        let developer = String(compiler[..<developerEnd.lowerBound]), sdk = arguments[index + 1]
+        let prefix = developer + "/Platforms/"
+        guard sdk.hasPrefix(prefix),
+              sdk.dropFirst(prefix.count).range(of: #"^[^/]+\.platform/Developer/SDKs/[^/]+\.sdk$"#, options: .regularExpression) != nil,
+              let end = sdk.range(of: ".platform/") else {
+            throw ImpactError("Availability runtime proof: SDK differs from selected Xcode platform")
+        }
+        let platform = String(sdk[..<end.upperBound])
+        let expectedAlias = platform + "Developer/Library/Frameworks/XCTest.framework/../../PrivateFrameworks//XCTestCore.framework/XCTestCore"
+        let expectedTarget = platform + "Developer/Library/PrivateFrameworks/XCTestCore.framework/XCTestCore"
+        for (alias, target) in resolutions {
+            guard alias == expectedAlias, target == expectedTarget, files[target] != nil,
+                  PackageClangInputs.regular(target) else { throw ImpactError("Availability runtime proof: unverified platform link resolution " + alias) }
+            guard try ArtifactFiles.digest(URL(fileURLWithPath: target)) == files[target] else { throw ImpactError("Availability runtime proof: substituted platform link target " + target) }
+            // Foundation normalizes '..' eagerly. Check the removed framework
+            // component explicitly before accepting the sealed canonical target.
+            let framework = platform + "Developer/Library/Frameworks/XCTest.framework"
+            var component = URL(fileURLWithPath: framework)
+            while component.path != "/" {
+                guard (try? FileManager.default.destinationOfSymbolicLink(atPath: component.path)) == nil,
+                      (try? component.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { throw ImpactError("Availability runtime proof: redirected platform link component " + component.path) }
+                component.deleteLastPathComponent()
+            }
+            guard let resolved = realpath(alias, nil) else { throw ImpactError("Availability runtime proof: missing platform link resolution " + alias) }
+            defer { free(resolved) }
+            guard String(cString: resolved) == target else { throw ImpactError("Availability runtime proof: changed platform link resolution " + alias) }
+        }
+    }
+
     /// Verify the exception and identify the SDK symbols that no product image
     /// may replace, including names resolved indirectly by the runtime itself.
     func protectedSymbols(image: URL) throws -> Set<String> {
         func reject(_ reason: String) -> ImpactError { ImpactError("Availability runtime proof: " + reason) }
+        if let failure { throw reject("capture omitted image: " + failure) }
         guard arguments.first?.hasSuffix("/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang") == true,
               let compiler = arguments.first, let end = compiler.range(of: "/usr/bin/clang", options: .backwards),
               files[map] != nil, files.keys.contains(where: { XcodeResourceInputs.path($0, relativeTo: "") == XcodeResourceInputs.path(image.path, relativeTo: "") }),
@@ -38,8 +80,14 @@ struct LinkedAvailabilityInputs: Decodable, Sendable {
             cursor += 1
         }
         guard !words.contains(where: { $0.hasPrefix("-alias") || $0.hasPrefix("-interpos") || $0.hasPrefix("-reexport") }),
+              words.filter({ $0 == "-isysroot" }).count == 1,
               let sdkIndex = words.firstIndex(of: "-isysroot"), sdkIndex + 1 < words.count else { throw reject("unsupported linker transformations or SDK") }
         let sdk = words[sdkIndex + 1]
+        let developer = toolchain.components(separatedBy: "/Toolchains/")[0]
+        guard sdk.hasPrefix(developer + "/Platforms/"),
+              sdk.dropFirst((developer + "/Platforms/").count).range(of: #"^[^/]+\.platform/Developer/SDKs/[^/]+\.sdk$"#, options: .regularExpression) != nil else {
+            throw reject("SDK differs from selected Xcode platform")
+        }
         let lists = Set(files.keys.filter { $0.hasSuffix(".LinkFileList") })
         let commandData = try JSONSerialization.data(withJSONObject: ["tool": "shell", "args": arguments,
             "inputs": Array(lists), "outputs": [image.path, map]])
@@ -48,7 +96,13 @@ struct LinkedAvailabilityInputs: Decodable, Sendable {
         let build = logicalImage.range(of: "/Build/Products/").map { String(logicalImage[..<$0.lowerBound]) } ?? URL(fileURLWithPath: logicalImage).deletingLastPathComponent().path
         let platform = sdk.range(of: ".platform/").map { String(sdk[..<$0.upperBound]) } ?? sdk + "/"
         let platformImages: Set<String> = [platform + "Developer/Library/Frameworks/Testing.framework/Testing",
-            platform + "Developer/Library/Frameworks/XCTest.framework/XCTest", platform + "Developer/usr/lib/libXCTestSwiftSupport.dylib"]
+            platform + "Developer/Library/Frameworks/XCTest.framework/XCTest", platform + "Developer/usr/lib/libXCTestSwiftSupport.dylib",
+            platform + "Developer/Library/PrivateFrameworks/XCTestCore.framework/XCTestCore"]
+        try verifyPlatformResolutions()
+        func resolvedObject(_ value: String) -> String {
+            let path = value.range(of: ".a(").map { String(value[..<$0.lowerBound]) + ".a" } ?? value
+            return resolutions?[path] ?? path
+        }
         let stubPattern = try NSRegularExpression(pattern: #"(?m)^\[\s*[0-9]+\]\s+(/[^\n]+\.tbd)$"#)
         let mapText = try String(contentsOfFile: map, encoding: .utf8)
         let stubs = Set(stubPattern.matches(in: mapText, range: NSRange(mapText.startIndex..., in: mapText)).map { String(mapText[Range($0.range(at: 1), in: mapText)!]) })
@@ -76,7 +130,7 @@ struct LinkedAvailabilityInputs: Decodable, Sendable {
             objects[id] = value
             if value == "linker synthesized" { continue }
             if value.hasPrefix("/usr/lib/") || value.hasPrefix("/System/Library/") || value.hasSuffix(".tbd") { continue }
-            let path = value.range(of: ".a(").map { String(value[..<$0.lowerBound]) + ".a" } ?? value
+            let path = resolvedObject(value)
             guard files[path] != nil else { throw reject("unsealed link object " + value) }
             if value.hasSuffix("(os_version_check.c.o)"), path.hasPrefix(toolchain + "/usr/lib/clang/"),
                path.range(of: #"/clang/[0-9]+(?:\.[0-9]+)*/lib/darwin/libclang_rt\.(iossim|osx|tvossim|watchossim|xrossim)\.a$"#, options: .regularExpression) != nil {
@@ -84,6 +138,7 @@ struct LinkedAvailabilityInputs: Decodable, Sendable {
                 runtimeID = id; runtimePath = path
             }
         }
+        guard Set(resolutions?.keys.map { $0 } ?? []).isSubset(of: Set(objects.values)) else { throw reject("unused platform link resolution") }
         guard let runtimeID, let runtimePath else { throw reject("missing authenticated os_version_check.c.o in " + map) }
         let runtimeMember = runtimePath + "(os_version_check.c.o):"
         let strings = try CommandRunner.run("xcrun", ["llvm-objdump", "--macho", "--arch=arm64", "--section=__cstring", runtimePath], at: image.deletingLastPathComponent()).text
@@ -104,7 +159,7 @@ struct LinkedAvailabilityInputs: Decodable, Sendable {
         var objectSymbols: [String] = []
         for value in objects.values.sorted() {
             if value == "linker synthesized" || value.hasPrefix("/usr/lib/") || value.hasPrefix("/System/Library/") || value.hasSuffix(".tbd") { continue }
-            let path = value.range(of: ".a(").map { String(value[..<$0.lowerBound]) + ".a" } ?? value
+            let path = resolvedObject(value)
             guard checked.insert(path).inserted else { continue }
             // These sealed Xcode test libraries are dynamic dependencies. Their
             // loader identities are independently checked by the image closure.

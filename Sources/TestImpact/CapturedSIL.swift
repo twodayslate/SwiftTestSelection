@@ -17,6 +17,7 @@ struct CapturedSIL: Sendable {
     var exportedSources: (root: URL, files: [String: String])? = nil
     var macroInputs: CapturedMacroInputs? = nil
     var packageClangInputs: PackageClangSeal? = nil
+    var systemClangInputs: [String: String] = [:]
     var linkedInputs: [String: LinkedAvailabilityInputs] = [:]
     var pluginBinaries: [String: String] = [:]
     // Keep the sealed requirement even when partial coverage forces replay.
@@ -63,6 +64,7 @@ struct CapturedSIL: Sendable {
         var buildSeconds: Double?
         var macroInputs: CapturedMacroInputs?
         var packageClangInputs: PackageClangSeal?
+        var systemClangInputs: [String: String]?
         var linkedInputs: [String: LinkedAvailabilityInputs]?
     }
     struct Job: Decodable {
@@ -248,6 +250,7 @@ struct CapturedSIL: Sendable {
         result.moduleSources = seal.inventory.mapValues { $0.map(canonical) }
         result.macroInputs = seal.macroInputs
         result.packageClangInputs = seal.packageClangInputs
+        result.systemClangInputs = seal.systemClangInputs ?? [:]
         result.linkedInputs = seal.linkedInputs ?? [:]
         for inputs in result.linkedInputs.values {
             for (path, digest) in inputs.files {

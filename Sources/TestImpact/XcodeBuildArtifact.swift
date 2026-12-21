@@ -33,6 +33,7 @@ public struct XcodeBuildArtifact: Codable, Sendable {
     var casSeal: HelperBindingBuildEvidence.CASSeal? = nil
     var missingCASModules: [String]? = nil
     var requiredCASMaps: [String: CASImportMap]? = nil
+    var linkedPlatformInputs: [String: LinkedAvailabilityInputs]? = nil
     public var helperBindingBuildFailure: String? = nil
     public var headOnlyBuildEvidence: HeadOnlyBuildEvidence? = nil
     public var helperBindingBuild: HelperBindingBuildEvidence? = nil
@@ -40,8 +41,9 @@ public struct XcodeBuildArtifact: Codable, Sendable {
     public var helperFormattingBuild: HelperFormattingBuildEvidence? = nil
 
     mutating func captureBindingInputs(log: String, source: URL, sourceInputs: [String: String]? = nil,
-                                       captured: CapturedSIL?, inspectClangImports: ((String, [String], [[String: Any]]) -> [String: String])? = nil) throws {
+                                       captured: CapturedSIL?, inspectClangImports: ((String, [String], [[String: Any]], CASImportMap?) -> [String: String])? = nil) throws {
         requiredCASMaps = captured?.requiredCASMaps
+        linkedPlatformInputs = captured?.linkedInputs.filter { $0.value.failure == nil && $0.value.resolutions?.isEmpty == false }
         if let captured, !captured.missingCASModules.isEmpty {
             missingCASModules = captured.missingCASModules.sorted()
         }
@@ -274,6 +276,7 @@ extension XcodeAnalysis {
               artifact.xctestrun == URL(fileURLWithPath: artifact.xctestrun).lastPathComponent else {
             throw ImpactError("Graph lacks supported build-artifact provenance. Capture it with the existing-build graph options.")
         }
+        try artifact.verifyCapturedCompilerInputs()
         for (key, value) in try artifactContext(root: root) {
             let recorded = artifact.context[key] ?? (key == "xcodebuildArguments" ? "[]" : nil)
             guard recorded != value else { continue }

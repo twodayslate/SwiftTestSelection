@@ -69,7 +69,7 @@ enum RetainedXcodeBuild {
         graph.buildArtifact?.helperFormattingBuild = try? .capture(log: Data(contentsOf: logFile), settings: settings,
             source: workspace.appendingPathComponent("source"), derived: workspace.appendingPathComponent("DerivedData"), captured: capture)
         let clang = XcodeResourceInputs.ClangImporter(derived: workspace.appendingPathComponent("DerivedData"),
-            source: workspace.appendingPathComponent("source"), log: String(decoding: try Data(contentsOf: logFile), as: UTF8.self), packageSeal: capture?.packageClangInputs)
+            source: workspace.appendingPathComponent("source"), log: String(decoding: try Data(contentsOf: logFile), as: UTF8.self), packageSeal: capture?.packageClangInputs, systemInputs: capture?.systemClangInputs ?? [:])
         try graph.buildArtifact?.captureBindingInputs(log: String(decoding: Data(contentsOf: logFile), as: UTF8.self),
             source: workspace.appendingPathComponent("source"), captured: capture, inspectClangImports: clang.record)
         if let evidence = graph.buildArtifact?.helperBindingBuild {
@@ -111,6 +111,7 @@ enum RetainedXcodeBuild {
             throw ImpactError("Retained head graph is incomplete, corrupt, or incompatible. Build and select again.")
         }
         var graph = try GraphArchive.decodeValue(XcodeTestGraph.self, from: Data(contentsOf: path))
+        try graph.buildArtifact?.verifyCapturedCompilerInputs()
         graph.restoreCASRuntimeInventory()
         return graph
     }
@@ -124,6 +125,8 @@ extension XcodeAnalysis {
         if ["state", "complete.json"].contains(where: { FileManager.default.fileExists(atPath: parent.appendingPathComponent($0).path) }) {
             return try RetainedXcodeBuild.load(from: path)
         }
-        return try GraphArchive.decodeValue(XcodeTestGraph.self, from: Data(contentsOf: path))
+        let graph = try GraphArchive.decodeValue(XcodeTestGraph.self, from: Data(contentsOf: path))
+        try graph.buildArtifact?.verifyCapturedCompilerInputs()
+        return graph
     }
 }
