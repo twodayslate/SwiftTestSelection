@@ -43,6 +43,81 @@ import Testing
     }
 }
 
+@Test func cachedPCMProducerPreservesWordsInOptionOperands() throws {
+    let tree = "llvmcas://" + String(repeating: "0", count: 64)
+    let map = "/tmp/remap/overlay/module.modulemap"
+    let words = ["-emit-pcm", "-clang-include-tree-root " + tree, "-module-name overlay",
+        "-direct-clang-cc1-module-build", map, "-Xcc -I/tmp/overlay/headers",
+        "-Xcc -fmodule-map-file='/tmp/remap maps/module.modulemap'", "-Xcc -Dremap=1"]
+    let proof = try CachedClangInputs(commandLine: Data((words.joined(separator: "\0") + "\0").utf8))
+    try proof.validateIdentity(name: "overlay", map: map, imports: [])
+    #expect(proof.tree == tree)
+    #expect(proof.command.contains("-I/tmp/overlay/headers"))
+    #expect(proof.command.contains("-fmodule-map-file=/tmp/remap maps/module.modulemap"))
+    #expect(proof.command.contains("-Dremap=1"))
+}
+
+@Test(arguments: ["-vfsoverlay /tmp/vfs.json", "-vfsoverlay=/tmp/vfs.json",
+    "-ivfsoverlay /tmp/vfs.json", "-ivfsoverlay/tmp/vfs.json", "--vfsoverlay=/tmp/vfs.json",
+    "-remap-file /tmp/One.h;/tmp/Other.h", "-remap-file=/tmp/One.h;/tmp/Other.h",
+    "-fprofile-remapping-file=/tmp/profile.txt", "-emit-remap-file-path /tmp/edits.json",
+    "-enable-cross-import-overlays", "-disable-cross-import-overlays", "-disable-cross-import-overlay-search",
+    "-swift-module-cross-import Kit /tmp/Kit.swiftoverlay", "-cas-plugin-path /tmp/plugin.dylib",
+    "-cas-plugin-option name=value", "-fcas-plugin-path=/tmp/plugin.dylib", "-fcas-plugin-option=name=value"],
+    ["", "-Xcc ", "-Xfrontend "])
+func cachedPCMProducerRejectsUnverifiedInputOptions(_ option: String, _ forwarding: String) throws {
+    let words = ["-emit-pcm", "-clang-include-tree-root llvmcas://" + String(repeating: "0", count: 64),
+        "-module-name Shim", "-direct-clang-cc1-module-build", "/tmp/module.modulemap", forwarding + option]
+    #expect(throws: ImpactError.self) {
+        try CachedClangInputs(commandLine: Data((words.joined(separator: "\0") + "\0").utf8))
+    }
+}
+
+@Test(arguments: ["plain", "overlay", "remap", "-vfsoverlay"])
+func cachedPCMInputPathsDoNotActAsCompilerOptions(_ folder: String) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent(folder).resolvingSymlinksInPath()
+    let derived = root.appendingPathComponent("DerivedData")
+    let store = derived.appendingPathComponent("CompilationCache.noindex/builtin")
+    let source = root.appendingPathComponent("source")
+    let package = derived.appendingPathComponent("SourcePackages/checkouts/shims")
+    let include = package.appendingPathComponent("Sources/Shims/include")
+    try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: include, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
+    try Data("int value(void);\n".utf8).write(to: include.appendingPathComponent("Value.h"))
+    try Data("module ReviewShim { header \"Value.h\" export * }\n".utf8).write(to: include.appendingPathComponent("module.modulemap"))
+    _ = try CommandRunner.run("git", ["init", "-q"], at: package)
+    _ = try CommandRunner.run("git", ["add", "."], at: package)
+    _ = try CommandRunner.run("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "pin"], at: package)
+    let revision = try CommandRunner.run("git", ["rev-parse", "HEAD"], at: package).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let resolution: [String: Any] = ["version": 3, "pins": [["identity": "shims", "kind": "remoteSourceControl", "location": "https://example.invalid/shims", "state": ["revision": revision]]]]
+    try JSONSerialization.data(withJSONObject: resolution).write(to: source.appendingPathComponent("Package.resolved"))
+    let inventory = try PackageClangInputs.inventory(package)
+    let seal = CapturedSIL.PackageClangSeal(files: Dictionary(uniqueKeysWithValues: inventory.map { (package.appendingPathComponent($0.key).path, $0.value) }), failures: [:])
+    let input = source.appendingPathComponent("Example.swift")
+    try Data("import ReviewShim\npublic func example() {}\n".utf8).write(to: input)
+    let compiler = try CommandRunner.run("xcrun", ["--find", "swiftc"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let output = try CommandRunner.run(compiler, ["-v", "-c", "-explicit-module-build", "-cache-compile-job", "-cas-path", store.path,
+        "-module-cache-path", root.appendingPathComponent("Modules").path, "-I", include.path, input.path], at: root)
+    let line = try #require(String(decoding: output.stdout + output.stderr, as: UTF8.self).components(separatedBy: .newlines).last {
+        $0.contains("-primary-file") && $0.contains("-explicit-swift-module-map-file")
+    })
+    let args = try XcodeSourceFileList.parse(line)
+    let cas = try #require(try CASImportMap(arguments: args, compiler: compiler, derived: derived))
+    let reader = try CASImportMap.Reader(cas)
+    let entries = try #require(JSONSerialization.jsonObject(with: reader.blob(cas.id)) as? [[String: Any]])
+    let maps = try entries.compactMap { row -> (String, String)? in
+        guard let path = row["clangModuleMapPath"] as? String else { return nil }
+        let file = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        return (file.path, try ArtifactFiles.digest(file))
+    }.reduce(into: [String: String]()) { $0[$1.0] = $1.1 }
+    let importer = XcodeResourceInputs.ClangImporter(derived: derived, source: source, packageSeal: seal, systemInputs: maps)
+    importer.record(compiler, args, entries, cas)
+    let verified = importer.onlySystemInputs
+    #expect(verified, "Folder \(folder): \(importer.failure ?? "")")
+}
+
 @Test func savedGraphSurvivesCachedPCMIntermediateCleanup() throws {
     let fm = FileManager.default
     let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()

@@ -236,5 +236,41 @@
       "addedUmbrellaMember",
       "substitutedMap"
     ]
+  },
+  "cachedCommandOptionPaths": {
+    "reproduction": "swift test --filter 'cachedPCMProducer|cachedPCMInputPaths'",
+    "freshNativePinnedPackageDirectories": [
+      "plain",
+      "overlay",
+      "remap",
+      "-vfsoverlay"
+    ],
+    "nativeClangInputsVerified": true,
+    "supportedOperandKinds": [
+      "absolute module map",
+      "joined include path",
+      "joined module map",
+      "module name",
+      "literal macro definition"
+    ],
+    "unsupportedOptionCasesRejected": 51,
+    "forwardingForms": [
+      "direct",
+      "-Xcc",
+      "-Xfrontend"
+    ],
+    "targetedSwiftTestsPassed": 57,
+    "cachedMacroReplay": {
+      "cachedSwiftDrivers": 21,
+      "driverCount": 21,
+      "clangInputsVerified": true,
+      "savedReviewAgrees": true,
+      "productsVerified": true,
+      "rejectedControls": [
+        "changedHeader",
+        "addedUmbrellaMember",
+        "substitutedMap"
+      ]
+    }
   }
 }

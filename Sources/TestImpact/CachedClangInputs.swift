@@ -13,8 +13,14 @@ struct CachedClangInputs {
         guard refs.count == 1, let root = refs.first else { throw ImpactError("Unsupported cached PCM key schema") }
         let rows = try reader.read("--ls-tree", String(root)).text.split(separator: "\n").map { $0.split(separator: " ", maxSplits: 2).map(String.init) }
         guard rows.count == 2, rows.allSatisfy({ $0.count == 3 && $0[0] == "file" }),
-              Set(rows.map { $0[2] }) == ["command-line", "version"], let row = rows.first(where: { $0[2] == "command-line" }),
-              let text = String(data: try reader.blob(row[1]), encoding: .utf8), text.hasSuffix("\0") else {
+              Set(rows.map { $0[2] }) == ["command-line", "version"], let row = rows.first(where: { $0[2] == "command-line" }) else {
+            throw ImpactError("Missing cached PCM producer command")
+        }
+        try self.init(commandLine: reader.blob(row[1]))
+    }
+
+    init(commandLine: Data) throws {
+        guard let text = String(data: commandLine, encoding: .utf8), text.hasSuffix("\0") else {
             throw ImpactError("Missing cached PCM producer command")
         }
         // Options contain printed, quoted operands, but standalone absolute
@@ -23,9 +29,14 @@ struct CachedClangInputs {
             item.hasPrefix("/") ? [String(item)] : try XcodeSourceFileList.parse(String(item))
         }
         let indices = command.indices.filter { command[$0] == "-clang-include-tree-root" }
+        // Match option spellings, including joined forms and forwarded options.
+        // Paths and other operands can legitimately contain "overlay" or "remap".
+        let unsupportedOptions = ["-ivfsoverlay", "-vfsoverlay", "--vfsoverlay", "-remap-file",
+            "-fprofile-remapping-file", "-emit-remap-file-path", "-enable-cross-import-overlay",
+            "-disable-cross-import-overlay", "-swift-module-cross-import", "-cas-plugin", "-fcas-plugin"]
         guard command.first == "-emit-pcm", command.contains("-direct-clang-cc1-module-build"),
               indices.count == 1, let i = indices.first, i + 1 < command.count, CASImportMap.valid(command[i + 1]),
-              !command.contains(where: { $0.contains("overlay") || $0.contains("remap") || $0.hasPrefix("-cas-plugin") }) else {
+              !command.contains(where: { option in unsupportedOptions.contains(where: option.hasPrefix) }) else {
             throw ImpactError("Missing or unsupported cached PCM input coverage")
         }
         self.command = command

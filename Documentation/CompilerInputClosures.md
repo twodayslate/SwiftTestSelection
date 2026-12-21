@@ -42,6 +42,9 @@ map and part of the input inventory. The analyzer instead authenticates the PCM
 bytes against the sealed CAS import map's action result, reads the producer
 command from that exact key, and checks its module, map and dependency keys.
 Standalone input paths in the cached command preserve spaces and quote characters.
+Words such as `overlay` and `remap` remain valid in paths, include/map operands,
+module names and literal macro definitions. VFS overlay, remapping, cross-import
+and CAS-plugin options retain fallback in direct, forwarded and joined forms.
 The producer's include tree supplies the full header and dependency inventory;
 every file blob is hash-validated and must match the retained filesystem bytes. Selected SDK/platform
 and toolchain module-map and API-notes bytes are snapshotted before and after
@@ -117,8 +120,11 @@ package mutation controls reject changed inputs and membership.
 Real compiler unit tests cover single and mixed PCM directories, stale dependency
 signatures, duplicate identities, tracked and generated package maps, missing
 build-time seals, changed headers, added umbrella members, substituted maps and
-remapping. Cached-command paths include spaces and quote characters; multi-SDK
-captures check per-invocation seals and reject changed selected SDK bytes.
+remapping. Cached-command paths include spaces, quote characters and option-related
+words; native pinned-package cases cover `plain`, `overlay`, `remap` and
+`-vfsoverlay` directories. Parser controls reject 51 unsupported option/forwarding
+combinations. Multi-SDK captures check per-invocation seals and reject changed
+selected SDK bytes.
 Saved JSON and compact graphs remain usable after cached PCM intermediates are
 removed, while missing CAS data and changed live header inputs are rejected.
 Real linked-image tests compare lower and higher availability guards
