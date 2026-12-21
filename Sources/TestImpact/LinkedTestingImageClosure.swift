@@ -6,6 +6,23 @@ import Foundation
 /// retained search directory may replace a framework in the installed SDK.
 /// Every reachable product is inspected, even when it has no test records.
 final class LinkedTestingImageClosure {
+    /// Only platform-owned metadata is shared. Product images and loader
+    /// environments are audited again for every process configuration.
+    private final class PlatformNames: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [[String]: Set<String>] = [:]
+
+        func value(for directories: [URL], make: () -> Set<String>?) -> Set<String>? {
+            let key = directories.map { $0.resolvingSymlinksInPath().path }
+            lock.lock()
+            defer { lock.unlock() }
+            if let value = values[key] { return value }
+            guard let value = make() else { return nil }
+            values[key] = value
+            return value
+        }
+    }
+    private static let platformNamesCache = PlatformNames()
     let productsPath: String?
     let searchDirectories: [URL]
     let frameworkDirectories: [URL]
@@ -17,6 +34,8 @@ final class LinkedTestingImageClosure {
     private var platformNames: Set<String>?
     private var resolvedLoads: [String: URL] = [:]
     private var imagePlatform: String?
+    private var potentialFrameworks = Set<String>()
+    private var reachedFrameworks = Set<String>()
 
     init(productsPath: String?, searchDirectories: [URL], frameworkDirectories: [URL] = [], plainCases: [XCTestDiscoveryCase], frameworkCopies: [String: String] = [:], diagnostic: @escaping (String) -> Void = { _ in }) {
         self.productsPath = productsPath
@@ -56,24 +75,38 @@ final class LinkedTestingImageClosure {
         let dev = URL(fileURLWithPath: developer.trimmingCharacters(in: .whitespacesAndNewlines))
         let directories = [root.appendingPathComponent("System/Library/Frameworks"), root.appendingPathComponent("System/Library/PrivateFrameworks"),
                            dev.appendingPathComponent("Platforms/" + platform + ".platform/Developer/Library/Frameworks")]
-        var result = Set(["Testing.framework", "XCTest.framework"])
-        for directory in directories {
-            do { _ = try FileManager.default.contentsOfDirectory(atPath: directory.path) }
-            catch let error as NSError {
-                if directory != directories[0], error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError { continue }
-                return nil
+        return Self.platformNamesCache.value(for: directories) {
+            var result = Set(["Testing.framework", "XCTest.framework"])
+            for directory in directories {
+                do { _ = try FileManager.default.contentsOfDirectory(atPath: directory.path) }
+                catch let error as NSError {
+                    if directory != directories[0], error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError { continue }
+                    return nil
+                }
+                var unreadable = false
+                guard let entries = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil,
+                    errorHandler: { _, _ in unreadable = true; return false }) else { return nil }
+                // Subframeworks can also be overridden through DYLD_FRAMEWORK_PATH.
+                // Fold names because an ordinary macOS volume ignores their case.
+                for case let entry as URL in entries {
+                    if entry.pathExtension.lowercased() == "framework" { result.insert(entry.lastPathComponent) }
+                    else if entry.pathExtension == "tbd" {
+                        guard let stub = try? String(contentsOf: entry, encoding: .utf8) else { return nil }
+                        result.formUnion(Self.frameworkNames(inStub: stub))
+                    }
+                }
+                guard !unreadable else { return nil }
             }
-            var unreadable = false
-            guard let entries = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil,
-                errorHandler: { _, _ in unreadable = true; return false }) else { return nil }
-            // Subframeworks can also be overridden through DYLD_FRAMEWORK_PATH.
-            // Fold names because an ordinary macOS volume ignores their case.
-            for case let entry as URL in entries where entry.pathExtension.lowercased() == "framework" {
-                result.insert(entry.lastPathComponent)
-            }
-            guard !unreadable else { return nil }
+            return Set(result.map(XcodeResourceInputs.folded))
         }
-        return Set(result.map(XcodeResourceInputs.folded))
+    }
+
+    /// Reexports can name platform frameworks absent from the SDK directory tree.
+    static func frameworkNames(inStub stub: String) -> Set<String> {
+        let expression = try! NSRegularExpression(pattern: #"/([^/\s'"]+\.framework)/"#)
+        return Set(expression.matches(in: stub, range: NSRange(stub.startIndex..., in: stub)).compactMap {
+            Range($0.range(at: 1), in: stub).map { String(stub[$0]) }
+        })
     }
 
     private func checkDirectory(_ directory: URL) -> Bool {
@@ -93,6 +126,8 @@ final class LinkedTestingImageClosure {
                     guard FileManager.default.fileExists(atPath: entry.path, isDirectory: &isDirectory), isDirectory.boolValue else {
                         diagnostic("Unknown loader product: " + entry.path); return false
                     }
+                    guard let path = XcodeResourceInputs.path(entry.path, relativeTo: "") else { return false }
+                    potentialFrameworks.insert(path)
                 } else if !["app", "xctest", "swiftmodule", "dSYM", "a", "o", "bundle", "appex", "xctestrun", "plist"].contains(ext) &&
                             !["PackageFrameworks", "Frameworks", "_CodeSignature"].contains(entry.lastPathComponent) &&
                             !(ext.isEmpty && platformNames?.contains(XcodeResourceInputs.folded(entry.lastPathComponent + ".framework")) == false) {
@@ -167,6 +202,14 @@ final class LinkedTestingImageClosure {
         if let expectedInstallName, installNames != [expectedInstallName] {
             return fail("Mismatched framework install name in " + image.path)
         }
+        if expectedInstallName != nil {
+            var framework = directory
+            while framework.pathExtension != "framework", framework.path != "/" { framework.deleteLastPathComponent() }
+            guard framework.pathExtension == "framework", let path = XcodeResourceInputs.path(framework.path, relativeTo: "") else {
+                return fail("Unsupported framework layout: " + image.path)
+            }
+            reachedFrameworks.insert(path)
+        }
         let rpaths = paths + inheritedRPaths
         var children: [(URL, String)] = []
         for load in loads {
@@ -226,6 +269,15 @@ final class LinkedTestingImageClosure {
             inventory.formUnion(other)
         }
         guard (try? ArtifactFiles.digest(image)) == digest else { return fail("Linked image changed during inventory: " + image.path) }
+        if expectedInstallName == nil {
+            for framework in potentialFrameworks.sorted() where !reachedFrameworks.contains(framework) {
+                let copiedFromReached = frameworkCopies[framework].map(reachedFrameworks.contains) == true
+                let copiedToReached = frameworkCopies.contains { $0.value == framework && reachedFrameworks.contains($0.key) }
+                guard copiedFromReached || copiedToReached else {
+                    return fail("Unaccounted framework may override a platform load: " + framework)
+                }
+            }
+        }
         return inventory
     }
 }

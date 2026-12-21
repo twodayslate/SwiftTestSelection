@@ -18,13 +18,16 @@ spelling of these switches does not gain support.
 The hostless image inventory resolves package frameworks from the retained loader
 search environment and Mach-O rpaths. Each reachable image undergoes registration,
 Objective-C discovery and eager startup checks. SDK framework names, including
-subframeworks and case variants, cannot be replaced through retained search paths.
+subframeworks, stub reexports and case variants, cannot be replaced through retained search paths.
 Framework overrides use framework search paths; a library search path cannot
 substitute a framework directory. Conflicting overrides, unsupported loads,
 external or symlinked products, initializer/interposition sections, categories and dynamic
 loading imports retain fallback. Ordinary `.o`, resource bundles and app
 extensions in the products directory do not themselves load into the test agent.
 App-hosted and UI processes retain their existing startup fallback.
+Each framework in a loader search directory must belong to the audited image
+closure or an authenticated copy; an unaccounted framework may replace a private
+platform load and retains fallback.
 
 XCBuild normally copies package frameworks into the test bundle before signing
 them. An authenticated copy command explains an otherwise duplicate framework

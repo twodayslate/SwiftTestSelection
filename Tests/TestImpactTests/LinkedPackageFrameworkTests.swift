@@ -47,6 +47,12 @@ import Testing
     let positive = try #require(capture(failures: { _, value in positiveFailures.append(value) })?["Fixture"], "\(positiveFailures)")
     #expect(positive.records.count == 2)
     #expect(positive.records.contains { $0.contains("Leaf") })
+    let unreferenced = packages.appendingPathComponent("Unreferenced.framework")
+    try FileManager.default.copyItem(at: packages.appendingPathComponent("Leaf.framework"), to: unreferenced)
+    var unreferencedFailure = ""
+    #expect(try capture(failures: { _, value in unreferencedFailure = value }) == [:])
+    #expect(unreferencedFailure.contains("Unreferenced.framework"))
+    try FileManager.default.removeItem(at: unreferenced)
     let embedded = bundle.appendingPathComponent("Frameworks/Middle.framework")
     try FileManager.default.createDirectory(at: embedded.deletingLastPathComponent(), withIntermediateDirectories: false)
     try FileManager.default.copyItem(at: packages.appendingPathComponent("Middle.framework"), to: embedded)
@@ -70,7 +76,11 @@ import Testing
     #expect(try capture(["DYLD_IMAGE_SUFFIX": "_debug"]) == [:])
     #expect(try capture(["DYLD_VERSIONED_FRAMEWORK_PATH": "__TESTROOT__/PackageFrameworks"]) == [:])
     var failure = ""
-    for name in ["Testing.framework", "testing.framework", "AE.framework"] {
+    var shadowNames = ["Testing.framework", "testing.framework", "AE.framework"]
+    let sdk = try query(["--sdk", "macosx", "--show-sdk-path"])
+    let appKit = try String(contentsOfFile: sdk + "/System/Library/Frameworks/AppKit.framework/AppKit.tbd", encoding: .utf8)
+    if appKit.contains("UIKit.framework/") { shadowNames.append("UIKit.framework") }
+    for name in shadowNames {
         let shadow = packages.appendingPathComponent(name)
         try FileManager.default.createDirectory(at: shadow, withIntermediateDirectories: false)
         #expect(try capture(failures: { _, value in failure = value }) == [:])
@@ -127,6 +137,17 @@ import Testing
     try framework("Leaf", source: "import Darwin\npublic func leaf() -> Int { _ = dlopen(\"plugin.dylib\", RTLD_NOW); return 3 }")
     #expect(try capture(failures: { _, value in failure = value }) == [:])
     #expect(failure.contains("dynamic loading"))
+}
+
+@Test func platformFrameworkNamesIncludeStubInstallNamesAndReexports() {
+    let stub = """
+        --- !tapi-tbd
+        install-name: /System/Library/Frameworks/Public.framework/Public
+        reexported-libraries:
+          - libraries: [ '/System/Library/PrivateFrameworks/Hidden.framework/Hidden', '@rpath/Other.framework/Other' ]
+        exports: [ _public_symbol ]
+        """
+    #expect(LinkedTestingImageClosure.frameworkNames(inStub: stub) == ["Public.framework", "Hidden.framework", "Other.framework"])
 }
 
 @Test func linkedProcessFailureSurvivesCompactArchives() throws {
