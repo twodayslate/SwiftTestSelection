@@ -332,11 +332,21 @@ def linked_input_snapshot(log, root):
 
 def system_clang_snapshot(settings, compiler):
     """Seal selected SDK/platform and toolchain maps across the actual build."""
-    developer = pathlib.Path(compiler).parents[4]
+    developer = pathlib.Path(compiler).parents[4].resolve()
+    # -showBuildSettings lists scheme targets, omitting the macOS SDK used by
+    # host macro/plugin dependencies of an iOS build. Select it from this exact
+    # Xcode before compilation, and resolve it again for the post-build seal.
+    host_sdk = pathlib.Path(subprocess.check_output(['xcrun', '--sdk', 'macosx', '--show-sdk-path'],
+        env=dict(os.environ, DEVELOPER_DIR=str(developer)), text=True).strip())
+    host_sdks = developer / 'Platforms/MacOSX.platform/Developer/SDKs'
+    if not host_sdk.is_absolute() or host_sdk.suffix != '.sdk' or not host_sdk.is_dir() or host_sdk.resolve(strict=True).parent != host_sdks:
+        raise ValueError('Unbounded host SDK for selected compiler: ' + str(host_sdk))
     roots = {pathlib.Path(compiler).parents[1] / 'lib'}
-    for entry in json.loads(settings):
-        sdk = pathlib.Path(entry.get('buildSettings', {}).get('SDKROOT', ''))
-        if not sdk.is_absolute() or not str(sdk).startswith(str(developer) + '/Platforms/'):
+    sdks = [host_sdk] + [pathlib.Path(entry.get('buildSettings', {}).get('SDKROOT', '')) for entry in json.loads(settings)]
+    for sdk in sdks:
+        if not sdk.is_absolute(): continue
+        sdk = sdk.resolve()
+        if not str(sdk).startswith(str(developer) + '/Platforms/'):
             continue
         roots.add(sdk)
         roots.add(sdk.parent.parent / 'Library')

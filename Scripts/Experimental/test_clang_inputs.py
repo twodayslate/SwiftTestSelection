@@ -142,10 +142,51 @@ class ClangInputsTests(unittest.TestCase):
             note = modulemap.with_name('Test.apinotes')
             note.write_text('Name: Test')
             settings = json.dumps([dict(buildSettings=dict(SDKROOT=str(sdk)))])
-            before = system_clang_snapshot(settings, compiler)
-            self.assertEqual(before, {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in [modulemap, note]})
-            modulemap.write_text('module Changed {}')
-            self.assertNotEqual(before, system_clang_snapshot(settings, compiler))
+            host = developer / 'Platforms/MacOSX.platform/Developer/SDKs/Host.sdk'
+            host.mkdir(parents=True)
+            with patch('capture_inputs.subprocess.check_output', return_value=str(host) + '\n'):
+                before = system_clang_snapshot(settings, compiler)
+                self.assertEqual(before, {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in [modulemap, note]})
+                modulemap.write_text('module Changed {}')
+                self.assertNotEqual(before, system_clang_snapshot(settings, compiler))
+
+    def test_system_map_snapshot_includes_unlisted_host_sdk(self):
+        with tempfile.TemporaryDirectory() as folder:
+            developer = Path(folder).resolve() / 'Developer'
+            compiler = developer / 'Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc'
+            target = developer / 'Platforms/iPhoneSimulator.platform/Developer/SDKs/Target.sdk'
+            host = developer / 'Platforms/MacOSX.platform/Developer/SDKs/Host.sdk'
+            paths = [target / 'usr/include/module.modulemap', host / 'usr/include/module.modulemap',
+                     host / 'usr/include/Host.apinotes', host.parent.parent / 'Library/Frameworks/Test.framework/Modules/module.modulemap']
+            for path in paths:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(str(path))
+            # Xcode lists scheme targets here, but macro dependencies use the host SDK.
+            settings = json.dumps([dict(buildSettings=dict(SDKROOT=str(target)))])
+            with patch('capture_inputs.subprocess.check_output', return_value=str(host) + '\n') as lookup:
+                before = system_clang_snapshot(settings, compiler)
+                self.assertEqual(before, {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths})
+                self.assertEqual(lookup.call_args.args[0], ['xcrun', '--sdk', 'macosx', '--show-sdk-path'])
+                self.assertEqual(lookup.call_args.kwargs['env']['DEVELOPER_DIR'], str(developer))
+                alias = developer.with_name('SelectedXcode')
+                alias.symlink_to(developer, target_is_directory=True)
+                alias_settings = settings.replace(str(developer), str(alias))
+                self.assertEqual(before, system_clang_snapshot(alias_settings, str(compiler).replace(str(developer), str(alias))))
+                paths[1].write_text('changed host map')
+                self.assertNotEqual(before, system_clang_snapshot(settings, compiler))
+                before = system_clang_snapshot(settings, compiler)
+                paths[2].write_text('changed host API notes')
+                self.assertNotEqual(before, system_clang_snapshot(settings, compiler))
+
+    def test_system_map_snapshot_rejects_host_sdk_from_another_xcode(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            compiler = root / 'Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc'
+            host = root / 'Other/Platforms/MacOSX.platform/Developer/SDKs/Host.sdk'
+            host.mkdir(parents=True)
+            with patch('capture_inputs.subprocess.check_output', return_value=str(host) + '\n'):
+                with self.assertRaisesRegex(ValueError, 'host SDK'):
+                    system_clang_snapshot('[]', compiler)
 
 
 if __name__ == '__main__': unittest.main()

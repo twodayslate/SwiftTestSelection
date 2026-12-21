@@ -47,8 +47,10 @@ every file blob is hash-validated and must match the retained filesystem bytes. 
 and toolchain module-map and API-notes bytes are snapshotted before and after
 the actual build and must match at analysis time. Builds with multiple SDKs scope
 each invocation's system seals and API notes to its selected platform and shared
-toolchain. Package maps keep their separate pinned checkout and generated-map
-requirements. Include-tree roots and compiler input digests are
+toolchain. The capture also selects the macOS host SDK from the compiler's Xcode
+installation before and after the build: iOS scheme settings omit the host SDK
+used by macro and plugin dependencies. Package maps keep their separate pinned
+checkout and generated-map requirements. Include-tree roots and compiler input digests are
 retained for saved-graph verification. Loading or selecting a saved graph rechecks
 these filesystem bytes and rejects missing, changed or redirected inputs. Removing
 PCM outputs from intermediate directories does not prevent replay: their bytes are
@@ -101,6 +103,12 @@ The cleanup follow-up captures the cached XCTContext case again, removes
 `Build/Intermediates.noindex` and retains the builtin CAS. Saved selection stays
 at 6/10, and Clang/runtime audits and retained products verify before and after cleanup.
 
+The cached host-macro follow-up captures the pinned macro and SwiftSyntax fixture
+with 21/21 cached Swift drivers. Xcode's settings list only the iOS SDK; the seal
+also contains 508 macOS platform maps and API notes. Fresh and saved selection
+agree, Clang inputs and retained products verify, and resource coverage is complete.
+Changed headers, added umbrella members and substituted generated maps are rejected.
+
 [Earlier validation](CompilerInputClosuresValidation.json) includes matched
 Xcode availability controls and a pinned macro capture with tracked and generated
 package maps. Fresh and saved selection agree, retained products verify, and the
@@ -127,7 +135,8 @@ python3 Scripts/xcode_compiler_inputs_test.py \
   --destination "platform=iOS Simulator,id=$UDID" --work "$WORK/availability"
 python3 Scripts/xcode_package_clang_inputs_test.py \
   --tool .build/debug/swift-test-impact \
-  --destination "platform=iOS Simulator,id=$UDID" --work "$WORK/package-clang"
+  --destination "platform=iOS Simulator,id=$UDID" --work "$WORK/package-clang" \
+  --cache-setting YES
 ```
 
 The availability script runs both compilation-cache settings by default
@@ -141,5 +150,7 @@ test IDs on fresh and saved graphs, while a real lookup
 retains fallback. The package script uses a pinned macro and SwiftSyntax plus a
 C shim with a generated umbrella map. It requires both package closures to pass,
 then checks saved replay after header, membership and generated-map mutations.
+`--cache-setting YES` covers cached host macro and iOS target jobs together;
+`NO` retains the uncached control. Both require host SDK maps in the build seal.
 Each script writes `results.json` in its work directory. These controls establish
 fixture behavior; they do not claim selection savings for a consumer application.

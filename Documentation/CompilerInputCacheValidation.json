@@ -213,5 +213,28 @@
     "Link capture rejects platform lookalikes and preserves the reason in the image proof.",
     "Actual project dlsym calls, mixed callers and interposition retain fallback."
   ],
-  "scope": "Fresh capture, saved selection, runtime audit and retained product verification; selected test bodies were not executed. Fixture results do not establish application-wide selection or timing improvements."
+  "scope": "Fresh capture, saved selection, runtime audit and retained product verification; selected test bodies were not executed. Fixture results do not establish application-wide selection or timing improvements.",
+  "cachedHostMacro": {
+    "reproduction": "Scripts/xcode_package_clang_inputs_test.py --tool .build/debug/swift-test-impact --destination \"platform=iOS Simulator,id=$UDID\" --work \"$WORK/package-clang\" --cache-setting YES",
+    "freshCapture": true,
+    "hostSDKListedInBuildSettings": false,
+    "cachedSwiftDrivers": 21,
+    "driverCount": 21,
+    "hostSwiftDrivers": 15,
+    "systemModuleMapsAndAPINotes": 884,
+    "hostModuleMapsAndAPINotes": 508,
+    "compilerReplay": false,
+    "selectedTests": [
+      "UnitTests/packageValue()"
+    ],
+    "clangInputsVerified": true,
+    "resourceCoverage": "complete",
+    "savedReviewAgrees": true,
+    "productsVerified": true,
+    "rejectedControls": [
+      "changedHeader",
+      "addedUmbrellaMember",
+      "substitutedMap"
+    ]
+  }
 }
