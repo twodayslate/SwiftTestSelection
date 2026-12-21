@@ -41,11 +41,14 @@ With builtin Xcode compilation caching, `-module-file-info` can omit the module
 map and part of the input inventory. The analyzer instead authenticates the PCM
 bytes against the sealed CAS import map's action result, reads the producer
 command from that exact key, and checks its module, map and dependency keys.
+Standalone input paths in the cached command preserve spaces and quote characters.
 The producer's include tree supplies the full header and dependency inventory;
 every file blob is hash-validated and must match the retained filesystem bytes. Selected SDK/platform
 and toolchain module-map and API-notes bytes are snapshotted before and after
-the actual build and must match at analysis time. Package maps keep their separate
-pinned checkout and generated-map requirements. Include-tree roots and compiler input digests are
+the actual build and must match at analysis time. Builds with multiple SDKs scope
+each invocation's system seals and API notes to its selected platform and shared
+toolchain. Package maps keep their separate pinned checkout and generated-map
+requirements. Include-tree roots and compiler input digests are
 retained for saved-graph verification. Loading or selecting a saved graph rechecks
 these filesystem bytes and rejects missing, changed or redirected inputs. Missing
 or stale CAS evidence, unsupported
@@ -99,7 +102,9 @@ package mutation controls reject changed inputs and membership.
 Real compiler unit tests cover single and mixed PCM directories, stale dependency
 signatures, duplicate identities, tracked and generated package maps, missing
 build-time seals, changed headers, added umbrella members, substituted maps and
-remapping. Real linked-image tests compare lower and higher availability guards
+remapping. Cached-command paths include spaces and quote characters; multi-SDK
+captures check per-invocation seals and reject changed selected SDK bytes.
+Real linked-image tests compare lower and higher availability guards
 and reject application lookups and substituted inputs. Python tests check the
 capture helper's package and linker seals.
 

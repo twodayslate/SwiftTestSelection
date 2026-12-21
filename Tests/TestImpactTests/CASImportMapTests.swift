@@ -6,6 +6,43 @@ import Testing
 @testable import TestImpact
 
 #if os(macOS)
+@Test func cachedPCMProducerPreservesModuleMapPath() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+    let derived = root.appendingPathComponent("DerivedData")
+    let store = derived.appendingPathComponent("CompilationCache.noindex/builtin")
+    let include = root.appendingPathComponent("Package Headers 'quoted'")
+    try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: include, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let header = include.appendingPathComponent("Value.h")
+    try Data("int value(void);\n".utf8).write(to: header)
+    try Data("module ReviewShim { header \"Value.h\" export * }\n".utf8)
+        .write(to: include.appendingPathComponent("module.modulemap"))
+    let source = root.appendingPathComponent("Example.swift")
+    try Data("import ReviewShim\npublic func example() {}\n".utf8).write(to: source)
+    let compiler = try CommandRunner.run("xcrun", ["--find", "swiftc"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let job = try CommandRunner.run(compiler, ["-v", "-c", "-explicit-module-build", "-cache-compile-job", "-cas-path", store.path,
+        "-module-cache-path", root.appendingPathComponent("Modules").path, "-I", include.path, source.path], at: root)
+    let line = try #require(String(decoding: job.stdout + job.stderr, as: UTF8.self).components(separatedBy: .newlines).last {
+        $0.contains("-primary-file") && $0.contains("-explicit-swift-module-map-file")
+    })
+    let map = try #require(try CASImportMap(arguments: XcodeSourceFileList.parse(line), compiler: compiler, derived: derived))
+    let reader = try CASImportMap.Reader(map)
+    let entries = try #require(JSONSerialization.jsonObject(with: reader.blob(map.id)) as? [[String: Any]])
+    let entry = try #require(entries.first { $0["moduleName"] as? String == "ReviewShim" })
+    let key = try #require(entry["clangModuleCacheKey"] as? String)
+    let path = try #require(entry["clangModuleMapPath"] as? String)
+    let producer = try CachedClangInputs(reader: reader, key: key)
+    try producer.validateIdentity(name: "ReviewShim", map: path, imports: entries)
+    var blobs: [String: String] = [:]
+    let inputs = try producer.files(reader: reader, notes: [:], blobs: &blobs)
+    let digest = try ArtifactFiles.digest(header)
+    #expect(inputs.contains { URL(fileURLWithPath: $0.key).resolvingSymlinksInPath() == header.resolvingSymlinksInPath() && $0.value == digest })
+    #expect(throws: ImpactError.self) {
+        try producer.validateIdentity(name: "ReviewShim", map: path + ".substituted", imports: entries)
+    }
+}
+
 @Test func capturedCASImportMap() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
     let bundle = try RetainedXcodeBuild.create(at: root.appendingPathComponent("bundle"), cache: root.appendingPathComponent("cache"))
@@ -44,6 +81,33 @@ import Testing
     let verifiedClang = importer.onlySystemInputs
     #expect(verifiedClang, "\(importer.failure ?? "")")
     #expect(sealed.count > entries.count)
+    // A build-wide capture can include an iOS target alongside the macOS job.
+    // Each invocation seals its own platform and still checks selected bytes.
+    let otherSDK = try CommandRunner.run("xcrun", ["--sdk", "iphonesimulator", "--show-sdk-path"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let otherMap = URL(fileURLWithPath: otherSDK).appendingPathComponent("usr/include/module.modulemap").resolvingSymlinksInPath()
+    let otherDigest = try ArtifactFiles.digest(otherMap)
+    var mixedMaps = maps
+    mixedMaps[otherMap.path] = otherDigest
+    let swiftEntry = try #require(entries.first { $0["moduleName"] as? String == "Swift" })
+    let multiSDK = XcodeResourceInputs.ClangImporter(derived: derived, systemInputs: mixedMaps)
+    let macSeals = multiSDK.record(compiler, args, [swiftEntry], map)
+    let verifiedMac = multiSDK.onlySystemInputs
+    #expect(verifiedMac, "\(multiSDK.failure ?? "")")
+    #expect(Set(maps.keys).isSubset(of: Set(macSeals.keys)))
+    #expect(macSeals[otherMap.path] == nil)
+    let otherArguments = ["-module-name", "OtherPlatform", "-sdk", otherSDK]
+    let otherSeals = multiSDK.record(compiler, otherArguments, [swiftEntry], map)
+    let verifiedOther = multiSDK.onlySystemInputs
+    #expect(verifiedOther, "\(multiSDK.failure ?? "")")
+    #expect(otherSeals[otherMap.path] == otherDigest)
+    #expect(!otherSeals.keys.contains { $0.hasPrefix(sdk.path + "/") })
+    mixedMaps[otherMap.path] = "changed"
+    let staleOther = XcodeResourceInputs.ClangImporter(derived: derived, systemInputs: mixedMaps)
+    staleOther.record(compiler, args, [swiftEntry], map)
+    let unaffectedMac = staleOther.onlySystemInputs
+    #expect(unaffectedMac, "\(staleOther.failure ?? "")")
+    staleOther.record(compiler, otherArguments, [swiftEntry], map)
+    #expect(staleOther.failure?.contains("sealed PCM module map") == true)
     let missingMaps = XcodeResourceInputs.ClangImporter(derived: derived)
     missingMaps.record(compiler, args, entries, map)
     #expect(missingMaps.failure?.contains("module map bytes") == true)

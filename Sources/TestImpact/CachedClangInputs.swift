@@ -17,9 +17,11 @@ struct CachedClangInputs {
               let text = String(data: try reader.blob(row[1]), encoding: .utf8), text.hasSuffix("\0") else {
             throw ImpactError("Missing cached PCM producer command")
         }
-        // Each NUL-delimited item is a printed compiler option, with its own
-        // quoted operands. Never split the whole command on whitespace.
-        let command = try text.split(separator: "\0").flatMap { try XcodeSourceFileList.parse(String($0)) }
+        // Options contain printed, quoted operands, but standalone absolute
+        // input paths are stored verbatim, including spaces and quote characters.
+        let command = try text.split(separator: "\0").flatMap { item in
+            item.hasPrefix("/") ? [String(item)] : try XcodeSourceFileList.parse(String(item))
+        }
         let indices = command.indices.filter { command[$0] == "-clang-include-tree-root" }
         guard command.first == "-emit-pcm", command.contains("-direct-clang-cc1-module-build"),
               indices.count == 1, let i = indices.first, i + 1 < command.count, CASImportMap.valid(command[i + 1]),
