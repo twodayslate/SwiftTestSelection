@@ -5,6 +5,25 @@ import Foundation
 import Testing
 @testable import TestImpact
 
+@Test func cachedPCMProducerReadsAreLocalToOneInventory() {
+    var evidence = CASImportEvidence()
+    var reads = 0
+    evidence.recordIncludeTree(for: "first") { throw ImpactError("missing producer") }
+    #expect(evidence.clangIncludeTrees == nil)
+    for key in ["first", "second", "first", "first", "second"] {
+        evidence.recordIncludeTree(for: key) {
+            reads += 1
+            return "tree-" + key
+        }
+    }
+    #expect(reads == 2)
+    #expect(evidence.clangIncludeTrees == ["first": "tree-first", "second": "tree-second"])
+    var fresh = CASImportEvidence()
+    fresh.recordIncludeTree(for: "first") { reads += 1; return "tree-first" }
+    #expect(reads == 3)
+    #expect(fresh.clangIncludeTrees == ["first": "tree-first"])
+}
+
 #if os(macOS)
 @Test func cachedPCMProducerPreservesModuleMapPath() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()

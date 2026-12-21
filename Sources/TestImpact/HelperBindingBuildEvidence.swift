@@ -239,10 +239,11 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
                         throw ImpactError("Missing cached compiler input for " + name)
                     }
                     cas.outputs[key] = .init(result: result, digest: digest)
-                    if !swift { clangOutputs.insert(file.path) }
-                    if !swift, let reader, let proof = try? CachedClangInputs(reader: reader, key: key) {
-                        if cas.clangIncludeTrees == nil { cas.clangIncludeTrees = [:] }
-                        cas.clangIncludeTrees?[key] = proof.tree
+                    if !swift, let reader {
+                        clangOutputs.insert(file.path)
+                        cas.recordIncludeTree(for: key) {
+                            try CachedClangInputs(reader: reader, key: key).tree
+                        }
                     }
                 }
                 for key in ["modulePath", "clangModulePath", "clangModuleMapPath"] {
