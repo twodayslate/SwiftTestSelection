@@ -24,7 +24,7 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
 
     static func capture(log: String, source: URL, sourceInputs: [String: String], artifact: XcodeBuildArtifact,
                         captured: CapturedSIL? = nil,
-                        inspectClangImports: ((String, [String], [[String: Any]]) -> [String: String])? = nil) throws -> Self {
+                        inspectClangImports: ((String, [String], [[String: Any]], CASImportMap?) -> [String: String])? = nil) throws -> Self {
         try collect(log: log, source: source, sourceInputs: sourceInputs, artifact: artifact, captured: captured,
                     casOnly: false, inspectClangImports: inspectClangImports)
     }
@@ -55,7 +55,7 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
 
     private static func collect(log: String, source: URL, sourceInputs: [String: String], artifact: XcodeBuildArtifact,
                                 captured: CapturedSIL?, casOnly: Bool,
-                                inspectClangImports: ((String, [String], [[String: Any]]) -> [String: String])?) throws -> Self {
+                                inspectClangImports: ((String, [String], [[String: Any]], CASImportMap?) -> [String: String])?) throws -> Self {
         guard XcodeGraphCache.digest(Data(log.utf8)) == artifact.buildLogDigest else {
             throw ImpactError("Binding-review compiler log does not match the captured artifact")
         }
@@ -74,12 +74,12 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
     /// dependency scan. Fresh extraction validates these independently of reuse.
     static func compilerInputs(log: String, source: URL,
                                captured: CapturedSIL? = nil,
-                               inspectClangImports: ((String, [String], [[String: Any]]) -> [String: String])? = nil) throws -> ([String: String], [String: [String]], CASImportEvidence?) {
+                               inspectClangImports: ((String, [String], [[String: Any]], CASImportMap?) -> [String: String])? = nil) throws -> ([String: String], [String: [String]], CASImportEvidence?) {
         try readInputs(log: log, source: source, captured: captured, casOnly: false, inspectClangImports: inspectClangImports)
     }
 
     private static func readInputs(log: String, source: URL, captured: CapturedSIL?, casOnly: Bool,
-                                   inspectClangImports: ((String, [String], [[String: Any]]) -> [String: String])?) throws -> ([String: String], [String: [String]], CASImportEvidence?) {
+                                   inspectClangImports: ((String, [String], [[String: Any]], CASImportMap?) -> [String: String])?) throws -> ([String: String], [String: [String]], CASImportEvidence?) {
         if let captured, !captured.incompleteCASModules.isEmpty {
             // Never substitute a neighboring disk map for a partial CAS job.
             throw ImpactError("Incomplete CAS module coverage for " + captured.incompleteCASModules.sorted().joined(separator: ", "))
@@ -239,6 +239,10 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
                         throw ImpactError("Missing cached compiler input for " + name)
                     }
                     cas.outputs[key] = .init(result: result, digest: digest)
+                    if !swift, let reader, let proof = try? CachedClangInputs(reader: reader, key: key) {
+                        if cas.clangIncludeTrees == nil { cas.clangIncludeTrees = [:] }
+                        cas.clangIncludeTrees?[key] = proof.tree
+                    }
                 }
                 for key in ["modulePath", "clangModulePath", "clangModuleMapPath"] {
                     if let value = entry[key] {
@@ -247,10 +251,14 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
                     }
                 }
             }
-            for (rawPath, digest) in inspectClangImports?(compiler, args, entries) ?? [:] {
+            for (rawPath, digest) in inspectClangImports?(compiler, args, entries, casMap) ?? [:] {
                 let path = URL(fileURLWithPath: rawPath).standardizedFileURL.resolvingSymlinksInPath().path
                 if let prior = files[path], prior != digest { throw ImpactError("Clang input changed: " + path) }
                 files[path] = digest
+                if casMap != nil {
+                    if cas.clangInputFiles == nil { cas.clangInputFiles = [:] }
+                    cas.clangInputFiles?[path] = digest
+                }
             }
             imported[module] = names.sorted()
         }

@@ -1,0 +1,198 @@
+{
+  "schemaVersion": 1,
+  "date": "2026-12-21",
+  "issues": [
+    149,
+    150
+  ],
+  "baseRevision": "82adad0c5ce59f7f28b40dad51bda77631d07a34",
+  "environment": {
+    "xcode": "27.3 (27C47)",
+    "swift": "6.4.4",
+    "simulator": "iOS 26.2",
+    "architecture": "arm64"
+  },
+  "reproduction": "Scripts/xcode_compiler_inputs_test.py --tool .build/debug/swift-test-impact --destination \"platform=iOS Simulator,id=$UDID\" --work \"$WORK\"",
+  "buildSettings": {
+    "ONLY_ACTIVE_ARCH": "YES",
+    "ARCHS": "arm64",
+    "COMPILER_INDEX_STORE_ENABLE": "NO",
+    "COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS": "YES",
+    "enableCodeCoverage": "NO"
+  },
+  "results": {
+    "no-control": {
+      "selectedTests": [
+        "CheckoutUITests/Inherited/direct()",
+        "CheckoutUITests/Inherited/indirect()",
+        "CheckoutUITests/Journeys/independent()",
+        "CheckoutUITests/Journeys/observer()",
+        "CheckoutUITests/Journeys/owner()",
+        "UnitTests/Registered/check()"
+      ],
+      "totalTests": 10,
+      "clangInputsVerified": true,
+      "cachedDrivers": 0,
+      "driverCount": 3,
+      "savedReviewAgrees": true,
+      "productsVerified": true,
+      "runtimeFailure": null,
+      "systemModuleMapsAndAPINotes": 376,
+      "unitTestImageCaptured": true,
+      "platformResolutions": 1
+    },
+    "no-availability": {
+      "selectedTests": [
+        "CheckoutUITests/Inherited/direct()",
+        "CheckoutUITests/Inherited/indirect()",
+        "CheckoutUITests/Journeys/independent()",
+        "CheckoutUITests/Journeys/observer()",
+        "CheckoutUITests/Journeys/owner()",
+        "UnitTests/Registered/check()"
+      ],
+      "totalTests": 10,
+      "clangInputsVerified": true,
+      "cachedDrivers": 0,
+      "driverCount": 3,
+      "savedReviewAgrees": true,
+      "productsVerified": true,
+      "runtimeFailure": null,
+      "systemModuleMapsAndAPINotes": 376,
+      "unitTestImageCaptured": true,
+      "platformResolutions": 1
+    },
+    "no-xctcontext": {
+      "selectedTests": [
+        "CheckoutUITests/Inherited/direct()",
+        "CheckoutUITests/Inherited/indirect()",
+        "CheckoutUITests/Journeys/independent()",
+        "CheckoutUITests/Journeys/observer()",
+        "CheckoutUITests/Journeys/owner()",
+        "UnitTests/Registered/check()"
+      ],
+      "totalTests": 10,
+      "clangInputsVerified": true,
+      "cachedDrivers": 0,
+      "driverCount": 3,
+      "savedReviewAgrees": true,
+      "productsVerified": true,
+      "runtimeFailure": null,
+      "systemModuleMapsAndAPINotes": 376,
+      "unitTestImageCaptured": true,
+      "platformResolutions": 2
+    },
+    "no-mixed": {
+      "selectedTests": [
+        "CheckoutUITests/Inherited/direct()",
+        "CheckoutUITests/Inherited/indirect()",
+        "CheckoutUITests/Journeys/independent()",
+        "CheckoutUITests/Journeys/observer()",
+        "CheckoutUITests/Journeys/owner()",
+        "UnitTests/Recovery/first()",
+        "UnitTests/Recovery/second()",
+        "UnitTests/Registered/check()"
+      ],
+      "totalTests": 10,
+      "clangInputsVerified": true,
+      "cachedDrivers": 0,
+      "driverCount": 3,
+      "savedReviewAgrees": true,
+      "productsVerified": true,
+      "runtimeFailure": "Missing linked registration inventory for UnitTests: Unverified dynamic loading _dlsym in <fixtures>/no-mixed/retained/DerivedData/Build/Products/Debug-iphonesimulator/UnitTests.xctest/UnitTests: Availability runtime proof: unverified _dlsym reference in object <fixtures>/no-mixed/retained/DerivedData/Build/Intermediates.noindex/ImpactDemo.build/Debug-iphonesimulator/UnitTests.build/Objects-normal/arm64/Registration.o:                  (undefined) external _dlsym",
+      "systemModuleMapsAndAPINotes": 376,
+      "unitTestImageCaptured": true,
+      "platformResolutions": 1
+    },
+    "yes-control": {
+      "selectedTests": [
+        "CheckoutUITests/Inherited/direct()",
+        "CheckoutUITests/Inherited/indirect()",
+        "CheckoutUITests/Journeys/independent()",
+        "CheckoutUITests/Journeys/observer()",
+        "CheckoutUITests/Journeys/owner()",
+        "UnitTests/Registered/check()"
+      ],
+      "totalTests": 10,
+      "clangInputsVerified": true,
+      "cachedDrivers": 3,
+      "driverCount": 3,
+      "savedReviewAgrees": true,
+      "productsVerified": true,
+      "runtimeFailure": null,
+      "systemModuleMapsAndAPINotes": 376,
+      "unitTestImageCaptured": true,
+      "platformResolutions": 1
+    },
+    "yes-availability": {
+      "selectedTests": [
+        "CheckoutUITests/Inherited/direct()",
+        "CheckoutUITests/Inherited/indirect()",
+        "CheckoutUITests/Journeys/independent()",
+        "CheckoutUITests/Journeys/observer()",
+        "CheckoutUITests/Journeys/owner()",
+        "UnitTests/Registered/check()"
+      ],
+      "totalTests": 10,
+      "clangInputsVerified": true,
+      "cachedDrivers": 3,
+      "driverCount": 3,
+      "savedReviewAgrees": true,
+      "productsVerified": true,
+      "runtimeFailure": null,
+      "systemModuleMapsAndAPINotes": 376,
+      "unitTestImageCaptured": true,
+      "platformResolutions": 1
+    },
+    "yes-xctcontext": {
+      "selectedTests": [
+        "CheckoutUITests/Inherited/direct()",
+        "CheckoutUITests/Inherited/indirect()",
+        "CheckoutUITests/Journeys/independent()",
+        "CheckoutUITests/Journeys/observer()",
+        "CheckoutUITests/Journeys/owner()",
+        "UnitTests/Registered/check()"
+      ],
+      "totalTests": 10,
+      "clangInputsVerified": true,
+      "cachedDrivers": 3,
+      "driverCount": 3,
+      "savedReviewAgrees": true,
+      "productsVerified": true,
+      "runtimeFailure": null,
+      "systemModuleMapsAndAPINotes": 376,
+      "unitTestImageCaptured": true,
+      "platformResolutions": 2
+    },
+    "yes-mixed": {
+      "selectedTests": [
+        "CheckoutUITests/Inherited/direct()",
+        "CheckoutUITests/Inherited/indirect()",
+        "CheckoutUITests/Journeys/independent()",
+        "CheckoutUITests/Journeys/observer()",
+        "CheckoutUITests/Journeys/owner()",
+        "UnitTests/Recovery/first()",
+        "UnitTests/Recovery/second()",
+        "UnitTests/Registered/check()"
+      ],
+      "totalTests": 10,
+      "clangInputsVerified": true,
+      "cachedDrivers": 3,
+      "driverCount": 3,
+      "savedReviewAgrees": true,
+      "productsVerified": true,
+      "runtimeFailure": "Missing linked registration inventory for UnitTests: Unverified dynamic loading _dlsym in <fixtures>/yes-mixed/retained/DerivedData/Build/Products/Debug-iphonesimulator/UnitTests.xctest/UnitTests: Availability runtime proof: unverified _dlsym reference in object <fixtures>/yes-mixed/retained/DerivedData/Build/Intermediates.noindex/ImpactDemo.build/Debug-iphonesimulator/UnitTests.build/Objects-normal/arm64/Registration.o:                  (undefined) external _dlsym",
+      "systemModuleMapsAndAPINotes": 376,
+      "unitTestImageCaptured": true,
+      "platformResolutions": 1
+    }
+  },
+  "negativeControls": [
+    "Substituted PCM module map identity and missing build-time map seal are rejected.",
+    "Stale include-tree identity and missing compiler CAS are rejected.",
+    "Saved graph replay rejects changed, missing and symlinked Clang input files.",
+    "Saved graph replay rejects changed XCTestCore bytes and missing, nondirectory or symlinked removed XCTest.framework components.",
+    "Link capture rejects platform lookalikes and preserves the reason in the image proof.",
+    "Actual project dlsym calls, mixed callers and interposition retain fallback."
+  ],
+  "scope": "Fresh capture, saved selection, runtime audit and retained product verification; selected test bodies were not executed. Fixture results do not establish application-wide selection or timing improvements."
+}

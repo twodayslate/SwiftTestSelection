@@ -21,14 +21,15 @@ import Testing
         try Data("int \(name);".utf8).write(to: definition)
         _ = try query(["clang", "-target", "arm64-apple-ios26.0-simulator", "-isysroot", sdk, "-c", definition.path, "-o", definitionObject.path])
     }
-    func build(version: Int, loader: Bool = false, definition: Bool = false) throws -> LinkedAvailabilityInputs {
+    func build(version: Int, loader: Bool = false, definition: Bool = false, activity: Bool = false) throws -> LinkedAvailabilityInputs {
         let text = "import Darwin\npublic func version() -> Int { if #available(iOS \(version).0, *) { return 1 } else { return 0 } }\n" +
+            (activity ? "import XCTest\npublic func activityType() -> Any.Type { XCTContext.self }\n" : "") +
             (loader ? "public func lookup() { _ = dlsym(UnsafeMutableRawPointer(bitPattern: -2), \"projectHook\") }" : "")
         try Data(text.utf8).write(to: source)
-        _ = try query(["--sdk", "iphonesimulator", "swiftc", "-target", "arm64-apple-ios26.0-simulator", "-swift-version", "6", "-Onone", "-c", source.path, "-o", object.path])
+        _ = try query(["--sdk", "iphonesimulator", "swiftc", "-target", "arm64-apple-ios26.0-simulator", "-swift-version", "6", "-F", frameworks.path, "-Onone", "-c", source.path, "-o", object.path])
         if definition { try compileDefinition("CFRelease") }
         let args = [clang, "-dynamiclib", "-target", "arm64-apple-ios26.0-simulator", "-isysroot", sdk, "-F", frameworks.path, "-framework", "Testing", object.path,
-            "-Xlinker", "-install_name", "-Xlinker", "@rpath/Version.framework/Version", "-Xlinker", "-map", "-Xlinker", map.path, "-o", image.path] + (definition ? [definitionObject.path] : [])
+            "-Xlinker", "-install_name", "-Xlinker", "@rpath/Version.framework/Version", "-Xlinker", "-map", "-Xlinker", map.path, "-o", image.path] + (definition ? [definitionObject.path] : []) + (activity ? ["-framework", "XCTest"] : [])
         _ = try CommandRunner.run(clang, Array(args.dropFirst()), at: root)
         let textMap = try String(contentsOf: map, encoding: .utf8)
         var files = [map.path: try ArtifactFiles.digest(map), image.path: try ArtifactFiles.digest(image), clang: try ArtifactFiles.digest(URL(fileURLWithPath: clang)), object.path: try ArtifactFiles.digest(object)]
@@ -40,7 +41,14 @@ import Testing
             let path = String(value.prefix(upTo: value.range(of: ".a(")!.lowerBound)) + ".a"
             files[path] = try ArtifactFiles.digest(URL(fileURLWithPath: path))
         }
-        return .init(map: map.path, arguments: args, files: files)
+        var resolutions: [String: String] = [:]
+        for line in textMap.components(separatedBy: "\n") where line.hasPrefix("[") && line.contains("/Developer/Library/") {
+            let value = line.split(separator: "]", maxSplits: 1)[1].trimmingCharacters(in: .whitespaces)
+            let canonical = URL(fileURLWithPath: value).resolvingSymlinksInPath()
+            files[canonical.path] = try ArtifactFiles.digest(canonical)
+            if value != canonical.path { resolutions[value] = canonical.path }
+        }
+        return .init(map: map.path, arguments: args, files: files, resolutions: resolutions)
     }
     func inventory(_ inputs: LinkedAvailabilityInputs? = nil) -> LinkedTestingRecords.Inventory? {
         LinkedTestingImageClosure(productsPath: products.path, searchDirectories: [], plainCases: [],
@@ -62,6 +70,22 @@ import Testing
     #expect(mismatch.failure(image: image)?.contains("unsealed link object") == true)
     try Data("substituted object".utf8).write(to: object)
     #expect(availability.failure(image: image)?.contains(object.path) == true)
+    let activity = try build(version: 27, activity: true)
+    #expect(activity.resolutions?.count == 1)
+    #expect(activity.failure(image: image) == nil, "\(activity.failure(image: image) ?? "")")
+    #expect(inventory(activity) != nil)
+    let savedActivity = try JSONDecoder().decode(LinkedAvailabilityInputs.self, from: JSONSerialization.data(withJSONObject:
+        ["map": activity.map, "arguments": activity.arguments, "files": activity.files, "resolutions": activity.resolutions ?? [:]]))
+    #expect(savedActivity.failure(image: image) == nil)
+    var redirected = activity
+    redirected.resolutions = ["/lookalike/XCTest.framework/../../PrivateFrameworks//XCTestCore.framework/XCTestCore": "/lookalike/XCTestCore"]
+    #expect(redirected.failure(image: image)?.contains("resolution") == true)
+    redirected = activity
+    redirected.failure = "Unbounded link input: /unsealed/Custom.framework/Custom"
+    #expect(redirected.failure(image: image)?.contains("capture omitted image") == true)
+    let activityMixed = try build(version: 27, loader: true, activity: true)
+    #expect(activityMixed.failure(image: image)?.contains("Version.o") == true)
+    #expect(inventory(activityMixed) == nil)
     let mixed = try build(version: 27, loader: true)
     #expect(mixed.failure(image: image)?.contains("Version.o") == true)
     #expect(inventory(mixed) == nil)
@@ -91,4 +115,46 @@ import Testing
     let shadow = try containerInventory("CFRelease")
     #expect(shadow.0 == nil)
     #expect(shadow.1.contains("Interposed availability runtime symbol _CFRelease") && shadow.1.contains(container.path))
+}
+
+@Test func savedGraphRechecksOriginalPlatformLinkResolution() throws {
+    let fm = FileManager.default
+    let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+    let physical = try #require(realpath(directory.path, nil))
+    defer { free(physical) }
+    let root = URL(fileURLWithPath: String(cString: physical))
+    defer { try? fm.removeItem(at: root) }
+    let developer = root.appendingPathComponent("Xcode.app/Contents/Developer")
+    let platform = developer.appendingPathComponent("Platforms/iPhoneSimulator.platform/Developer")
+    let removed = platform.appendingPathComponent("Library/Frameworks/XCTest.framework")
+    let target = platform.appendingPathComponent("Library/PrivateFrameworks/XCTestCore.framework/XCTestCore")
+    try fm.createDirectory(at: removed, withIntermediateDirectories: true)
+    try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data("sealed XCTestCore".utf8).write(to: target)
+    let alias = removed.path + "/../../PrivateFrameworks//XCTestCore.framework/XCTestCore"
+    let proof = LinkedAvailabilityInputs(map: "unused", arguments: [
+        developer.path + "/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang", "-isysroot", platform.path + "/SDKs/iPhoneSimulator27.3.sdk"],
+        files: [target.path: try ArtifactFiles.digest(target)], resolutions: [alias: target.path])
+    var artifact = XcodeBuildArtifact(revision: "head", context: [:], toolchain: "swift", buildLogDigest: "log",
+        buildSettingsDigest: "settings", productsDirectory: root.path, xctestrun: "Tests.xctestrun", products: [:])
+    artifact.linkedPlatformInputs = ["image": proof]
+    var graph = XcodeTestGraph(targets: [], tests: [])
+    graph.buildArtifact = artifact
+    let archive = root.appendingPathComponent("graph.json")
+    try GraphArchive.encode(graph).write(to: archive)
+    _ = try XcodeAnalysis.executionGraph(at: archive)
+    let bytes = try Data(contentsOf: target)
+    try Data("substituted XCTestCore".utf8).write(to: target)
+    #expect(throws: ImpactError.self) { try XcodeAnalysis.executionGraph(at: archive) }
+    try bytes.write(to: target)
+    try fm.removeItem(at: removed)
+    #expect(throws: ImpactError.self) { try XcodeAnalysis.executionGraph(at: archive) }
+    try Data("not a directory".utf8).write(to: removed)
+    #expect(throws: ImpactError.self) { try XcodeAnalysis.executionGraph(at: archive) }
+    try fm.removeItem(at: removed)
+    let alternate = root.appendingPathComponent("alternate")
+    try fm.createDirectory(at: alternate, withIntermediateDirectories: true)
+    try fm.createSymbolicLink(at: removed, withDestinationURL: alternate)
+    #expect(throws: ImpactError.self) { try XcodeAnalysis.executionGraph(at: archive) }
 }

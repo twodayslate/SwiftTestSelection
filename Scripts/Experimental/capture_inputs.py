@@ -234,6 +234,33 @@ def package_clang_snapshot(root, derived):
     return dict(files=files, failures=failures)
 
 
+def platform_link_resolution(value, compiler, words):
+    """The one XCTest reexport layout, rooted in this link's toolchain/SDK."""
+    marker = '/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang'
+    if not compiler.endswith(marker) or words.count('-isysroot') != 1:
+        raise ValueError('Missing selected platform for link input: ' + value)
+    sdk = words[words.index('-isysroot') + 1]
+    developer = compiler[:-len(marker)]
+    match = re.fullmatch(re.escape(developer) + r'/Platforms/([^/]+\.platform)/Developer/SDKs/[^/]+\.sdk', sdk)
+    if not match: raise ValueError('Unsupported selected platform: ' + sdk)
+    platform = developer + '/Platforms/' + match[1]
+    expected = platform + '/Developer/Library/Frameworks/XCTest.framework/../../PrivateFrameworks//XCTestCore.framework/XCTestCore'
+    if value != expected: raise ValueError('Unbounded link input: ' + value)
+    # Check even components subsequently removed by '..'; resolving first would
+    # erase redirected or missing XCTest.framework evidence.
+    cursor = pathlib.Path('/')
+    for part in value.split('/')[1:]:
+        if part in ['', '.']: continue
+        if part == '..': cursor = cursor.parent; continue
+        cursor = cursor / part
+        if stat.S_ISLNK(cursor.lstat().st_mode):
+            raise ValueError('Redirected platform link component: ' + str(cursor))
+    target = platform + '/Developer/Library/PrivateFrameworks/XCTestCore.framework/XCTestCore'
+    if str(pathlib.Path(value).resolve(strict=True)) != target or not stat.S_ISREG(pathlib.Path(target).lstat().st_mode):
+        raise ValueError('Escaping platform link input: ' + value)
+    return target
+
+
 def linked_input_snapshot(log, root):
     """Seal actual ld map objects with the invocation and final image identity."""
     import shlex
@@ -241,6 +268,7 @@ def linked_input_snapshot(log, root):
     lines = log.splitlines()
     for i, line in enumerate(lines):
         if not line.startswith('Ld ') or i + 2 >= len(lines): continue
+        output, map_path = None, None
         try:
             directory = shlex.split(lines[i + 1])
             args = shlex.split(lines[i + 2])
@@ -258,10 +286,11 @@ def linked_input_snapshot(log, root):
             output = pathlib.Path(words[words.index('-o') + 1])
             map_path = pathlib.Path(words[words.index('-map') + 1])
             contents = map_path.read_text()
-            if '# Path: ' + str(output) not in contents.splitlines(): continue
+            if '# Path: ' + str(output) not in contents.splitlines(): raise ValueError('Link map/image mismatch: ' + str(output))
+            if str(output) in result: raise ValueError('Ambiguous link invocation: ' + str(output))
             files = {str(map_path): hashlib.sha256(map_path.read_bytes()).hexdigest(),
                      str(output): hashlib.sha256(output.read_bytes()).hexdigest()}
-            if not args[0].startswith('/'): continue
+            if not args[0].startswith('/'): raise ValueError('Relative link compiler: ' + args[0])
             compiler = pathlib.Path(args[0]).resolve(strict=True)
             files[str(compiler)] = hashlib.sha256(compiler.read_bytes()).hexdigest()
             for flag in ['-filelist', '-dependency_info', '-add_ast_path', '-bundle_loader']:
@@ -269,6 +298,7 @@ def linked_input_snapshot(log, root):
                     if word == flag:
                         auxiliary = pathlib.Path(words[pos + 1])
                         files[str(auxiliary)] = hashlib.sha256(auxiliary.read_bytes()).hexdigest()
+            resolutions = {}
             in_objects = False
             for row in contents.splitlines():
                 if row == '# Object files:': in_objects = True; continue
@@ -282,11 +312,38 @@ def linked_input_snapshot(log, root):
                 archive = re.fullmatch(r'(.+\.a)\(([^()]+)\)', value)
                 path = pathlib.Path(archive[1] if archive else value)
                 if not path.is_absolute(): raise ValueError('Relative link input: ' + str(path))
-                canonical = str(path.resolve(strict=True))
+                if '..' in path.parts:
+                    canonical = platform_link_resolution(value, args[0], words)
+                else:
+                    canonical = str(path.resolve(strict=True))
                 logical = str(path)
                 if logical.startswith(('/var/', '/tmp/')): logical = '/private' + logical
-                if logical != canonical: raise ValueError('Unbounded link input: ' + str(path))
+                if logical != canonical:
+                    canonical = platform_link_resolution(value, args[0], words)
+                    resolutions[value] = canonical
+                    path = pathlib.Path(canonical)
                 files[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
-            result[str(output)] = dict(map=str(map_path), arguments=args, files=files)
-        except (OSError, ValueError, IndexError): continue
+            result[str(output)] = dict(map=str(map_path), arguments=args, files=files, resolutions=resolutions)
+        except (OSError, ValueError, IndexError) as error:
+            if output is not None:
+                result[str(output)] = dict(map=str(map_path), arguments=args, files={}, failure=str(error))
     return result
+
+
+def system_clang_snapshot(settings, compiler):
+    """Seal selected SDK/platform and toolchain maps across the actual build."""
+    developer = pathlib.Path(compiler).parents[4]
+    roots = {pathlib.Path(compiler).parents[1] / 'lib'}
+    for entry in json.loads(settings):
+        sdk = pathlib.Path(entry.get('buildSettings', {}).get('SDKROOT', ''))
+        if not sdk.is_absolute() or not str(sdk).startswith(str(developer) + '/Platforms/'):
+            continue
+        roots.add(sdk)
+        roots.add(sdk.parent.parent / 'Library')
+    files = {}
+    for root in sorted(roots):
+        for path in sorted(set(root.rglob('*.modulemap')) | set(root.rglob('*.apinotes'))):
+            target = path.resolve(strict=True)
+            if target.is_file() and str(target).startswith(str(developer) + '/'):
+                files[str(target)] = hashlib.sha256(target.read_bytes()).hexdigest()
+    return files

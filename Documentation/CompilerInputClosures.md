@@ -1,6 +1,7 @@
 # Availability runtime and Clang input closures
 
-Issues #145–147 concern three inputs that ordinary Xcode builds introduce.
+Issues #145–147 and #149–150 concern compiler and linker inputs that ordinary
+Xcode builds introduce.
 Each exemption requires retained compiler or linker evidence. Missing evidence
 keeps the existing conservative selection.
 
@@ -17,6 +18,16 @@ transformations and changed or missing inputs retain dynamic-loading fallback.
 The audit includes the rejected object or caller when available. This does not
 relax hosted application startup checks.
 
+Xcode can spell XCTestCore through
+`XCTest.framework/../../PrivateFrameworks//XCTestCore.framework/XCTestCore`.
+The capture accepts this exact layout only under the link invocation's selected
+platform and Xcode toolchain. It checks every component before removing `..`,
+seals the canonical binary bytes and records the original-to-canonical resolution.
+Replay checks the removed XCTest.framework component, canonical target and bytes
+again. Other traversal paths, redirected components and platform lookalikes retain
+fallback. A failed link-input capture now retains its reason with the image;
+the runtime audit includes that reason when rejecting a lookup exception.
+
 Clang can serialize a transitive PCM import as a relative basename even when the
 PCM itself lives in another build directory. Inspection now runs in a temporary
 directory containing links only to the exact PCM paths in that compiler job's
@@ -25,6 +36,21 @@ Clang still validates its serialized dependency signature. Duplicate names or
 basenames, missing dependencies, symlink escapes, mismatched maps, unverified
 headers and nonempty overlays fail the audit. Cached inspection is bound to all
 PCM bytes in the invocation. No neighboring directory or module cache is searched.
+
+With builtin Xcode compilation caching, `-module-file-info` can omit the module
+map and part of the input inventory. The analyzer instead authenticates the PCM
+bytes against the sealed CAS import map's action result, reads the producer
+command from that exact key, and checks its module, map and dependency keys.
+The producer's include tree supplies the full header and dependency inventory;
+every file blob is hash-validated and must match the retained filesystem bytes. Selected SDK/platform
+and toolchain module-map and API-notes bytes are snapshotted before and after
+the actual build and must match at analysis time. Package maps keep their separate
+pinned checkout and generated-map requirements. Include-tree roots and compiler input digests are
+retained for saved-graph verification. Loading or selecting a saved graph rechecks
+these filesystem bytes and rejects missing, changed or redirected inputs. Missing
+or stale CAS evidence, unsupported
+schemas and ambiguous identities retain fallback. Diagnostics distinguish missing
+module-map identity or bytes from incomplete input coverage.
 
 Explicit package module maps qualify only for unchanged source-control pins from
 `Package.resolved`. The helper checks every checkout file against its Git blob,
@@ -59,7 +85,13 @@ required original evidence; capture a fresh build to obtain it.
 
 ## Verification
 
-[Recorded validation](CompilerInputClosuresValidation.json) includes matched
+[Cache and platform validation](CompilerInputCacheValidation.json) records all eight
+cache-setting/fixture combinations for #149 and #150, including the same six IDs
+in every positive control and eight IDs for real lookup fallback. The artifacts
+cover fresh selection, saved review, runtime audit and retained product verification;
+they do not execute the selected test bodies.
+
+[Earlier validation](CompilerInputClosuresValidation.json) includes matched
 Xcode availability controls and a pinned macro capture with tracked and generated
 package maps. Fresh and saved selection agree, retained products verify, and the
 package mutation controls reject changed inputs and membership.
@@ -84,9 +116,14 @@ python3 Scripts/xcode_package_clang_inputs_test.py \
   --destination "platform=iOS Simulator,id=$UDID" --work "$WORK/package-clang"
 ```
 
+The availability script runs both compilation-cache settings by default
+(`--cache-setting NO` or `YES` restricts a run), including the XCTContext type
+reference and a real-lookup negative control. It accepts additional
+`--xcodebuild-arg` values and disables coverage in every capture and verification.
 The availability script pins the registration source in each control before the
 two commits and changes only a UI assertion message. It requires the lower and
-higher availability guards to select identical test IDs, while a real lookup
+higher availability guards and the XCTContext variant to select the same six
+test IDs on fresh and saved graphs, while a real lookup
 retains fallback. The package script uses a pinned macro and SwiftSyntax plus a
 C shim with a generated umbrella map. It requires both package closures to pass,
 then checks saved replay after header, membership and generated-map mutations.

@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
-from capture_inputs import package_clang_snapshot, linked_input_snapshot
+from capture_inputs import package_clang_snapshot, linked_input_snapshot, platform_link_resolution, system_clang_snapshot
 
 
 class ClangInputsTests(unittest.TestCase):
@@ -96,9 +96,56 @@ class ClangInputsTests(unittest.TestCase):
             obj.write_bytes(b'changed')
             self.assertNotEqual(proof['files'], linked_input_snapshot(log, root)[str(image)]['files'])
             obj.unlink()
-            self.assertEqual(linked_input_snapshot(log, root), {})
+            self.assertIn(str(obj), linked_input_snapshot(log, root)[str(image)]['failure'])
             linkmap.write_text(linkmap.read_text().replace(str(image), '/other/Image'))
-            self.assertEqual(linked_input_snapshot(log, root), {})
+            self.assertIn('map/image mismatch', linked_input_snapshot(log, root)[str(image)]['failure'])
+
+    def test_xctest_reexport_requires_exact_platform_and_no_redirects(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            developer = root / 'Xcode/Contents/Developer'
+            compiler = developer / 'Toolchains/XcodeDefault.xctoolchain/usr/bin/clang'
+            platform = developer / 'Platforms/iPhoneSimulator.platform'
+            sdk = platform / 'Developer/SDKs/Test.sdk'
+            framework = platform / 'Developer/Library/Frameworks/XCTest.framework'
+            target = platform / 'Developer/Library/PrivateFrameworks/XCTestCore.framework/XCTestCore'
+            framework.mkdir(parents=True); sdk.mkdir(parents=True)
+            compiler.parent.mkdir(parents=True); compiler.write_bytes(b'clang')
+            target.parent.mkdir(parents=True); target.write_bytes(b'XCTestCore')
+            alias = str(framework) + '/../../PrivateFrameworks//XCTestCore.framework/XCTestCore'
+            words = ['-isysroot', str(sdk)]
+            self.assertEqual(platform_link_resolution(alias, str(compiler), words), str(target))
+            image, linkmap = root / 'Image', root / 'Image.map'
+            image.write_bytes(b'image')
+            linkmap.write_text(f'# Path: {image}\n# Object files:\n[ 0] {alias}\n# Sections:\n')
+            log = f'Ld {image} normal\n cd {root}\n {compiler} -isysroot {sdk} -map {linkmap} -o {image}\n'
+            proof = linked_input_snapshot(log, root)[str(image)]
+            self.assertEqual(proof['resolutions'], {alias: str(target)})
+            self.assertIn(str(target), proof['files'])
+            target.write_bytes(b'changed')
+            self.assertNotEqual(proof['files'], linked_input_snapshot(log, root)[str(image)]['files'])
+            for candidate in [alias.replace('//', '/'), alias.replace('XCTest.framework', 'Lookalike.framework'),
+                              alias.replace('iPhoneSimulator.platform', 'Other.platform')]:
+                with self.assertRaises(ValueError): platform_link_resolution(candidate, str(compiler), words)
+            framework.rmdir(); framework.symlink_to(sdk, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, 'Redirected'):
+                platform_link_resolution(alias, str(compiler), words)
+            self.assertIn('Redirected', linked_input_snapshot(log, root)[str(image)]['failure'])
+
+    def test_system_map_snapshot_retains_selected_build_bytes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            developer = Path(folder).resolve() / 'Developer'
+            compiler = developer / 'Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc'
+            sdk = developer / 'Platforms/iPhoneSimulator.platform/Developer/SDKs/Test.sdk'
+            modulemap = sdk / 'usr/include/module.modulemap'
+            modulemap.parent.mkdir(parents=True); modulemap.write_text('module Test {}')
+            note = modulemap.with_name('Test.apinotes')
+            note.write_text('Name: Test')
+            settings = json.dumps([dict(buildSettings=dict(SDKROOT=str(sdk)))])
+            before = system_clang_snapshot(settings, compiler)
+            self.assertEqual(before, {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in [modulemap, note]})
+            modulemap.write_text('module Changed {}')
+            self.assertNotEqual(before, system_clang_snapshot(settings, compiler))
 
 
 if __name__ == '__main__': unittest.main()

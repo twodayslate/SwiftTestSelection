@@ -98,10 +98,22 @@ struct CASImportEvidence: Codable, Equatable, Sendable {
     }
     var maps: [String: CASImportMap] = [:]
     var outputs: [String: Output] = [:]
+    var clangIncludeTrees: [String: String]? = nil
+    var clangInputFiles: [String: String]? = nil
 }
 
 extension HelperBindingBuildEvidence {
+    func verifyClangInputs() throws {
+        for (path, digest) in (casEvidence?.clangInputFiles ?? [:]).sorted(by: { $0.key < $1.key }) {
+            guard PackageClangInputs.regular(path),
+                  try ArtifactFiles.digest(URL(fileURLWithPath: path)) == digest else {
+                throw ImpactError("Cached PCM input changed or redirected: " + path)
+            }
+        }
+    }
+
     func verifyCAS() throws {
+        try verifyClangInputs()
         guard let casEvidence else { return }
         guard let first = casEvidence.maps.values.first, !casEvidence.outputs.isEmpty else { throw ImpactError("Incomplete CAS inventory") }
         var reader = try CASImportMap.Reader(first)
@@ -110,6 +122,10 @@ extension HelperBindingBuildEvidence {
         for map in casEvidence.maps.values {
             guard map.store == first.store, map.compiler == first.compiler else { throw ImpactError("CAS context changed") }
             _ = try reader.blob(map.id)
+        }
+        for (key, tree) in casEvidence.clangIncludeTrees ?? [:] {
+            guard casEvidence.outputs[key] != nil, try CachedClangInputs(reader: reader, key: key).tree == tree else { throw ImpactError("Cached PCM include tree changed") }
+            _ = try reader.read("--validate-object", tree)
         }
         for (key, output) in casEvidence.outputs {
             guard try reader.authenticate(key, digest: output.digest) == output.result else {
@@ -120,7 +136,15 @@ extension HelperBindingBuildEvidence {
 }
 
 extension XcodeBuildArtifact {
+    func verifyCapturedCompilerInputs() throws {
+        try helperBindingBuild?.verifyClangInputs()
+        for (_, proof) in (linkedPlatformInputs ?? [:]).sorted(by: { $0.key < $1.key }) {
+            try proof.verifyPlatformResolutions()
+        }
+    }
+
     func verifyCAS() throws {
+        try verifyCapturedCompilerInputs()
         if let missingCASModules {
             throw ImpactError("Missing required CAS import maps for " + missingCASModules.joined(separator: ", "))
         }
