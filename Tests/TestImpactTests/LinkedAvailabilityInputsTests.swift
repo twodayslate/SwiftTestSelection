@@ -21,19 +21,25 @@ import Testing
         try Data("int \(name);".utf8).write(to: definition)
         _ = try query(["clang", "-target", "arm64-apple-ios26.0-simulator", "-isysroot", sdk, "-c", definition.path, "-o", definitionObject.path])
     }
-    func build(version: Int, loader: Bool = false, definition: Bool = false, activity: Bool = false) throws -> LinkedAvailabilityInputs {
+    let dependencies = products.appendingPathComponent("Debug-iphonesimulator/PackageFrameworks")
+    let dependency = dependencies.appendingPathComponent("Dependency.framework/Dependency")
+    func build(version: Int, loader: Bool = false, definition: Bool = false, activity: Bool = false, withDependency: Bool = false) throws -> LinkedAvailabilityInputs {
         let text = "import Darwin\npublic func version() -> Int { if #available(iOS \(version).0, *) { return 1 } else { return 0 } }\n" +
             (activity ? "import XCTest\npublic func activityType() -> Any.Type { XCTContext.self }\n" : "") +
             (loader ? "public func lookup() { _ = dlsym(UnsafeMutableRawPointer(bitPattern: -2), \"projectHook\") }" : "")
         try Data(text.utf8).write(to: source)
         _ = try query(["--sdk", "iphonesimulator", "swiftc", "-target", "arm64-apple-ios26.0-simulator", "-swift-version", "6", "-F", frameworks.path, "-Onone", "-c", source.path, "-o", object.path])
         if definition { try compileDefinition("CFRelease") }
-        let args = [clang, "-dynamiclib", "-target", "arm64-apple-ios26.0-simulator", "-isysroot", sdk, "-F", frameworks.path, "-framework", "Testing", object.path,
+        var args = [clang, "-dynamiclib", "-target", "arm64-apple-ios26.0-simulator", "-isysroot", sdk, "-F", frameworks.path, "-framework", "Testing", object.path,
             "-Xlinker", "-install_name", "-Xlinker", "@rpath/Version.framework/Version", "-Xlinker", "-map", "-Xlinker", map.path, "-o", image.path] + (definition ? [definitionObject.path] : []) + (activity ? ["-framework", "XCTest"] : [])
+        if withDependency {
+            args += ["-F", dependencies.path, "-framework", "Dependency", "-Xlinker", "-rpath", "-Xlinker", dependencies.path]
+        }
         _ = try CommandRunner.run(clang, Array(args.dropFirst()), at: root)
         let textMap = try String(contentsOf: map, encoding: .utf8)
         var files = [map.path: try ArtifactFiles.digest(map), image.path: try ArtifactFiles.digest(image), clang: try ArtifactFiles.digest(URL(fileURLWithPath: clang)), object.path: try ArtifactFiles.digest(object)]
         if definition { files[definitionObject.path] = try ArtifactFiles.digest(definitionObject) }
+        if withDependency { files[dependency.path] = try ArtifactFiles.digest(dependency) }
         let testing = frameworks.appendingPathComponent("Testing.framework/Testing")
         files[testing.path] = try ArtifactFiles.digest(testing)
         for line in textMap.components(separatedBy: "\n") where line.contains("libclang_rt.") && line.contains(".a(") {
@@ -50,9 +56,11 @@ import Testing
         }
         return .init(map: map.path, arguments: args, files: files, resolutions: resolutions)
     }
+    var diagnostic = ""
     func inventory(_ inputs: LinkedAvailabilityInputs? = nil) -> LinkedTestingRecords.Inventory? {
-        LinkedTestingImageClosure(productsPath: products.path, searchDirectories: [], plainCases: [],
-            availabilityInputs: inputs.map { [image.path: $0] } ?? [:]).records(image)
+        diagnostic = ""
+        return LinkedTestingImageClosure(productsPath: products.path, searchDirectories: [], plainCases: [],
+            availabilityInputs: inputs.map { [image.path: $0] } ?? [:], diagnostic: { diagnostic = $0 }).records(image)
     }
     _ = try build(version: 16)
     #expect(inventory() != nil)
@@ -115,6 +123,36 @@ import Testing
     let shadow = try containerInventory("CFRelease")
     #expect(shadow.0 == nil)
     #expect(shadow.1.contains("Interposed availability runtime symbol _CFRelease") && shadow.1.contains(container.path))
+
+    // SwiftPM products appear alongside the availability archive in the
+    // consumer's link map. Only the loader can identify the dynamic inputs.
+    try FileManager.default.createDirectory(at: dependency.deletingLastPathComponent(), withIntermediateDirectories: true)
+    func linkDependency(_ body: String) throws {
+        try Data(body.utf8).write(to: definition)
+        _ = try query(["clang", "-dynamiclib", "-target", "arm64-apple-ios26.0-simulator", "-isysroot", sdk,
+            "-install_name", "@rpath/Dependency.framework/Dependency", definition.path, "-o", dependency.path])
+    }
+    try linkDependency("int ordinaryValue;")
+    let linked = try build(version: 27, withDependency: true)
+    #expect(try String(contentsOf: map, encoding: .utf8).contains(dependency.path))
+    #expect(linked.failure(image: image)?.contains("unsupported code input") == true)
+    let lookalike = root.appendingPathComponent("Other/Dependency.framework/Dependency")
+    #expect(throws: ImpactError.self) {
+        try linked.protectedSymbols(image: image, directFrameworks: [lookalike.path])
+    }
+    let inspected = inventory(linked)
+    #expect(inspected != nil, "\(diagnostic)")
+    var unsealed = linked
+    unsealed.files.removeValue(forKey: dependency.path)
+    #expect(inventory(unsealed) == nil)
+    try linkDependency("int changedValue;")
+    #expect(inventory(linked) == nil)
+    try linkDependency("int CFRelease;")
+    #expect(try inventory(build(version: 27, withDependency: true)) == nil)
+    #expect(diagnostic.contains("Interposed availability runtime symbol _CFRelease") && diagnostic.contains(dependency.path))
+    try linkDependency("#include <dlfcn.h>\nvoid *lookup(void) { return dlsym(RTLD_DEFAULT, \"projectHook\"); }")
+    #expect(try inventory(build(version: 27, withDependency: true)) == nil)
+    #expect(diagnostic.contains("Unverified dynamic loading _dlsym") && diagnostic.contains(dependency.path))
 }
 
 @Test func savedGraphRechecksOriginalPlatformLinkResolution() throws {

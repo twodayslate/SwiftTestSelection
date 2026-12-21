@@ -272,7 +272,10 @@ final class LinkedTestingImageClosure {
         for loader in undefined.split(separator: "\n").map({ $0.trimmingCharacters(in: .whitespaces) }).filter(loaders.contains).sorted() {
             let proofs = availabilityInputs.filter { XcodeResourceInputs.path($0.key, relativeTo: "") == XcodeResourceInputs.path(image.path, relativeTo: "") }
             if loader == "_dlsym", proofs.count == 1, let inputs = proofs.first?.value {
-                do { availabilitySymbols.formUnion(try inputs.protectedSymbols(image: image)) }
+                // Only this image's resolved loads can account for a framework
+                // in its link map. Every child must still pass records() below.
+                let direct = Set(children.compactMap { XcodeResourceInputs.path($0.0.path, relativeTo: "") })
+                do { availabilitySymbols.formUnion(try inputs.protectedSymbols(image: image, directFrameworks: direct)) }
                 catch { return fail("Unverified dynamic loading _dlsym in " + image.path + ": " + String(describing: error)) }
             } else {
                 return fail("Unverified dynamic loading " + loader + " in " + image.path + "; missing sealed caller/object proof")
