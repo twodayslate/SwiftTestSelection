@@ -86,7 +86,8 @@ enum LinkedTestingRecords {
             for key in ["TestingEnvironmentVariables", "EnvironmentVariables"] {
                 guard let raw = target[key] else { continue }
                 guard let environment = raw as? [String: String] else { return nil }
-                for (variable, value) in environment where variable.hasPrefix("DYLD_") {
+                for variable in environment.keys.sorted() where variable.hasPrefix("DYLD_") {
+                    let value = environment[variable]!
                     switch variable {
                     case "DYLD_INSERT_LIBRARIES":
                         guard value.split(separator: ":").allSatisfy(platformInjection) else { return nil }

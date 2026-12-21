@@ -443,6 +443,7 @@ enum XcodeResourceInputs {
                           let linked = XcodeLinkInputs.dependencies(data, primaryOutput: output,
                               declaredOutputs: Set((command.outputs ?? []).filter { $0.hasPrefix("/") })) else { return nil }
                     for input in linked {
+                        problem = "Unverified linker dependency input: " + input
                         if let prefix = systemRoots.first(where: input.hasPrefix) {
                             // XCTest framework paths can traverse .. inside the same SDK.
                             let opened = URL(fileURLWithPath: input).resolvingSymlinksInPath().standardizedFileURL.path

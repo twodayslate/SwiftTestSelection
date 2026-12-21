@@ -11,8 +11,8 @@ platform's developer libraries for that command only. An unrelated SDK, traversa
 outside a trusted root, a missing or changed dependency record, or an indirect
 input remains unsupported. The four added switches have exact driver forms:
 `-emit-executable`, `-suppress-warnings` and `-no-stdlib-rpath` for Swift;
-`-fobjc-arc` for Clang. Executable mode and ARC also require sealed linker dependency records because
-a driver can introduce runtime inputs implicitly. A forwarded or joined
+`-fobjc-arc` for Clang. Executable mode and ARC also require sealed linker
+dependency records because a driver can introduce runtime inputs implicitly. A forwarded or joined
 spelling of these switches does not gain support.
 
 The hostless image inventory resolves package frameworks from the retained loader
@@ -54,6 +54,13 @@ and hostless discovery, compares ordinary selection with saved-graph selection,
 verifies the products, rejects a changed framework and executes the selected
 Swift Testing function. It asserts the xcresult test count to detect an empty
 successful run.
+
+Validated on Xcode 27.3 (27C47), iOS Simulator 26.2: the fixture has complete
+resource coverage and a verified process containing UnitTests, Middle, Leaf and
+MacroSupport. Fresh and saved selection agree, product verification succeeds,
+changing a framework fails verification, and xcresult reports exactly one passed
+test and no failures. `--validate-existing --work PATH` repeats these checks on
+the unchanged retained capture without another build.
 
 `hostlessDiscoveryFollowsTransitiveRetainedFrameworks` additionally links a test
 registration in a transitive framework. It checks extra registrations, absent and
