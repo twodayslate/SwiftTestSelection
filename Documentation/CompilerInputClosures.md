@@ -50,7 +50,10 @@ each invocation's system seals and API notes to its selected platform and shared
 toolchain. Package maps keep their separate pinned checkout and generated-map
 requirements. Include-tree roots and compiler input digests are
 retained for saved-graph verification. Loading or selecting a saved graph rechecks
-these filesystem bytes and rejects missing, changed or redirected inputs. Missing
+these filesystem bytes and rejects missing, changed or redirected inputs. Removing
+PCM outputs from intermediate directories does not prevent replay: their bytes are
+authenticated through the retained CAS results. They remain part of the capture-time
+byte seal, while headers, module maps and API notes retain live filesystem checks. Missing
 or stale CAS evidence, unsupported
 schemas and ambiguous identities retain fallback. Diagnostics distinguish missing
 module-map identity or bytes from incomplete input coverage.
@@ -94,6 +97,10 @@ in every positive control and eight IDs for real lookup fallback. The artifacts
 cover fresh selection, saved review, runtime audit and retained product verification;
 they do not execute the selected test bodies.
 
+The cleanup follow-up captures the cached XCTContext case again, removes
+`Build/Intermediates.noindex` and retains the builtin CAS. Saved selection stays
+at 6/10, and Clang/runtime audits and retained products verify before and after cleanup.
+
 [Earlier validation](CompilerInputClosuresValidation.json) includes matched
 Xcode availability controls and a pinned macro capture with tracked and generated
 package maps. Fresh and saved selection agree, retained products verify, and the
@@ -104,6 +111,8 @@ signatures, duplicate identities, tracked and generated package maps, missing
 build-time seals, changed headers, added umbrella members, substituted maps and
 remapping. Cached-command paths include spaces and quote characters; multi-SDK
 captures check per-invocation seals and reject changed selected SDK bytes.
+Saved JSON and compact graphs remain usable after cached PCM intermediates are
+removed, while missing CAS data and changed live header inputs are rejected.
 Real linked-image tests compare lower and higher availability guards
 and reject application lookups and substituted inputs. Python tests check the
 capture helper's package and linker seals.

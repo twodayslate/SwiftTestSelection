@@ -217,7 +217,7 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
             }
             var fields: Set<String> = ["moduleName", "modulePath", "isFramework", "clangModulePath", "clangModuleMapPath", "isBridgingHeaderDependency"]
             if casMap != nil { fields.formUnion(["moduleCacheKey", "clangModuleCacheKey"]) }
-            var names = Set<String>()
+            var names = Set<String>(), clangOutputs = Set<String>()
             for entry in entries {
                 guard Set(entry.keys).isSubset(of: fields),
                       let name = entry["moduleName"] as? String, !name.isEmpty,
@@ -239,6 +239,7 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
                         throw ImpactError("Missing cached compiler input for " + name)
                     }
                     cas.outputs[key] = .init(result: result, digest: digest)
+                    if !swift { clangOutputs.insert(file.path) }
                     if !swift, let reader, let proof = try? CachedClangInputs(reader: reader, key: key) {
                         if cas.clangIncludeTrees == nil { cas.clangIncludeTrees = [:] }
                         cas.clangIncludeTrees?[key] = proof.tree
@@ -255,7 +256,10 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
                 let path = URL(fileURLWithPath: rawPath).standardizedFileURL.resolvingSymlinksInPath().path
                 if let prior = files[path], prior != digest { throw ImpactError("Clang input changed: " + path) }
                 files[path] = digest
-                if casMap != nil {
+                // PCM outputs remain in the capture-time byte seal above and
+                // are authenticated through CAS on replay. Only their source
+                // inputs must remain live after intermediate files are removed.
+                if casMap != nil, !clangOutputs.contains(path) {
                     if cas.clangInputFiles == nil { cas.clangInputFiles = [:] }
                     cas.clangInputFiles?[path] = digest
                 }

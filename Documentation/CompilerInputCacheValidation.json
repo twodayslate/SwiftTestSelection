@@ -186,6 +186,25 @@
       "platformResolutions": 1
     }
   },
+  "cachedPCMIntermediateCleanup": {
+    "fixture": "yes-xctcontext",
+    "freshCapture": true,
+    "cachedSwiftDrivers": 3,
+    "driverCount": 3,
+    "removed": "DerivedData/Build/Intermediates.noindex",
+    "preserved": "DerivedData/CompilationCache.noindex/builtin",
+    "selectedBeforeCleanup": 6,
+    "selectedAfterCleanup": 6,
+    "totalTests": 10,
+    "savedReviewAgrees": true,
+    "clangVerifiedAfterCleanup": true,
+    "runtimeVerifiedAfterCleanup": true,
+    "productsVerifiedAfterCleanup": true,
+    "unitArchiveFormats": [
+      "JSON",
+      "GraphArchive"
+    ]
+  },
   "negativeControls": [
     "Substituted PCM module map identity and missing build-time map seal are rejected.",
     "Stale include-tree identity and missing compiler CAS are rejected.",

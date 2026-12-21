@@ -43,6 +43,85 @@ import Testing
     }
 }
 
+@Test func savedGraphSurvivesCachedPCMIntermediateCleanup() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+    let derived = root.appendingPathComponent("DerivedData")
+    let store = derived.appendingPathComponent("CompilationCache.noindex/builtin")
+    let intermediate = derived.appendingPathComponent("Build/Intermediates.noindex")
+    try fm.createDirectory(at: store, withIntermediateDirectories: true)
+    try fm.createDirectory(at: intermediate, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    let source = root.appendingPathComponent("Example.swift")
+    try Data("import SwiftShims\nstruct Example {}\n".utf8).write(to: source)
+    let compiler = try CommandRunner.run("xcrun", ["--find", "swiftc"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let output = try CommandRunner.run(compiler, ["-v", "-c", "-explicit-module-build", "-cache-compile-job", "-cas-path", store.path,
+        "-module-cache-path", intermediate.appendingPathComponent("Modules").path, source.path], at: root)
+    let line = try #require(String(decoding: output.stdout + output.stderr, as: UTF8.self).components(separatedBy: .newlines).last {
+        $0.contains("-primary-file") && $0.contains("-explicit-swift-module-map-file")
+    })
+    let args = try XcodeSourceFileList.parse(line)
+    let cas = try #require(try CASImportMap(arguments: args, compiler: compiler, derived: derived))
+    let reader = try CASImportMap.Reader(cas)
+    let entries = try #require(JSONSerialization.jsonObject(with: reader.blob(cas.id)) as? [[String: Any]])
+    let maps = try entries.compactMap { row -> (String, String)? in
+        guard let path = row["clangModuleMapPath"] as? String else { return nil }
+        let file = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        return (file.path, try ArtifactFiles.digest(file))
+    }.reduce(into: [String: String]()) { $0[$1.0] = $1.1 }
+    let pcmPaths = Set(entries.compactMap { $0["clangModulePath"] as? String }.map {
+        URL(fileURLWithPath: $0).resolvingSymlinksInPath().path
+    })
+    #expect(!pcmPaths.isEmpty)
+    let sdkIndex = try #require(args.firstIndex(of: "-sdk"))
+    let list = root.appendingPathComponent("Example.SwiftFileList")
+    try Data(source.path.utf8).write(to: list)
+    let log = "builtin-SwiftDriver -- \(compiler) -explicit-module-build -module-name Example @\(list.path) -output-file-map \(root.path)/outputs.json -sdk \(args[sdkIndex + 1]) -cache-compile-job -cas-path \(store.path)"
+    var capture = CapturedSIL(modules: [:], fingerprints: [:], diagnostics: [])
+    capture.casMaps["Example"] = cas
+    let clang = XcodeResourceInputs.ClangImporter(derived: derived, systemInputs: maps)
+    let (files, imports, evidence) = try HelperBindingBuildEvidence.compilerInputs(log: log, source: root, captured: capture, inspectClangImports: clang.record)
+    let verified = clang.onlySystemInputs
+    #expect(verified, "\(clang.failure ?? "")")
+    let liveInputs = try #require(evidence?.clangInputFiles)
+    #expect(pcmPaths.isDisjoint(with: liveInputs.keys))
+    #expect(liveInputs.keys.contains { $0.hasSuffix(".h") })
+    #expect(pcmPaths.isSubset(of: Set(files.keys)))
+    let products = ["Tests.xctestrun": "digest"]
+    let binding = HelperBindingBuildEvidence(casEvidence: evidence, sourceInputs: "source", inputFiles: files, importedModules: imports,
+        buildLogDigest: "log", buildSettingsDigest: "settings", productsDigest: try XcodeGraphCache.key(products))
+    try binding.verifyCAS()
+    var artifact = XcodeBuildArtifact(revision: "head", context: [:], toolchain: "swift", buildLogDigest: "log",
+        buildSettingsDigest: "settings", productsDirectory: derived.appendingPathComponent("Build/Products").path,
+        xctestrun: "Tests.xctestrun", products: products)
+    artifact.helperBindingBuild = binding
+    artifact.helperBindingInputs = binding.fingerprint
+    var graph = XcodeTestGraph(targets: [], tests: [])
+    graph.buildArtifact = artifact
+    let archive = root.appendingPathComponent("graph.json")
+    try GraphArchive.encode(graph).write(to: archive)
+    _ = try XcodeAnalysis.executionGraph(at: archive)
+    try fm.removeItem(at: intermediate)
+    #expect(!fm.fileExists(atPath: intermediate.path))
+    #expect(pcmPaths.allSatisfy { !fm.fileExists(atPath: $0) })
+    try artifact.verifyCAS()
+    _ = try XcodeAnalysis.executionGraph(at: archive)
+    // Both archive formats remain usable as completed retained graphs too.
+    for payload in [try GraphArchive.encode(graph), try JSONEncoder().encode(graph)] {
+        try payload.write(to: archive)
+        try JSONSerialization.data(withJSONObject: ["schemaVersion": 1, "graphDigest": XcodeGraphCache.digest(payload), "inputIdentity": [:]])
+            .write(to: root.appendingPathComponent("complete.json"))
+        let loaded = try XcodeAnalysis.executionGraph(at: archive)
+        try #require(loaded.buildArtifact).verifyCAS()
+    }
+    var altered = binding
+    let key = try #require(evidence?.outputs.keys.first)
+    altered.casEvidence?.outputs[key] = .init(result: cas.id, digest: "wrong")
+    #expect(throws: ImpactError.self) { try altered.verifyCAS() }
+    try fm.removeItem(at: store)
+    #expect(throws: ImpactError.self) { try artifact.verifyCAS() }
+}
+
 @Test func capturedCASImportMap() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
     let bundle = try RetainedXcodeBuild.create(at: root.appendingPathComponent("bundle"), cache: root.appendingPathComponent("cache"))
