@@ -414,6 +414,7 @@ public enum SILParser {
                 current!.compilerReferences = current!.dependencies
                 current!.genericDispatch = genericDispatch?.finish()
                 current!.swiftTestingTaskLocal = testingRuntimeLines.flatMap { SwiftTestingTaskLocalProof.analyze($0, immutable: taskLocalImmutableStorage) }
+                current!.swiftTestingCaseProvider = testingRuntimeLines.flatMap(SwiftTestingCaseProviderProof.analyze)
                 current!.swiftTestingScopeFlow = testingRuntimeLines.flatMap(SwiftTestingRuntimeProof.scopeFlow)
                 current!.swiftTestingRuntimeBody = testingRuntimeLines.flatMap(SwiftTestingRuntimeProof.analyze)
                 if current!.swiftTestingRuntimeBody == nil, current!.swiftTestingScopeFlow?.modeledOperations == true {

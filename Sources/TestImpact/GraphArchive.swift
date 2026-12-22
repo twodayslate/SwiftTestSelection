@@ -48,6 +48,7 @@ public enum GraphArchive {
         var swiftTestingRuntimeBodies: [String: SwiftTestingRuntimeProof.Body]?
         var swiftTestingTaskLocals: [String: SwiftTestingTaskLocalProof.Evidence]?
         var genericDispatch: [String: SILGenericDispatch.Body]?
+        var swiftTestingCaseProviders: [String: SwiftTestingCaseProviderProof.Evidence]?
         var swiftTestingScopeFlows: [String: SwiftTestingRuntimeProof.ScopeFlow]?
         var swiftTestingRuntimeArguments: [String: SwiftTestingRuntimeProof.Arguments]?
         var swiftTestingRuntimeTraits: [String: SwiftTestingRuntimeProof.Traits]?
@@ -114,6 +115,7 @@ public enum GraphArchive {
             swiftTestingRuntimeBodies = graph.functions.compactMapValues(\.swiftTestingRuntimeBody)
             swiftTestingTaskLocals = graph.functions.compactMapValues(\.swiftTestingTaskLocal)
             genericDispatch = graph.functions.compactMapValues(\.genericDispatch)
+            swiftTestingCaseProviders = graph.functions.compactMapValues(\.swiftTestingCaseProvider)
             swiftTestingScopeFlows = graph.functions.compactMapValues(\.swiftTestingScopeFlow)
             swiftTestingRuntimeArguments = graph.functions.compactMapValues(\.swiftTestingRuntimeArguments)
             swiftTestingRuntimeTraits = graph.functions.compactMapValues(\.swiftTestingRuntimeTraits)
@@ -222,6 +224,7 @@ public enum GraphArchive {
                 node.swiftTestingRuntimeBody = swiftTestingRuntimeBodies?[node.id]
                 node.swiftTestingTaskLocal = swiftTestingTaskLocals?[node.id]
                 node.genericDispatch = genericDispatch?[node.id]
+                node.swiftTestingCaseProvider = swiftTestingCaseProviders?[node.id]
                 node.swiftTestingScopeFlow = swiftTestingScopeFlows?[node.id]
                 node.swiftTestingRuntimeArguments = swiftTestingRuntimeArguments?[node.id]
                 node.swiftTestingRuntimeTraits = swiftTestingRuntimeTraits?[node.id]

@@ -66,6 +66,7 @@ public struct FunctionNode: Codable, Sendable, Equatable {
     public var swiftTestingTraitProducers: Set<String>? = nil
     var swiftTestingRuntimeBody: SwiftTestingRuntimeProof.Body? = nil
     var swiftTestingTaskLocal: SwiftTestingTaskLocalProof.Evidence? = nil
+    var swiftTestingCaseProvider: SwiftTestingCaseProviderProof.Evidence? = nil
     var swiftTestingScopeFlow: SwiftTestingRuntimeProof.ScopeFlow? = nil
     var swiftTestingRuntimeArguments: SwiftTestingRuntimeProof.Arguments? = nil
     var swiftTestingRuntimeTraits: SwiftTestingRuntimeProof.Traits? = nil
@@ -145,6 +146,7 @@ public struct FunctionNode: Codable, Sendable, Equatable {
         if swiftTestingDeferredConditions != other.swiftTestingDeferredConditions { swiftTestingDeferredConditions = nil }
         if swiftTestingRuntimeBody != other.swiftTestingRuntimeBody { swiftTestingRuntimeBody = nil }
         if swiftTestingTaskLocal != other.swiftTestingTaskLocal { swiftTestingTaskLocal = nil }
+        if swiftTestingCaseProvider != other.swiftTestingCaseProvider { swiftTestingCaseProvider = nil }
         if swiftTestingScopeFlow != other.swiftTestingScopeFlow { swiftTestingScopeFlow = nil }
         if swiftTestingRuntimeArguments != other.swiftTestingRuntimeArguments { swiftTestingRuntimeArguments = nil }
         if swiftTestingRuntimeTraits != other.swiftTestingRuntimeTraits { swiftTestingRuntimeTraits = nil }
