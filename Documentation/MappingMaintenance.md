@@ -52,6 +52,12 @@ remain attached to their respective source revisions. In this file-based mode,
 provide both a base graph and a changes file to generate a preview.
 This is a policy comparison, not a completeness or full-run-equivalence proof.
 
+For an independently reviewed exact dependency set, repository-backed review can
+also use `--expectations FILE`. [Exact dependency selection](ExactDependencySelection.md)
+documents the bound comparison, primary/scope checks, explicit extra and missing
+IDs, and nonzero exit on disagreement or unresolved evidence. Expectations never
+change the selection or waive a runtime fallback.
+
 Strict symbol validation checks every entry independently. The maintenance audit
 additionally checks source patterns and test selectors, including a stale symbol
 in a feature whose other symbols still match. Structural schema validation checks
