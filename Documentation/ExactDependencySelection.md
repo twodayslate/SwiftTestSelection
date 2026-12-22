@@ -75,8 +75,8 @@ establish that either set is exact.
 
 Its actual `IsolatedCloudPersistence` trait uses a custom scope provider, a
 UUID directory, TaskLocal storage, a preferences factory, file-backed writers and
-deferred cleanup. The existing reviewed-storage contract covers a narrower
-implementation. UI session cleanup also includes asynchronous predicates and
+deferred cleanup. The compiler now verifies its case-only identity scope provider. The separate
+reviewed-storage contract still covers a narrower storage implementation. UI session cleanup also includes asynchronous predicates and
 application launches. Their dependencies must be modeled explicitly without
 asserting that process termination erases persistent data. Linked startup and
 package loader effects need their own input and callback contracts.

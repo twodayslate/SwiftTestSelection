@@ -66,9 +66,14 @@ scope callbacks accounted for. Both traits on a suite must pass before their
 combined callback uncertainty can clear.
 
 The compiler must bind each trait's `scopeProvider(for:testCase:)` witness
-to Swift Testing's `SuiteTrait` default. A project implementation can return
-`nil` and skip `provideScope` entirely, even if the provider has no side
-effects. A missing, ambiguous or custom witness keeps the callback fallback.
+to Swift Testing's `SuiteTrait` default or to a verified case-only identity
+provider. The latter must return this same trait instance for every non-nil
+`testCase`, and nil for discovery. A bounded SIL value-flow check evaluates both
+phases and verifies that the witness forwards the original Test, testCase and
+trait unchanged. Extra effects, a replacement instance, inverted cases, always-nil
+providers, unknown instructions and missing or conflicting archive evidence keep
+the callback fallback. This supports the consumer's custom provider shape; it
+does not prove its separate storage implementation or consumers.
 
 * [Case storage](../Fixtures/ReviewedEffects/Storage.swift) requires a hostless
   target, a per-case UUID directory, a captured suite factory, the same

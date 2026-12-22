@@ -1,0 +1,77 @@
+// SPDX-FileCopyrightText: 2026 Zachary Gorak
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+import Foundation
+import Testing
+@testable import TestImpact
+
+@Test(arguments: ["identity", "guardIdentity", "inverted", "nil", "always", "other", "effect", "wrongCase"])
+func compiledReviewedCaseScopeProvider(mode: String) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("case-provider-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let body: String
+    switch mode {
+    case "identity": body = "testCase == nil ? nil : self"
+    case "guardIdentity": body = "guard testCase != nil else { return nil }; return self"
+    case "inverted": body = "testCase == nil ? self : nil"
+    case "nil": body = "nil"
+    case "always": body = "self"
+    case "other": body = "testCase == nil ? nil : Marker()"
+    case "effect": body = "shared = true; return testCase == nil ? nil : self"
+    default: body = "test.id.description.isEmpty ? nil : self"
+    }
+    let files = ["Tests.swift": """
+    import Testing
+    nonisolated(unsafe) var shared = false
+    struct Marker: TestTrait, SuiteTrait, TestScoping {
+        var isRecursive: Bool { true }
+        func scopeProvider(for test: Test, testCase: Test.Case?) -> Self? { \(body) }
+        func provideScope(for test: Test, testCase: Test.Case?, performing run: @Sendable () async throws -> Void) async throws { try await run() }
+    }
+    @Suite(Marker()) struct Scoped { @Test func one() {} }
+    """]
+    let compiler = try CommandRunner.run("xcrun", ["--find", "swiftc"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let plugins = URL(fileURLWithPath: compiler).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib/swift/host/plugins/testing")
+    let snapshot = try boundaryGraph(files, tests: ["UI/Scoped/one()"], root: root, compilerArguments: ["-plugin-path", plugins.path], allowTestDiagnostics: true, compiler: compiler)
+    let original = try #require(snapshot.dependencies)
+    for representation in ["current", "compact", "json"] {
+        let graph: DependencyGraph
+        if representation == "current" { graph = original }
+        else {
+            let data = try representation == "compact" ? GraphArchive.encode(snapshot) : JSONEncoder().encode(snapshot)
+            graph = try #require(GraphArchive.decode(data).dependencies)
+        }
+        let factory = try #require(graph.functions.values.first { $0.swiftTestingRuntimeTraits?.suite == true })
+        let witnesses = try #require(factory.swiftTestingRuntimeWitnesses)
+        if ["identity", "guardIdentity"].contains(mode) {
+            try SwiftTestingScopeBindings(graph: graph).provider(for: "Marker", in: "UI", witnesses: witnesses)
+            let witness = try #require(graph.functions.values.first {
+                $0.name == "protocol witness for Trait.scopeProvider(for:testCase:) in conformance Marker"
+            })
+            let concrete = try #require(witness.swiftTestingCaseProvider?.callee)
+            for fault in ["legacy", "version", "wrongOwner", "wrongModule", "wrongDeclaration", "witness", "merge", "observedEffect"] {
+                var candidate = graph
+                switch fault {
+                case "legacy": candidate.functions[concrete]?.swiftTestingCaseProvider = nil
+                case "version": candidate.functions[concrete]?.swiftTestingCaseProvider?.version = 99
+                case "wrongOwner": candidate.functions[concrete]?.nominalTypeContext = "UI.Other"
+                case "wrongModule": candidate.functions[concrete]?.module = "Other"
+                case "wrongDeclaration": candidate.functions[concrete]?.name = "other()"
+                case "witness": candidate.functions[witness.id]?.swiftTestingCaseProvider = nil
+                case "merge":
+                    var incoming = try #require(candidate.functions[concrete])
+                    incoming.swiftTestingCaseProvider = nil
+                    candidate.functions[concrete]?.mergeEvidence(incoming)
+                default: candidate.functions[concrete]?.stateAccesses = ["shared"]
+                }
+                #expect(throws: ImpactError.self, "\(representation): \(fault)") {
+                    try SwiftTestingScopeBindings(graph: candidate).provider(for: "Marker", in: "UI", witnesses: witnesses)
+                }
+            }
+        } else {
+            #expect(throws: ImpactError.self) {
+                try SwiftTestingScopeBindings(graph: graph).provider(for: "Marker", in: "UI", witnesses: witnesses)
+            }
+        }
+    }
+}

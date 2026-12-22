@@ -8,9 +8,10 @@ import Foundation
 struct SwiftTestingScopeBindings {
     let graph: DependencyGraph
 
-    /// A bounded provider can simply return nil. Require the actual provider
-    /// witness for this trait to call the SuiteTrait default so the per-case
-    /// callback cannot be bypassed by an extension in another file.
+    /// A bounded provider can simply return nil. Require either the SDK default
+    /// or a compiler-proven identity provider which installs this exact instance
+    /// for cases and returns nil for suite discovery. Check the actual witness;
+    /// a same-named declaration or a pure provider alone is insufficient.
     func provider(for trait: String, in module: String, witnesses: [String: Bool]) throws {
         let name = "protocol witness for Trait.scopeProvider(for:testCase:) in conformance " + trait
         let providers = witnesses.compactMap { id, scope -> FunctionNode? in
@@ -19,8 +20,17 @@ struct SwiftTestingScopeBindings {
         }
         let sdk = SwiftTestingRuntimeProof.suiteScopeProvider
         guard providers.count == 1, let provider = providers.first,
-              provider.compilerReferences == [sdk], provider.dependencies == [sdk],
               SwiftTestingRuntimeProof.bounded([provider.id], in: graph) else {
+            throw ImpactError("Unverified per-case scopeProvider for " + module + "." + trait)
+        }
+        if provider.compilerReferences == [sdk], provider.dependencies == [sdk] { return }
+        guard let forwarding = provider.swiftTestingCaseProvider, forwarding.version == 1,
+              forwarding.kind == "identityWitness", let callee = forwarding.callee,
+              provider.compilerReferences == [callee], provider.dependencies == [callee],
+              let concrete = graph.functions[callee], concrete.module == module,
+              concrete.name == trait + ".scopeProvider(for:testCase:)",
+              concrete.nominalTypeContext == module + "." + trait,
+              concrete.swiftTestingCaseProvider == .init(kind: "caseIdentity") else {
             throw ImpactError("Unverified per-case scopeProvider for " + module + "." + trait)
         }
     }
