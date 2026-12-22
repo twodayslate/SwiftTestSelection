@@ -80,6 +80,33 @@ private func policy() throws -> UIFeatureMappings {
     #expect(try !accepted("let store = CaseStore.current ?? shared\n" + open))
 }
 
+@Test func reviewedScopeProviderDoesNotRelaxOtherMembers() throws {
+    for rule in try #require(try policy().swiftTestingScopeRules) {
+        let source = try String(contentsOf: fixture.appendingPathComponent(
+            URL(fileURLWithPath: rule.source).lastPathComponent), encoding: .utf8)
+        let provider = """
+            func scopeProvider(for test: Test, testCase: Test.Case?) -> Self? {
+                testCase == nil ? nil : self
+            }
+        """
+        let anchor = "struct " + rule.trait + ": TestTrait, SuiteTrait, TestScoping {"
+        let withProvider = source.replacingOccurrences(of: anchor, with: anchor + "\n" + provider)
+        try SwiftTestingScopeSyntax.validate(rule, in: Parser.parse(source: withProvider))
+        for altered in [
+            withProvider.replacingOccurrences(of: "testCase == nil ? nil : self", with: "testCase == nil ? self : nil"),
+            withProvider.replacingOccurrences(of: provider, with: provider + "\n" + provider),
+            withProvider.replacingOccurrences(of: provider, with: "@MainActor " + provider),
+            withProvider.replacingOccurrences(of: provider, with: provider + "\nvar extra = UserDefaults.standard"),
+            withProvider.replacingOccurrences(of: "try await run()", with: "Task.detached { try await run() }"),
+            withProvider.replacingOccurrences(of: "var isRecursive: Bool { true }", with: "var isRecursive: Bool { false }"),
+        ] {
+            #expect(throws: ImpactError.self) {
+                try SwiftTestingScopeSyntax.validate(rule, in: Parser.parse(source: altered))
+            }
+        }
+    }
+}
+
 private func consumerNode(_ id: String, refs: Set<String> = [], state: Set<String> = []) -> FunctionNode {
     var node = FunctionNode(id: id, module: "Tests", name: id, dependencies: refs)
     node.compilerReferences = refs
