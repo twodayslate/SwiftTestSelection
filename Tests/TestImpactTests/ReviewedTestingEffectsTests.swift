@@ -92,6 +92,13 @@ private func policy() throws -> UIFeatureMappings {
         let anchor = "struct " + rule.trait + ": TestTrait, SuiteTrait, TestScoping {"
         let withProvider = source.replacingOccurrences(of: anchor, with: anchor + "\n" + provider)
         try SwiftTestingScopeSyntax.validate(rule, in: Parser.parse(source: withProvider))
+        let callbackGuard = "guard testCase != nil else { return try await run() }"
+        try SwiftTestingScopeSyntax.validate(rule, in: Parser.parse(
+            source: withProvider.replacingOccurrences(of: callbackGuard, with: "")))
+        #expect(throws: ImpactError.self) {
+            try SwiftTestingScopeSyntax.validate(rule, in: Parser.parse(
+                source: source.replacingOccurrences(of: callbackGuard, with: "")))
+        }
         for altered in [
             withProvider.replacingOccurrences(of: "testCase == nil ? nil : self", with: "testCase == nil ? self : nil"),
             withProvider.replacingOccurrences(of: provider, with: provider + "\n" + provider),

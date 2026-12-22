@@ -88,6 +88,7 @@ enum SwiftTestingScopeSyntax {
               let expected = Parser.parse(source: pattern).statements.first?.item, !expected.hasError else {
             throw ImpactError("Unverified resource creation, continuation or cleanup in " + name)
         }
+        var caseOnlyProvider = false
         if allowingCaseProvider {
             let providers = declaration.memberBlock.members.filter {
                 $0.decl.as(FunctionDeclSyntax.self)?.name.text == "scopeProvider"
@@ -107,11 +108,31 @@ enum SwiftTestingScopeSyntax {
                 declaration.memberBlock.members = declaration.memberBlock.members.filter {
                     $0.decl.as(FunctionDeclSyntax.self)?.name.text != "scopeProvider"
                 }
+                caseOnlyProvider = true
             }
         }
-        guard same(Syntax(declaration), Syntax(expected)) else {
-            throw ImpactError("Unverified resource creation, continuation or cleanup in " + name)
+        if same(Syntax(declaration), Syntax(expected)) { return }
+        // A proven identity provider never installs the callback for discovery,
+        // so the callback's otherwise mandatory discovery guard is redundant.
+        // Remove only the exact guard from the reviewed template, never from
+        // the supplied source. Default providers still require the guard.
+        if caseOnlyProvider, var caseOnly = expected.as(StructDeclSyntax.self),
+           let guardStatement = Parser.parse(source:
+                "guard testCase != nil else { return try await run() }").statements.first {
+            caseOnly.memberBlock.members = MemberBlockItemListSyntax(caseOnly.memberBlock.members.map { member in
+                var result = member
+                if var function = member.decl.as(FunctionDeclSyntax.self),
+                   function.name.text == "provideScope", var body = function.body,
+                   let first = body.statements.first, same(Syntax(first), Syntax(guardStatement)) {
+                    body.statements = CodeBlockItemListSyntax(body.statements.dropFirst())
+                    function.body = body
+                    result.decl = DeclSyntax(function)
+                }
+                return result
+            })
+            if same(Syntax(declaration), Syntax(caseOnly)) { return }
         }
+        throw ImpactError("Unverified resource creation, continuation or cleanup in " + name)
     }
 
     /// Only borrow the concrete handle for synchronous, nonescaping calls.
