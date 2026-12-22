@@ -143,14 +143,21 @@ enum SwiftTestingRuntimeProof {
     ]
 
     static func bounded(_ roots: Set<String>, in graph: DependencyGraph, scope: Bool = false) -> Bool {
-        var active = Set<String>(), complete = Set<String>()
+        struct Context: Hashable {
+            var symbol: String
+            var scope: Bool
+        }
+        var active = Set<Context>(), complete = Set<Context>()
         func visit(_ id: String, scope: Bool) -> Bool {
             if defaults.contains(id) { return !scope && graph.functions[id]?.hasProjectRuntimeContext != true }
-            if complete.contains(id) { return true }
-            guard active.insert(id).inserted, let node = graph.functions[id] else { return false }
+            // Forwarding a borrowed callback and executing ordinary code have
+            // different obligations, even when both reference the same symbol.
+            let context = Context(symbol: id, scope: scope)
+            if complete.contains(context) { return true }
+            guard active.insert(context).inserted, let node = graph.functions[id] else { return false }
             if scope, let callback = SwiftTestingTaskLocalProof.continuation(node, in: graph) {
                 guard visit(callback, scope: true) else { return false }
-                active.remove(id); complete.insert(id); return true
+                active.remove(context); complete.insert(context); return true
             }
             guard
                   let body = node.swiftTestingRuntimeBody, [1, 2, 3].contains(body.version),
@@ -172,7 +179,7 @@ enum SwiftTestingRuntimeProof {
             } else {
                 guard refs.allSatisfy({ visit($0, scope: false) }) else { return false }
             }
-            active.remove(id); complete.insert(id)
+            active.remove(context); complete.insert(context)
             return true
         }
         return !roots.isEmpty && roots.allSatisfy { visit($0, scope: scope) }

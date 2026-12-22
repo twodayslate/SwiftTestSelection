@@ -61,6 +61,13 @@ func compiledScalarTaskLocalScopes(scenario: String) throws {
     let scopes = audit.callbacks.values.filter(\.scope)
     #expect(!scopes.isEmpty)
     #expect(scopes.allSatisfy { $0.supported } == supported)
+    if scenario == "callbackGlobal", scalarToolchainSupported {
+        let effects = scopes.flatMap(\.evidence)
+        #expect(effects.contains { $0.state?.isEmpty == false })
+        // Diagnose the callback's shared write after the TaskLocal wrapper's
+        // storage and lifetime have passed their independent contract.
+        #expect(effects.allSatisfy { graph.functions[$0.symbol]?.swiftTestingTaskLocal?.role != "scope" })
+    }
     if scenario == "sharedDefer" {
         #expect(scopes.allSatisfy { $0.continuationPathsBounded })
     } else if ["scalar", "callbackGlobal", "foreignCallback"].contains(scenario) {

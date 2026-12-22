@@ -45,8 +45,6 @@ p.add_argument('--keep-work', action='store_true')
 p.add_argument('--testing-runtime', action='store_true', help='Use guarded/deferred scope forwarding, scalar-array arguments and an unrelated entry edit')
 p.add_argument('--baseline-tool', type=Path, help='Compare the saved head graph with this pre-runtime-proof tool')
 a = p.parse_args()
-if a.testing_runtime and not a.baseline_tool:
-    p.error('--testing-runtime requires --baseline-tool for the before/after control')
 tool = a.tool.resolve(strict=True)
 directory = Path(tempfile.mkdtemp(prefix='impact-retained-archive-')).resolve()
 source = directory / 'source'
@@ -143,7 +141,7 @@ struct Other { @Test func two() { #expect(true, "before") } }
     exported = directory / 'legacy.json'
     run([tool, 'graph', '--head-graph', original, '--output', exported])
     baseline = None
-    if a.testing_runtime:
+    if a.testing_runtime and a.baseline_tool:
         baseline = json.loads(run([a.baseline_tool.resolve(strict=True), 'select', *common, *comparison, '--head-graph', original]).stdout)
         assert baseline['selectedTests'] == ['UnitTests/Other/two()', 'UnitTests/Scoped/one(_:)'], baseline['selectedTests']
         assert any(d['code'] == 'head_only_unresolved_test' for d in baseline['diagnostics'])

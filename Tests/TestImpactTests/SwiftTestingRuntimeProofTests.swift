@@ -4,7 +4,7 @@ import Foundation
 import Testing
 @testable import TestImpact
 
-@Test(arguments: ["recursive", "profile", "nested", "scope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "guardedOpaque", "global", "opaque", "doubleRun", "conditionalRun", "escapedRun", "taskLocal", "arguments", "unknownArguments", "shadowArguments", "effectfulArguments", "eager", "referencePayload"])
+@Test(arguments: ["recursive", "sharedScopes", "profile", "nested", "scope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "guardedOpaque", "global", "opaque", "doubleRun", "conditionalRun", "escapedRun", "taskLocal", "arguments", "unknownArguments", "shadowArguments", "effectfulArguments", "eager", "referencePayload"])
 func compiledTestingRuntimeCallbacks(scenario: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("testing-runtime-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -68,7 +68,7 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
     \(scenario == "shadowArguments" ? "struct Bool: Sendable {}" : "")
     \(scenario == "effectfulArguments" ? "func makeArguments() -> [Bool] { shared = true; return [true] }" : "")
     @Suite(\(scenario == "eager" ? "makeMarker()" : "Marker()")) struct Scoped { \(scenario == "nested" ? "struct Inner { " + entry + " }" : entry) }
-    struct Other { @Test func two() { let _ = 2 } }
+    \(scenario == "sharedScopes" ? "@Suite(Marker())" : "") struct Other { @Test func two() { let _ = 2 } }
     """]
     let tests = ["UI/Other/two()", argumentScenario ? "UI/Scoped/one(_:)" : (scenario == "nested" ? "UI/Scoped/Inner/one()" : "UI/Scoped/one()")]
     // Link the opaque symbol for inventory capture without teaching the
@@ -83,6 +83,7 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
     let flags = ["-plugin-path", plugins.path] + (scenario == "profile" ? ["-profile-generate", "-profile-coverage-mapping"] : [])
     var head = try boundaryGraph(files, tests: tests, root: root, compilerArguments: flags,
         allowTestDiagnostics: true, compiler: compiler, linkArguments: link)
+    head.mappings?.ignoredDocumentation = ["**.md"]
     let graph = try #require(head.dependencies)
     if let directory = ProcessInfo.processInfo.environment["IMPACT_RUNTIME_PROOF_DEBUG"] {
         try JSONEncoder().encode(head).write(to: URL(fileURLWithPath: directory).appendingPathComponent(scenario + ".json"))
@@ -97,7 +98,7 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
     }
     // Profiling adds a linked initializer. Callback purity cannot close that
     // separate process-inventory gap even when every callback is modeled.
-    let supported = ["recursive", "nested", "scope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "arguments"].contains(scenario)
+    let supported = ["recursive", "sharedScopes", "nested", "scope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "arguments"].contains(scenario)
     if scenario == "profile" {
         #expect(graph.functions.values.contains { SwiftTestingRuntimeProof.traits($0, in: graph) })
     }
@@ -125,6 +126,33 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
         let result = report(saved)
         #expect(result.selectedTests == (supported ? [tests[0]] : tests).sorted(), "\(scenario): \(result.diagnostics.map(\.message))")
         #expect(result.explanations.contains { $0.test == tests[0] && $0.kind == "dependency" })
+
+        var helperBase = saved.sources
+        helperBase["UI:Traits.swift"] = SwiftSourceSnapshot.parse(
+            try #require(files["Traits.swift"]).replacingOccurrences(of: "func hook() {}", with: "func hook() { let _ = 1 }"),
+            path: "Traits.swift", module: "UI")
+        let helperReport = XcodeHeadOnlySelector.select(current: saved, source: .init(base: helperBase, mappings: saved.mappings),
+            changes: [.init(path: "Traits.swift")], baseRevision: "base")
+        let processUnproven = ["profile", "eager", "referencePayload"].contains(scenario)
+        let helperExpected = scenario == "sharedScopes" || processUnproven ? tests.sorted() : [scoped]
+        #expect(helperReport.selectedTests == helperExpected, "\(scenario): \(helperReport.diagnostics.map(\.message))")
+        if ["global", "opaque"].contains(scenario) {
+            // This prepare body does not call hook. Retain only the affected
+            // suite's unresolved runtime evidence rather than inventing a path.
+            #expect(helperReport.diagnostics.contains { $0.tests.contains(scoped) })
+        } else {
+            #expect(helperReport.explanations.contains { $0.test == scoped && $0.kind == "dependency" })
+        }
+
+        for changes in [[], [FileChange(path: "AGENTS.md"), FileChange(path: "Documentation/Guide.md")], [FileChange(path: "Tests.swift")]] {
+            var unchanged = saved.sources
+            unchanged["UI:Tests.swift"] = SwiftSourceSnapshot.parse(
+                try #require(files["Tests.swift"]) + "\n// Documentation with no executable change.\n",
+                path: "Tests.swift", module: "UI")
+            let unchangedReport = XcodeHeadOnlySelector.select(current: saved, source: .init(base: unchanged, mappings: saved.mappings),
+                changes: changes, baseRevision: "base", documentation: ["AGENTS.md", "Documentation/Guide.md"])
+            #expect(unchangedReport.selectedTests.isEmpty, "\(scenario): \(unchangedReport.diagnostics.map(\.message))")
+        }
     }
     if supported {
         // Preserve genuine callback consumers, even when the callback is pure.
@@ -185,4 +213,50 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
         "bb2(%2 : $any Error):", "throw %2", "bb3(%3 : $()):", "%5 = tuple ()", "return %5",
         "bb4(%4 : $any Error):", "throw %4"]
     #expect(SwiftTestingRuntimeProof.scopeFlow(skippedError) == nil)
+}
+
+
+@Test(arguments: ["current", "archive", "json"])
+func runtimeProofDoesNotReuseScopeEvidenceForOrdinaryReferences(representation: String) throws {
+    func node(_ id: String, references: Set<String>, scope: Bool) -> FunctionNode {
+        var node = FunctionNode(id: id, module: "Tests", name: id, dependencies: references)
+        node.compilerReferences = references
+        node.stateAccesses = []
+        node.mayDestroyValue = false
+        node.swiftTestingRuntimeBody = .init(trivialResult: true, scopeForwarding: scope ? "invoke" : nil)
+        return node
+    }
+    var callback = node("callback", references: [], scope: true)
+    callback.swiftTestingScopeFlow = .init(parameter: 0, forwards: [:], modeledOperations: true)
+    let observer = node("observer", references: [callback.id], scope: false)
+    var wrapper = node("wrapper", references: [callback.id, observer.id], scope: true)
+    wrapper.swiftTestingRuntimeBody?.version = 2
+    wrapper.swiftTestingScopeFlow = .init(parameter: 0, forwards: [callback.id: 0], modeledOperations: true)
+    var graph = DependencyGraph(functions: [wrapper.id: wrapper, callback.id: callback, observer.id: observer])
+    if representation != "current" {
+        var snapshot = XcodeTestGraph(targets: [], tests: [])
+        snapshot.dependencies = graph
+        let data = try representation == "archive" ? GraphArchive.encode(snapshot) : JSONEncoder().encode(snapshot)
+        graph = try #require(GraphArchive.decode(data).dependencies)
+    }
+    #expect(SwiftTestingRuntimeProof.bounded([callback.id], in: graph, scope: true))
+    #expect(!SwiftTestingRuntimeProof.bounded([callback.id], in: graph))
+    #expect(!SwiftTestingRuntimeProof.bounded([observer.id], in: graph))
+    // The wrapper first verifies callback forwarding. That proof cannot also
+    // authenticate the observer's use of the same function as ordinary code.
+    #expect(!SwiftTestingRuntimeProof.bounded([wrapper.id], in: graph, scope: true))
+    var factory = node("factory", references: ["$s7Testing4TestV10__function"], scope: false)
+    factory.swiftTestingRuntimeWitnesses = [wrapper.id: true]
+    graph.functions[factory.id] = factory
+    var snapshot = XcodeTestGraph(targets: [], tests: [])
+    snapshot.dependencies = graph
+    let audit = try SwiftTestingRuntimeAudit.inspect(snapshot)
+    let callbackAudit = try #require(audit.callbacks[wrapper.id])
+    #expect(!callbackAudit.supported)
+    let failure = try #require(callbackAudit.evidence.first { $0.symbol == callback.id && !$0.scope })
+    #expect(failure.path == [wrapper.id, observer.id, callback.id])
+    #expect(failure.reasons.contains("Evidence for callback forwarding does not prove an ordinary call"))
+    graph.functions[observer.id]?.compilerReferences = []
+    graph.functions[observer.id]?.dependencies = []
+    #expect(SwiftTestingRuntimeProof.bounded([wrapper.id], in: graph, scope: true))
 }
