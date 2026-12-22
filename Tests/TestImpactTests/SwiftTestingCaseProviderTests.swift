@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Zachary Gorak
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 import Foundation
+import SwiftParser
 import Testing
 @testable import TestImpact
 
@@ -20,16 +21,32 @@ func compiledReviewedCaseScopeProvider(mode: String) throws {
     case "effect": body = "shared = true; return testCase == nil ? nil : self"
     default: body = "test.id.description.isEmpty ? nil : self"
     }
-    let files = ["Tests.swift": """
-    import Testing
+    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/ReviewedEffects")
+    let mapping = try JSONDecoder().decode(UIFeatureMappings.self,
+        from: Data(contentsOf: fixture.appendingPathComponent("mappings.json")))
+    var rule = try #require(mapping.swiftTestingScopeRules?.first { $0.effect == .caseStorage })
+    rule.trait = "Marker"
+    let storage = try String(contentsOf: fixture.appendingPathComponent("Storage.swift"), encoding: .utf8)
+        .replacingOccurrences(of: "IsolatedStore", with: "Marker")
+        .replacingOccurrences(of: "    func provideScope", with: """
+            func scopeProvider(for test: Test, testCase: Test.Case?) -> Self? { \(body) }
+
+            func provideScope
+        """)
+    let source = storage + """
+
     nonisolated(unsafe) var shared = false
-    struct Marker: TestTrait, SuiteTrait, TestScoping {
-        var isRecursive: Bool { true }
-        func scopeProvider(for test: Test, testCase: Test.Case?) -> Self? { \(body) }
-        func provideScope(for test: Test, testCase: Test.Case?, performing run: @Sendable () async throws -> Void) async throws { try await run() }
-    }
     @Suite(Marker()) struct Scoped { @Test func one() {} }
-    """]
+    """
+    if ["identity", "guardIdentity"].contains(mode) {
+        try SwiftTestingScopeSyntax.validate(rule, in: Parser.parse(source: source))
+    } else {
+        #expect(throws: ImpactError.self) {
+            try SwiftTestingScopeSyntax.validate(rule, in: Parser.parse(source: source))
+        }
+    }
+    let files = ["Tests.swift": source]
     let compiler = try CommandRunner.run("xcrun", ["--find", "swiftc"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
     let plugins = URL(fileURLWithPath: compiler).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib/swift/host/plugins/testing")
     let snapshot = try boundaryGraph(files, tests: ["UI/Scoped/one()"], root: root, compilerArguments: ["-plugin-path", plugins.path], allowTestDiagnostics: true, compiler: compiler)

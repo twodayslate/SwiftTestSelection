@@ -72,7 +72,11 @@ provider. The latter must return this same trait instance for every non-nil
 phases and verifies that the witness forwards the original Test, testCase and
 trait unchanged. Extra effects, a replacement instance, inverted cases, always-nil
 providers, unknown instructions and missing or conflicting archive evidence keep
-the callback fallback. This supports the consumer's custom provider shape; it
+the callback fallback. Source validation accepts only the complete ternary or
+guard-and-return identity method; it checks every remaining trait member against
+the existing scope contract. Native compiler tests cover the complete storage
+trait with each provider, in addition to the source and archive negative controls.
+This supports the consumer's custom provider shape; it
 does not prove its separate storage implementation or consumers.
 
 * [Case storage](../Fixtures/ReviewedEffects/Storage.swift) requires a hostless
