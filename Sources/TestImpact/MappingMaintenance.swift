@@ -52,6 +52,7 @@ public struct MappingMaintenance: Codable, Sendable {
         }
     }
     public var runComparison: MappingRunComparison?
+    public var selectionAccuracy: MappingSelectionAccuracy? = nil
     public struct GroupChange: Codable, Sendable {
         public var selectors: MappingRunComparison.Delta
         public var methods: MappingRunComparison.Delta

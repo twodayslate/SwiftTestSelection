@@ -25,6 +25,10 @@ with tempfile.TemporaryDirectory(prefix='mapping-review-') as directory:
         dependencies=dict(schemaVersion=1, toolchain='', functions={'feature': node}, tests={}, diagnostics=[], testDiagnostics={}))))
     original = graph.read_bytes()
     command = [str(tool), 'mapping-review', '--graph', str(graph)]
+    expectations = root / 'expectations.json'
+    expectations.write_text('{}')
+    rejected = subprocess.run(command + ['--expectations', str(expectations)], text=True, capture_output=True)
+    assert rejected.returncode != 0 and 'repository-backed' in rejected.stderr, rejected.stderr
     result = subprocess.run(command, text=True, capture_output=True)
     assert result.returncode == 0, result.stderr
     audit = json.loads(result.stdout)

@@ -78,3 +78,7 @@ writers, linked initializers and package loader calls. Complete UI mapping
 coverage does not establish those runtime facts. A change to a shared lifecycle
 can also have genuine compiler paths to every UI test. The new proof check
 preserves those paths and grants no new runtime exemptions.
+
+[Exact dependency selection](ExactDependencySelection.md) adds an independently
+reviewed expected-set gate to mapping review. It distinguishes extra from missing
+IDs and fails unresolved or stale comparisons without changing their candidates.
