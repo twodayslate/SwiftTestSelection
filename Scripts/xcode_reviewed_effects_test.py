@@ -287,7 +287,14 @@ def inject_folded_effects_conflicts(app):
     }'''))
 
 
-def lifecycle(work):
+def case_provider_source(source):
+    return source.replace('    func provideScope(', '''    func scopeProvider(for test: Test, testCase: Test.Case?) -> Self? {
+        testCase == nil ? nil : self
+    }
+    func provideScope(''').replace('        guard testCase != nil else { return try await run() }\n', '')
+
+
+def lifecycle(work, case_provider=False):
     package = work / 'lifecycle'
     tests = package / 'Tests/Lifecycle'
     tests.mkdir(parents=True, exist_ok=True)
@@ -297,6 +304,8 @@ let package = Package(name: "Lifecycle", platforms: [.macOS(.v15)], targets: [.t
 """)
     for name in ['Storage.swift', 'StorageTests.swift', 'Session.swift', 'LifecycleTests.swift']:
         source = (FIXTURE / name).read_text()
+        if case_provider and name in ('Storage.swift', 'Session.swift'):
+            source = case_provider_source(source)
         (tests / name).write_text(source.replace('import XCUIAutomation', ''))
     subprocess.run(['swift', 'test', '--package-path', package], check=True)
 
@@ -306,6 +315,8 @@ def main():
     parser.add_argument('--tool', type=Path, required=True)
     parser.add_argument('--destination', required=True)
     parser.add_argument('--work', type=Path)
+    parser.add_argument('--case-provider', action='store_true',
+                        help='Check authenticated case-only providers with guardless callbacks')
     flags = parser.add_mutually_exclusive_group()
     flags.add_argument('--conflicts', action='store_const', const='consumers',
                        help='Check global storage and consumer overloads without executing the tests')
@@ -331,11 +342,13 @@ def main():
                        help='Check a historical preference write folded out of Debug SIL without running tests')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
+    if args.case_provider and args.conflicts:
+        parser.error('--case-provider requires a separate non-conflict fixture')
     tool = args.tool.resolve(strict=True)
     work = (args.work or Path(tempfile.mkdtemp(prefix='reviewed-effects-'))).resolve()
     print('Retained products and reports in', work, flush=True)
     if not args.conflicts:
-        lifecycle(work)
+        lifecycle(work, args.case_provider)
     app = work / 'source'
     bundle = work / 'retained'
     graph = bundle / 'head-graph.json'
@@ -349,6 +362,15 @@ def main():
     if not graph.exists():
         prepare(app)
         run('git', 'init', '-q')
+        if args.case_provider:
+            for path in ('UnitTests/Storage.swift', 'CheckoutUITests/Session.swift'):
+                file = app / path
+                file.write_text(case_provider_source(file.read_text()))
+            file = app / '.swift-test-selection.json'
+            mapping = json.loads(file.read_text())
+            for rule in mapping['swiftTestingScopeRules']:
+                rule['sourceBlob'] = run('git', 'hash-object', rule['source'])
+            file.write_text(json.dumps(mapping, indent=2) + '\n')
         if args.conflicts == 'runtime':
             inject_runtime_conflicts(app, run)
         elif args.conflicts == 'scopes':
@@ -400,7 +422,8 @@ def main():
             '--build-time-sil', ROOT / 'Scripts/capture-build.py', '--retain-build', bundle,
             '--format', 'json', '--output', work / 'capture.json')
     ui = (app / UI).read_text()
-    if (('UIPasteboard.general.string' in ui) != (args.conflicts == 'runtime') or
+    if (('func scopeProvider(' in (app / 'UnitTests/Storage.swift').read_text()) != args.case_provider or
+            ('UIPasteboard.general.string' in ui) != (args.conflicts == 'runtime') or
             ('UserDefaults.standard.set(result' in ui) != (args.conflicts in ('scopes', 'inputs')) or
             ('CFPreferencesCopyAppValue' in ui) != (args.conflicts == 'inputs') or
             ('private final class SourceProbe' in ui) != (args.conflicts == 'lifetime') or
@@ -453,6 +476,7 @@ def main():
                         '-parallel-testing-worker-count', '2'], cwd=app, check=True)
     (work / 'audit.json').write_text(run(tool, 'runtime-audit', '--graph', graph))
     ledger = check_replays(run, tool, args.conflicts, work, graph, verified)
+    ledger['caseOnlyProviders'] = args.case_provider
     args.output.write_text(json.dumps(ledger, indent=2, sort_keys=True) + '\n')
 
 

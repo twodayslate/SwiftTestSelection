@@ -5,8 +5,8 @@ import SwiftParser
 import Testing
 @testable import TestImpact
 
-@Test(arguments: ["identity", "guardIdentity", "inverted", "nil", "always", "other", "effect", "wrongCase"])
-func compiledReviewedCaseScopeProvider(mode: String) throws {
+@Test(arguments: ["identity", "guardIdentity", "inverted", "nil", "always", "other", "effect", "wrongCase"], [false, true])
+func compiledReviewedCaseScopeProvider(mode: String, callbackGuard: Bool) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("case-provider-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -27,13 +27,16 @@ func compiledReviewedCaseScopeProvider(mode: String) throws {
         from: Data(contentsOf: fixture.appendingPathComponent("mappings.json")))
     var rule = try #require(mapping.swiftTestingScopeRules?.first { $0.effect == .caseStorage })
     rule.trait = "Marker"
-    let storage = try String(contentsOf: fixture.appendingPathComponent("Storage.swift"), encoding: .utf8)
+    var storage = try String(contentsOf: fixture.appendingPathComponent("Storage.swift"), encoding: .utf8)
         .replacingOccurrences(of: "IsolatedStore", with: "Marker")
         .replacingOccurrences(of: "    func provideScope", with: """
             func scopeProvider(for test: Test, testCase: Test.Case?) -> Self? { \(body) }
 
             func provideScope
         """)
+    if !callbackGuard {
+        storage = storage.replacingOccurrences(of: "guard testCase != nil else { return try await run() }", with: "")
+    }
     let source = storage + """
 
     nonisolated(unsafe) var shared = false
@@ -61,7 +64,18 @@ func compiledReviewedCaseScopeProvider(mode: String) throws {
         let factory = try #require(graph.functions.values.first { $0.swiftTestingRuntimeTraits?.suite == true })
         let witnesses = try #require(factory.swiftTestingRuntimeWitnesses)
         if ["identity", "guardIdentity"].contains(mode) {
-            try SwiftTestingScopeBindings(graph: graph).provider(for: "Marker", in: "UI", witnesses: witnesses)
+            let bindings = SwiftTestingScopeBindings(graph: graph)
+            let provider = try bindings.provider(for: "Marker", in: "UI", witnesses: witnesses)
+            let callback = try #require(graph.functions.values.first {
+                $0.module == "UI" && $0.name == "Marker.provideScope(for:testCase:performing:)"
+            })
+            _ = try bindings.storage(callback, store: "CaseStore", provider: provider)
+            if !callbackGuard {
+                #expect(throws: ImpactError.self) { _ = try bindings.storage(callback, store: "CaseStore") }
+            }
+            var other = callback
+            other.nominalTypeContext = "UI.Other"
+            #expect(throws: ImpactError.self) { _ = try bindings.storage(other, store: "CaseStore", provider: provider) }
             let witness = try #require(graph.functions.values.first {
                 $0.name == "protocol witness for Trait.scopeProvider(for:testCase:) in conformance Marker"
             })

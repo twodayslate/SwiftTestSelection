@@ -79,6 +79,32 @@ trait with each provider, in addition to the source and archive negative control
 This supports the consumer's custom provider shape; it
 does not prove its separate storage implementation or consumers.
 
+With that authenticated provider, the closed callback may omit its redundant
+discovery guard. The bound provider evidence must belong to the same module and
+trait as the callback. Without that evidence the compiler checker still requires
+the original discovery continuation. Native tests check the full storage callback,
+not just the provider: both callback shapes run across sixteen freshly compiled
+scenarios and current/compact/JSON graphs, with ninety-six corrupted-provider
+controls and additional missing/wrong-owner evidence checks.
+
+The retained Xcode workflow also exercises guardless storage, application-session
+and portrait callbacks:
+
+```sh
+python3 -B Scripts/xcode_reviewed_effects_test.py \
+  --tool .build/debug/swift-test-impact \
+  --destination 'platform=iOS Simulator,id=YOUR_OWNED_DEVICE' \
+  --case-provider --work /tmp/reviewed-case-provider \
+  --output /tmp/reviewed-case-provider.json
+```
+
+The December 22 run used one head build and three captured modules with no base
+build or compiler replay. Both recovery methods and all three native journeys
+executed successfully. The UI and helper comparisons retained the reviewed
+6/8 and 9/10 sets; historical-effect, initializer, storage, cleanup and runner
+changes retained all ten candidates. These fixture results do not establish
+consumer-app isolation or whole-app exactness.
+
 * [Case storage](../Fixtures/ReviewedEffects/Storage.swift) requires a hostless
   target, a per-case UUID directory, a captured suite factory, the same
   TaskLocal key and checked deferred teardown. The [consumers](../Fixtures/ReviewedEffects/StorageTests.swift)
