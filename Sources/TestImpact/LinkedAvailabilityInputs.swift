@@ -58,7 +58,7 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
 
     /// Verify the exception and identify the SDK symbols that no product image
     /// may replace, including names resolved indirectly by the runtime itself.
-    func protectedSymbols(image: URL) throws -> Set<String> {
+    func protectedSymbols(image: URL, linkedImages: Set<String> = []) throws -> Set<String> {
         func reject(_ reason: String) -> ImpactError { ImpactError("Availability runtime proof: " + reason) }
         if let failure { throw reject("capture omitted image: " + failure) }
         guard arguments.first?.hasSuffix("/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang") == true,
@@ -164,6 +164,11 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
             // These sealed Xcode test libraries are dynamic dependencies. Their
             // loader identities are independently checked by the image closure.
             if platformImages.contains(path) { continue }
+            // A sealed package framework is also a dynamic dependency, rather
+            // than a static object merged into this image. Only the enclosing
+            // loader audit can supply its exact resolved identity. That audit
+            // recursively inspects the image and rechecks its sealed bytes.
+            if let logical = XcodeResourceInputs.path(path, relativeTo: ""), linkedImages.contains(logical) { continue }
             guard path.hasSuffix(".o") || path.hasSuffix(".a") else { throw reject("unsupported code input " + value) }
             let symbols = try CommandRunner.run("xcrun", ["nm", "-arch", "arm64", "-A", "-m", path], at: image.deletingLastPathComponent()).text
             guard !symbols.isEmpty else { throw reject("missing object symbol inventory " + value) }

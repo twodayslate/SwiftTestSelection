@@ -17,23 +17,44 @@ import Testing
     let image = packages.appendingPathComponent("Version.framework/Version"), map = root.appendingPathComponent("Version.map")
     try FileManager.default.createDirectory(at: image.deletingLastPathComponent(), withIntermediateDirectories: true)
     let definition = root.appendingPathComponent("Definition.c"), definitionObject = root.appendingPathComponent("Definition.o")
+    let child = packages.appendingPathComponent("Nested.framework/Nested")
+    func compileChild(_ kind: String, installName: String = "@rpath/Nested.framework/Nested") throws {
+        let source = root.appendingPathComponent("Nested.c")
+        let text: String
+        switch kind {
+        case "loader": text = "#include <dlfcn.h>\nvoid nestedLookup(void) { (void)dlsym(RTLD_DEFAULT, \"projectHook\"); }"
+        case "interposed": text = "int CFRelease;"
+        default: text = "int nestedValue(void) { return 7; }"
+        }
+        try FileManager.default.createDirectory(at: child.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: source)
+        _ = try query(["clang", "-dynamiclib", "-target", "arm64-apple-ios26.0-simulator", "-isysroot", sdk,
+            source.path, "-Xlinker", "-install_name", "-Xlinker", installName, "-o", child.path])
+    }
     func compileDefinition(_ name: String) throws {
         try Data("int \(name);".utf8).write(to: definition)
         _ = try query(["clang", "-target", "arm64-apple-ios26.0-simulator", "-isysroot", sdk, "-c", definition.path, "-o", definitionObject.path])
     }
-    func build(version: Int, loader: Bool = false, definition: Bool = false, activity: Bool = false) throws -> LinkedAvailabilityInputs {
+    func build(version: Int, loader: Bool = false, definition: Bool = false, activity: Bool = false,
+               dynamicChild: String? = nil) throws -> LinkedAvailabilityInputs {
         let text = "import Darwin\npublic func version() -> Int { if #available(iOS \(version).0, *) { return 1 } else { return 0 } }\n" +
             (activity ? "import XCTest\npublic func activityType() -> Any.Type { XCTContext.self }\n" : "") +
             (loader ? "public func lookup() { _ = dlsym(UnsafeMutableRawPointer(bitPattern: -2), \"projectHook\") }" : "")
         try Data(text.utf8).write(to: source)
         _ = try query(["--sdk", "iphonesimulator", "swiftc", "-target", "arm64-apple-ios26.0-simulator", "-swift-version", "6", "-F", frameworks.path, "-Onone", "-c", source.path, "-o", object.path])
         if definition { try compileDefinition("CFRelease") }
+        if let dynamicChild { try compileChild(dynamicChild) }
         let args = [clang, "-dynamiclib", "-target", "arm64-apple-ios26.0-simulator", "-isysroot", sdk, "-F", frameworks.path, "-framework", "Testing", object.path,
-            "-Xlinker", "-install_name", "-Xlinker", "@rpath/Version.framework/Version", "-Xlinker", "-map", "-Xlinker", map.path, "-o", image.path] + (definition ? [definitionObject.path] : []) + (activity ? ["-framework", "XCTest"] : [])
+            "-Xlinker", "-install_name", "-Xlinker", "@rpath/Version.framework/Version", "-Xlinker", "-map", "-Xlinker", map.path, "-o", image.path] + (definition ? [definitionObject.path] : []) + (activity ? ["-framework", "XCTest"] : []) +
+            (dynamicChild == nil ? [] : ["-F", packages.path, "-framework", "Nested", "-Xlinker", "-rpath", "-Xlinker", packages.path])
         _ = try CommandRunner.run(clang, Array(args.dropFirst()), at: root)
         let textMap = try String(contentsOf: map, encoding: .utf8)
         var files = [map.path: try ArtifactFiles.digest(map), image.path: try ArtifactFiles.digest(image), clang: try ArtifactFiles.digest(URL(fileURLWithPath: clang)), object.path: try ArtifactFiles.digest(object)]
         if definition { files[definitionObject.path] = try ArtifactFiles.digest(definitionObject) }
+        if dynamicChild != nil {
+            #expect(textMap.contains(child.path))
+            files[child.path] = try ArtifactFiles.digest(child)
+        }
         let testing = frameworks.appendingPathComponent("Testing.framework/Testing")
         files[testing.path] = try ArtifactFiles.digest(testing)
         for line in textMap.components(separatedBy: "\n") where line.contains("libclang_rt.") && line.contains(".a(") {
@@ -101,13 +122,13 @@ import Testing
     #expect(try framework.protectedSymbols(image: image).contains("_CFRelease"))
     let container = products.appendingPathComponent("Fixture.xctest/Fixture")
     try FileManager.default.createDirectory(at: container.deletingLastPathComponent(), withIntermediateDirectories: true)
-    func containerInventory(_ name: String) throws -> (LinkedTestingRecords.Inventory?, String) {
+    func containerInventory(_ name: String, proof: LinkedAvailabilityInputs? = nil) throws -> (LinkedTestingRecords.Inventory?, String) {
         try compileDefinition(name)
         _ = try query(["clang", "-dynamiclib", "-target", "arm64-apple-ios26.0-simulator", "-isysroot", sdk, "-F", packages.path,
             "-framework", "Version", "-Xlinker", "-rpath", "-Xlinker", packages.path, definitionObject.path, "-o", container.path])
         var failure = ""
         let records = LinkedTestingImageClosure(productsPath: products.path, searchDirectories: [], plainCases: [],
-            availabilityInputs: [image.path: framework], diagnostic: { failure = $0 }).records(container)
+            availabilityInputs: [image.path: proof ?? framework], diagnostic: { failure = $0 }).records(container)
         return (records, failure)
     }
     let ordinary = try containerInventory("projectValue")
@@ -115,6 +136,30 @@ import Testing
     let shadow = try containerInventory("CFRelease")
     #expect(shadow.0 == nil)
     #expect(shadow.1.contains("Interposed availability runtime symbol _CFRelease") && shadow.1.contains(container.path))
+    let dynamic = try build(version: 27, dynamicChild: "ordinary")
+    // A file seal alone grants no dynamic-image exception. The loader closure
+    // must resolve and inspect that exact framework, then recheck its bytes.
+    #expect(dynamic.failure(image: image)?.contains("unsupported code input") == true)
+    let linked = try containerInventory("projectValue", proof: dynamic)
+    #expect(linked.0 != nil, "\(linked.1)")
+    var unsealed = dynamic
+    unsealed.files.removeValue(forKey: child.path)
+    #expect(try containerInventory("projectValue", proof: unsealed).0 == nil)
+    let original = try Data(contentsOf: child)
+    try Data("substituted dynamic input".utf8).write(to: child)
+    #expect(try containerInventory("projectValue", proof: dynamic).0 == nil)
+    try original.write(to: child)
+    try compileChild("ordinary", installName: "@rpath/Other.framework/Other")
+    var wrongIdentity = dynamic
+    wrongIdentity.files[child.path] = try ArtifactFiles.digest(child)
+    let wrong = try containerInventory("projectValue", proof: wrongIdentity)
+    #expect(wrong.0 == nil && wrong.1.contains("Mismatched framework install name"), "\(wrong.1)")
+    let dynamicLoader = try build(version: 27, dynamicChild: "loader")
+    let loading = try containerInventory("projectValue", proof: dynamicLoader)
+    #expect(loading.0 == nil && loading.1.contains("missing sealed caller/object proof"), "\(loading.1)")
+    let dynamicInterposition = try build(version: 27, dynamicChild: "interposed")
+    let interposed = try containerInventory("projectValue", proof: dynamicInterposition)
+    #expect(interposed.0 == nil && interposed.1.contains("Interposed availability runtime symbol _CFRelease"), "\(interposed.1)")
 }
 
 @Test func savedGraphRechecksOriginalPlatformLinkResolution() throws {
