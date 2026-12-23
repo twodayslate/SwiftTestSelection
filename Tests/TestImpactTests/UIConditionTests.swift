@@ -102,6 +102,12 @@ private func compareConditions(_ head: XcodeTestGraph, _ base: XcodeTestGraph = 
         #expect(!report.diagnostics.contains { $0.code == "head_only_unsupported_condition" })
         if expected { #expect(report.selectedTests.contains(reader)) }
     }
+    var invalid = base
+    invalid.mappings?.version = 1 // Conditions require version 2.
+    let invalidReport = XcodeHeadOnlySelector.select(current: invalid,
+        source: .init(base: invalid.sources, mappings: invalid.mappings), changes: [], baseRevision: "base")
+    #expect(invalidReport.diagnostics.contains { $0.code == "invalid_ui_mappings" && $0.tests.contains(reader) })
+    #expect(invalidReport.selectedTests.contains(reader))
     // An unsupported condition must not drop its non-UI reader simply because
     // the legacy condition fallback was limited to native UI targets.
     for condition in [UIFeatureMappings.Condition.symbolChanged("App.a()"), .fileChanged("App/A.swift")] {

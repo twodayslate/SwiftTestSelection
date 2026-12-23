@@ -10,6 +10,7 @@ struct HeadOnlySourceConditions {
     var semanticPaths: Set<String>
     var failure: String?
     var fileInputs: FileInputConditionContext? = nil
+    var fileInputFailure: String? = nil
 
     func evaluate(_ condition: UIFeatureMappings.Condition) -> UIConditionResult {
         do { try condition.validate() }
@@ -24,7 +25,7 @@ struct HeadOnlySourceConditions {
             return .init(operation: condition.operation, status: status, changes: [], children: children)
         case .fileChanged(let pattern):
             return fileInputs?.evaluate(pattern) ?? .init(operation: "fileChanged", pattern: pattern, status: .unresolved,
-                changes: [], children: [], reason: "Missing verified retained Git file inputs")
+                changes: [], children: [], reason: fileInputFailure ?? "Missing verified retained Git file inputs")
         case .symbolChanged(let pattern):
             return .init(operation: condition.operation, pattern: pattern, status: .unresolved, changes: [], children: [],
                          reason: "Head-only symbol conditions require historical compiler bindings")

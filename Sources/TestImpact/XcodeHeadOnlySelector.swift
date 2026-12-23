@@ -644,14 +644,20 @@ enum XcodeHeadOnlySelector {
         let conditionFailure = current.dependencies == nil || current.unsupportedSourceInputs?.values.contains(where: { !$0.isEmpty }) == true || !source.diagnostics.isEmpty || !source.unownedBaseSources.isEmpty ||
             !current.diagnostics.isEmpty || !(current.dependencies?.diagnostics.isEmpty ?? false) ||
             (Array(current.sources.values) + Array(source.base.values)).contains(where: { !$0.diagnostics.isEmpty })
+        var fileInputs: FileInputConditionContext?, fileInputFailure: String?
+        if [current.mappings, source.mappings].contains(where: { $0?.features.contains { !($0.when?.filePatterns.isEmpty ?? true) } == true }) {
+            do {
+                fileInputs = try FileInputConditionContext.verified(current: current, source: source, baseRevision: baseRevision,
+                    changes: changes, buildFailure: buildEvidenceFailure)
+            } catch { fileInputFailure = String(describing: error) }
+        }
         let conditionContext = HeadOnlySourceConditions(knownPaths: sourcePaths, semanticPaths: semanticPaths,
             failure: conditionFailure ? "Incomplete head compiler or historical Git source evidence" : nil,
-            fileInputs: try? FileInputConditionContext.verified(current: current, source: source, baseRevision: baseRevision,
-                changes: changes, buildFailure: buildEvidenceFailure))
+            fileInputs: fileInputs, fileInputFailure: fileInputFailure)
         for (revision, mappings) in [("base", source.mappings), ("head", current.mappings)] {
             guard let mappings else { continue }
             do { try mappings.validate() }
-            catch { fallback("invalid_ui_mappings", "\(revision): \(error)", tests: uiTests); continue }
+            catch { fallback("invalid_ui_mappings", "\(revision): \(error)"); continue }
             for feature in mappings.features {
                 guard let condition = feature.when else { continue }
                 let tests = inventory.filter { test in mappings.selectors(for: feature).contains {
