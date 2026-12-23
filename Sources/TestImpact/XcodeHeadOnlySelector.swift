@@ -88,8 +88,9 @@ struct XcodeHeadOnlySources {
         let hasBindingContracts = !(current.mappings?.helperBindingContracts?.isEmpty ?? true) || !(result.mappings?.helperBindingContracts?.isEmpty ?? true)
         let hasContracts = hasBindingContracts || !HelperFormattingContracts.declarations(current.sources, current.mappings).isEmpty || !(result.mappings?.helperFormattingContracts?.isEmpty ?? true)
         let hasOwnershipRules = [current.mappings, result.mappings].contains { $0?.helperOwnershipRules?.isEmpty == false }
+        let reviewsFileInputs = [current.mappings, result.mappings].contains { $0?.features.contains { !($0.when?.filePatterns.isEmpty ?? true) } == true }
         let reviewsTesting = [current.mappings, result.mappings].contains { $0?.reviewsTestingEffects == true }
-        var auditCallers = reviewsTesting || hasOwnershipRules || !callerModules.isEmpty || hasContracts || !(current.mappings?.testRuntimeBoundaries?.isEmpty ?? true)
+        var auditCallers = reviewsTesting || reviewsFileInputs || hasOwnershipRules || !callerModules.isEmpty || hasContracts || !(current.mappings?.testRuntimeBoundaries?.isEmpty ?? true)
         if !auditCallers {
             // The selector groups declarations across all paths in the scope.
             // A removed, duplicated or moved callable needs actual base callers,
@@ -147,7 +148,7 @@ struct XcodeHeadOnlySources {
             // Only caller audits can reuse unchanged head syntax or validate a
             // runtime boundary. A scoped source read needs no full Git diff.
             if let artifact = current.buildArtifact {
-                if reviewsTesting {
+                if reviewsTesting || reviewsFileInputs {
                     do { result.reviewFiles = try TestingReviewFiles(root: root, base: cache, artifact: artifact) }
                     catch { result.reviewFailure = String(describing: error) }
                 }
@@ -386,21 +387,6 @@ enum XcodeHeadOnlySelector {
             }
         }
         var conditionDecisions: [UIConditionDecision] = []
-        let conditionContext = UIConditionContext(sides: [.init(revision: "head", snapshot: current, changed: [])],
-            unavailableReason: "Head-only mode does not support UI conditions without base compiler evidence")
-        for (revision, mappings) in [("base", source.mappings), ("head", current.mappings)] {
-            guard let mappings else { continue }
-            do { try mappings.validate() }
-            catch { fallback("invalid_ui_mappings", "\(revision): \(error)", tests: uiTests) }
-            for feature in mappings.features {
-                guard let condition = feature.when else { continue }
-                let result = conditionContext.evaluate(condition)
-                conditionDecisions.append(.init(feature: feature.name, revision: revision, result: result))
-                // Unsupported conditions never masquerade as a valid false result,
-                // including no-op comparisons and conditions removed at head.
-                fallback("head_only_unsupported_condition", "\(revision): \(feature.name): \(result.explanation)", tests: uiTests)
-            }
-        }
         var comparison = HeadOnlySourceComparison(head: current.mappings, base: source.mappings)
         lazy var callerIndex = HeadOnlyDeclarationChange.CallerIndex(current)
         var testingDecisions: [SwiftTestingReviewDecision] = []
@@ -651,6 +637,38 @@ enum XcodeHeadOnlySelector {
                 fallback("head_only_incomplete_graph", error)
             }
             if let buildEvidenceFailure { fallback("head_only_build_evidence", buildEvidenceFailure) }
+        }
+        let sourcePaths = Set((Array(current.sources) + Array(source.base)).map { key, snapshot in
+            snapshot.sourceIdentity(storedAs: key)?.path ?? key
+        })
+        let conditionFailure = current.dependencies == nil || current.unsupportedSourceInputs?.values.contains(where: { !$0.isEmpty }) == true || !source.diagnostics.isEmpty || !source.unownedBaseSources.isEmpty ||
+            !current.diagnostics.isEmpty || !(current.dependencies?.diagnostics.isEmpty ?? false) ||
+            (Array(current.sources.values) + Array(source.base.values)).contains(where: { !$0.diagnostics.isEmpty })
+        let conditionContext = HeadOnlySourceConditions(knownPaths: sourcePaths, semanticPaths: semanticPaths,
+            failure: conditionFailure ? "Incomplete head compiler or historical Git source evidence" : nil,
+            fileInputs: try? FileInputConditionContext.verified(current: current, source: source, baseRevision: baseRevision,
+                changes: changes, buildFailure: buildEvidenceFailure))
+        for (revision, mappings) in [("base", source.mappings), ("head", current.mappings)] {
+            guard let mappings else { continue }
+            do { try mappings.validate() }
+            catch { fallback("invalid_ui_mappings", "\(revision): \(error)", tests: uiTests); continue }
+            for feature in mappings.features {
+                guard let condition = feature.when else { continue }
+                let tests = inventory.filter { test in mappings.selectors(for: feature).contains {
+                    UIFeatureMappings.selects(test, selector: $0)
+                } }
+                let result = conditionContext.evaluate(condition)
+                conditionDecisions.append(.init(feature: feature.name, revision: revision, result: result))
+                switch result.status {
+                case .matched:
+                    include(tests, kind: "explicitCondition", reason: "\(revision): \(feature.name): \(result.explanation)")
+                case .notMatched: break
+                case .unresolved:
+                    // A condition may own non-UI source readers too. Preserve
+                    // those declared candidates as well as the UI fallback.
+                    fallback("head_only_unsupported_condition", "\(revision): \(feature.name): \(result.explanation)", tests: uiTests.union(tests))
+                }
+            }
         }
         var mappingIndex: MappingIndex?
         var runtimeDecisions: [RuntimeBoundaryDecision] = []
