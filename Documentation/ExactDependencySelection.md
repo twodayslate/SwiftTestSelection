@@ -100,3 +100,34 @@ finite corpus establishes those cases, not a universal correctness guarantee.
 This change supplies the exact-set gate. It does not yet add the missing consumer
 runtime contracts or declare the consumer's map complete. No timing or universal
 accuracy claim follows from a passing gate.
+
+The December 22 consumer control used a fresh 3,195-entry app capture. A direct
+synthetic comparison changed only one native test's assertion-message literal;
+the independently reviewed expectation was that one edited method. Primary and
+independent test-body results each selected 2,919 entries: 2,918 extra, none
+missing. An empty scope selected none. The gate rejected the comparison with
+status 2. Both policies covered every native UI method with no selector errors;
+unproven discovery and scope callbacks still prevented an exact result. This is
+a failing app accuracy control, not historical timing evidence.
+
+That capture also exposed a separate linked-input limitation: the availability
+runtime proof treated a sealed, loader-resolved dynamic package framework as an
+unsupported static input. The image closure now supplies only its exact resolved
+dynamic children, recursively inspects them and rechecks their sealed bytes.
+Native controls reject missing seals, substituted images, mismatched install
+names, project dynamic loaders and interposed runtime symbols. This addresses
+that input shape; it does not establish the app's complete startup or callback
+contracts. Fresh consumer capture remains required before a pin update.
+
+A direct diagnostic recheck of that retained Core bundle with the dynamic-input
+fix got past the package framework and stopped at `S_INIT_FUNC_OFFSETS`. Its sole
+offset resolves in the original link map to
+`__GLOBAL__sub_I_InstrProfilingRuntime.cpp` from LLVM's profiling runtime. The
+capture enabled `-profile-generate` / `-fprofile-instr-generate`. This is a real
+unmodeled startup effect, not grounds to allow arbitrary initializer sections.
+Selection builds can explicitly use `-enableCodeCoverage NO` when collecting
+coverage is not their purpose. Coverage-enabled builds must retain this fallback
+until their initializer effects have a separate supported proof. Hosted/UI
+startup and the consumer's stateful scopes remain independent open boundaries.
+This diagnostic recheck neither updates the saved graph nor replaces a fresh
+capture with the updated tool.

@@ -39,6 +39,7 @@ final class LinkedTestingImageClosure {
     private var reachedFrameworks = Set<String>()
     private var availabilitySymbols = Set<String>()
     private var definedSymbols: [URL: Set<String>] = [:]
+    private var sealedDynamicInputs: [String: String] = [:]
 
     init(productsPath: String?, searchDirectories: [URL], frameworkDirectories: [URL] = [], plainCases: [XCTestDiscoveryCase], frameworkCopies: [String: String] = [:], availabilityInputs: [String: LinkedAvailabilityInputs] = [:], diagnostic: @escaping (String) -> Void = { _ in }) {
         self.productsPath = productsPath
@@ -272,7 +273,17 @@ final class LinkedTestingImageClosure {
         for loader in undefined.split(separator: "\n").map({ $0.trimmingCharacters(in: .whitespaces) }).filter(loaders.contains).sorted() {
             let proofs = availabilityInputs.filter { XcodeResourceInputs.path($0.key, relativeTo: "") == XcodeResourceInputs.path(image.path, relativeTo: "") }
             if loader == "_dlsym", proofs.count == 1, let inputs = proofs.first?.value {
-                do { availabilitySymbols.formUnion(try inputs.protectedSymbols(image: image)) }
+                do {
+                    let linked = Set(children.compactMap { XcodeResourceInputs.path($0.0.path, relativeTo: "") })
+                    availabilitySymbols.formUnion(try inputs.protectedSymbols(image: image, linkedImages: linked))
+                    for (path, digest) in inputs.files.sorted(by: { $0.key < $1.key }) {
+                        guard let logical = XcodeResourceInputs.path(path, relativeTo: ""), linked.contains(logical) else { continue }
+                        guard sealedDynamicInputs[logical].map({ $0 == digest }) ?? true else {
+                            return fail("Conflicting sealed dynamic input: " + path)
+                        }
+                        sealedDynamicInputs[logical] = digest
+                    }
+                }
                 catch { return fail("Unverified dynamic loading _dlsym in " + image.path + ": " + String(describing: error)) }
             } else {
                 return fail("Unverified dynamic loading " + loader + " in " + image.path + "; missing sealed caller/object proof")
@@ -305,6 +316,12 @@ final class LinkedTestingImageClosure {
         }
         guard (try? ArtifactFiles.digest(image)) == digest else { return fail("Linked image changed during inventory: " + image.path) }
         if expectedInstallName == nil {
+            for (path, expected) in sealedDynamicInputs.sorted(by: { $0.key < $1.key }) {
+                guard PackageClangInputs.regular(path),
+                      (try? ArtifactFiles.digest(URL(fileURLWithPath: path))) == expected else {
+                    return fail("Sealed dynamic input changed during inventory: " + path)
+                }
+            }
             for (product, symbols) in definedSymbols.sorted(by: { $0.key.path < $1.key.path }) {
                 if let symbol = symbols.intersection(availabilitySymbols).sorted().first {
                     return fail("Interposed availability runtime symbol " + symbol + " in " + product.path)
