@@ -67,7 +67,7 @@ A new capture or mapping edit requires a new review of the matching inputs.
 
 ## Remaining mapping work for ChainOfCustody
 
-The current consumer's version-1 feature mappings are not yet a complete exact
+The current consumer's version-2 feature mappings are not yet a complete exact
 dependency specification. Their file and suite boundaries can be broader than
 individual methods. A parent feature's compiled path can also select its tests
 when an explicit leaf feature matches. Additional ownership entries alone cannot
@@ -165,3 +165,39 @@ head-only Swift comparisons; `symbolChanged` still requires historical compiler
 evidence. None of these predicates establish a complete consumer runtime contract.
 Keep raw dependency selection distinct from any repository execution policy that
 intentionally defers comment-only checks or other coverage.
+
+
+## Resource-omitting independent scopes
+
+Raw `fileChanged` conditions compare scoped Git blobs and membership, using the
+captured export receipt and matching build/revision identities. They do not
+require historical Swift caller proofs. An independent scope intentionally
+omitting a resource or build-input change cannot reuse historical compiler
+bindings, but that restriction does not prevent its own raw Git comparison.
+The compiler/runtime boundary checks retain their stricter requirements.
+
+A fresh consumer audit found this distinction was missing: an empty independent
+scope in a PNG-only comparison selected 296 entries (all 295 UI entries plus the
+raw source reader), with `Missing captured Git file-input comparison` conditions.
+The new Git-backed control reproduces that failure before the fix. It requires
+zero entries and negative file conditions in the empty scope, a positive resource
+condition only in the resource scope, and rejection of missing/stale evidence.
+The primary resource query retains its separate conservative build-input
+fallback; this fix grants no resource-runtime or application-startup exemption.
+
+The latest clean consumer capture at app `61e8f5c`, tool `52e5dd4`, contains
+3,210 test entries and 647 clean source snapshots. One head build consumed
+build-time SIL in 51 modules, with no base compilation or compiler replay.
+The nine constructed controls contain five primary over-selections: an isolated
+UI diagnostic selects 2,934 entries instead of one; a fixture literal selects
+3,210 instead of two; shared native cleanup selects 3,210 instead of 295; a PNG
+edit selects 3,210 instead of one. The mixed UI/Markdown control matches the UI
+result. Four primary sets are exact, but all full gates reject the globally
+incomplete runtime evidence. No missing IDs in this finite corpus establishes
+neither a complete mapping nor a whole-app no-false-negative guarantee.
+
+The native provider controls independently verify provider identity on both
+Swift 6.3 and 6.4 compiler families. Only the latter currently satisfies the
+separate complete storage contract's caller-isolated TaskLocal ABI. Older
+callbacks must keep fallback even when their provider is proved. Unsupported
+SDK shapes cannot be accepted merely to make a fixture or CI check green.
