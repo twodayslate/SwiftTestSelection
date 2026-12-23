@@ -69,7 +69,18 @@ func compiledReviewedCaseScopeProvider(mode: String, callbackGuard: Bool) throws
             let callback = try #require(graph.functions.values.first {
                 $0.module == "UI" && $0.name == "Marker.provideScope(for:testCase:performing:)"
             })
+            // The provider identity proof is independent of the callback's
+            // TaskLocal ABI. Verify it on every compiler, including all corrupt
+            // evidence controls below. The complete storage contract currently
+            // authenticates Swift 6.4's caller-isolated implementation only.
+            // Older SDK callbacks must continue to retain fallback.
+            #if compiler(>=6.4)
             _ = try bindings.storage(callback, store: "CaseStore", provider: provider)
+            #else
+            #expect(throws: ImpactError.self) {
+                _ = try bindings.storage(callback, store: "CaseStore", provider: provider)
+            }
+            #endif
             if !callbackGuard {
                 #expect(throws: ImpactError.self) { _ = try bindings.storage(callback, store: "CaseStore") }
             }
