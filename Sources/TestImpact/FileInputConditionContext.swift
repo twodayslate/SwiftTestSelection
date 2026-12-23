@@ -23,7 +23,12 @@ struct FileInputConditionContext {
     static func verified(current: XcodeTestGraph, source: XcodeHeadOnlySources, baseRevision: String,
                          changes: [FileChange], buildFailure: String?) throws -> Self {
         if let failure = source.reviewFailure ?? buildFailure { throw ImpactError(failure) }
-        guard source.hasAuditedCallerInputs, let files = source.reviewFiles,
+        // Raw Git bytes and membership do not depend on historical Swift
+        // caller bindings. A scope omitting a resource/build input deliberately
+        // disables those bindings, but can still compare its own raw inputs.
+        // This context only adds consumers; compiler/runtime fallbacks retain
+        // their independent, stricter historical evidence requirements.
+        guard let files = source.reviewFiles,
               let artifact = current.buildArtifact, let build = artifact.headOnlyBuildEvidence,
               build.matches(artifact), build.uncertainty == nil,
               files.evidence.headRevision == artifact.revision, files.evidence.baseRevision == baseRevision,
