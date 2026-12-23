@@ -4,10 +4,10 @@
 import Foundation
 
 extension UIFeatureMappings {
-    /// Explicit selection policy over direct semantic changes in the whole comparison.
+    /// Explicit selection policy over direct semantic or declared raw-file changes.
     public indirect enum Condition: Codable, Sendable {
         case all([Condition]), any([Condition])
-        case symbolChanged(String), sourceChanged(String)
+        case symbolChanged(String), sourceChanged(String), fileChanged(String)
 
         private struct Key: CodingKey {
             var stringValue: String
@@ -27,6 +27,7 @@ extension UIFeatureMappings {
             case "any": self = .any(try container.decode([Condition].self, forKey: key))
             case "symbolChanged": self = .symbolChanged(try container.decode(String.self, forKey: key))
             case "sourceChanged": self = .sourceChanged(try container.decode(String.self, forKey: key))
+            case "fileChanged": self = .fileChanged(try container.decode(String.self, forKey: key))
             default: throw ImpactError("Unsupported UI condition operator: \(key.stringValue)")
             }
             try validate()
@@ -36,7 +37,7 @@ extension UIFeatureMappings {
             var container = encoder.container(keyedBy: Key.self)
             switch self {
             case .all(let children), .any(let children): try container.encode(children, forKey: Key(operation))
-            case .symbolChanged(let pattern), .sourceChanged(let pattern): try container.encode(pattern, forKey: Key(operation))
+            case .symbolChanged(let pattern), .sourceChanged(let pattern), .fileChanged(let pattern): try container.encode(pattern, forKey: Key(operation))
             }
         }
 
@@ -45,13 +46,13 @@ extension UIFeatureMappings {
             case .all(let children), .any(let children):
                 guard !children.isEmpty else { throw ImpactError("UI condition \(operation) must not be empty") }
                 for child in children { try child.validate() }
-            case .symbolChanged(let pattern), .sourceChanged(let pattern):
+            case .symbolChanged(let pattern), .sourceChanged(let pattern), .fileChanged(let pattern):
                 guard !pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     throw ImpactError("UI condition patterns must not be empty")
                 }
-                if case .sourceChanged = self {
+                if operation != "symbolChanged" {
                     guard !pattern.hasPrefix("/"), !pattern.split(separator: "/").contains("..") else {
-                        throw ImpactError("sourceChanged requires a repository-relative path pattern")
+                        throw ImpactError("\(operation) requires a repository-relative path pattern")
                     }
                 }
             }
@@ -63,20 +64,28 @@ extension UIFeatureMappings {
             case .any: return "any"
             case .symbolChanged: return "symbolChanged"
             case .sourceChanged: return "sourceChanged"
+            case .fileChanged: return "fileChanged"
             }
         }
         var symbolPatterns: [String] {
             switch self {
             case .all(let children), .any(let children): return children.flatMap(\.symbolPatterns)
             case .symbolChanged(let pattern): return [pattern]
-            case .sourceChanged: return []
+            case .sourceChanged, .fileChanged: return []
+            }
+        }
+        var filePatterns: [String] {
+            switch self {
+            case .all(let children), .any(let children): return children.flatMap(\.filePatterns)
+            case .fileChanged(let pattern): return [pattern]
+            case .symbolChanged, .sourceChanged: return []
             }
         }
         var sourcePatterns: [String] {
             switch self {
             case .all(let children), .any(let children): return children.flatMap(\.sourcePatterns)
             case .sourceChanged(let pattern): return [pattern]
-            case .symbolChanged: return []
+            case .symbolChanged, .fileChanged: return []
             }
         }
     }
@@ -161,6 +170,9 @@ struct UIConditionContext {
             else if case .all = condition { status = children.allSatisfy { $0.status == .matched } ? .matched : .notMatched }
             else { status = children.contains { $0.status == .matched } ? .matched : .notMatched }
             return .init(operation: condition.operation, status: status, changes: [], children: children)
+        case .fileChanged(let pattern):
+            return .init(operation: condition.operation, pattern: pattern, status: .unresolved, changes: [], children: [],
+                         reason: "fileChanged requires a retained head-only repository comparison with verified Git export inputs")
         case .symbolChanged(let pattern), .sourceChanged(let pattern):
             var resolved = false, changes = Set<String>()
             var reason = unavailableReason

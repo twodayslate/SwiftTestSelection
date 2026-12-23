@@ -79,6 +79,41 @@ private func compareConditions(_ head: XcodeTestGraph, _ base: XcodeTestGraph = 
     #expect(report.uiConditionDecisions?.allSatisfy { $0.result.status == .notMatched } == true)
 }
 
+@Test func headOnlySourceConditionsAddExactNonUIReadersWithoutClosingOtherEvidence() throws {
+    let reader = "Core/Reader/read()"
+    func withReader(_ graph: XcodeTestGraph) -> XcodeTestGraph {
+        var graph = graph
+        graph.targets.append(.init(name: "Core", productType: "com.apple.product-type.bundle.unit-test", sourceFiles: []))
+        graph.modules["Core"] = "Core"
+        graph.tests.append(reader)
+        graph.dependencies?.functions["Core.reader"] = .init(id: "Core.reader", module: "Core", name: "Reader.read()")
+        graph.dependencies?.tests[reader] = ["Core.reader"]
+        graph.mappings?.features = [.init(name: "sourceReader", tests: [reader], when: .sourceChanged("App/A.swift"))]
+        return graph
+    }
+    let base = withReader(conditionGraph())
+    for (head, path, expected) in [(withReader(conditionGraph(a: 2)), "App/A.swift", true),
+                                   (withReader(conditionGraph(callee: 2)), "App/Common.swift", false),
+                                   (base, "App/A.swift", false)] {
+        let report = XcodeHeadOnlySelector.select(current: head, source: .init(base: base.sources, mappings: base.mappings),
+            changes: [.init(path: path)], baseRevision: "base")
+        #expect(report.uiConditionDecisions?.allSatisfy { $0.result.status == (expected ? .matched : .notMatched) } == true)
+        #expect(report.explanations.contains { $0.test == reader && $0.kind == "explicitCondition" } == expected)
+        #expect(!report.diagnostics.contains { $0.code == "head_only_unsupported_condition" })
+        if expected { #expect(report.selectedTests.contains(reader)) }
+    }
+    // An unsupported condition must not drop its non-UI reader simply because
+    // the legacy condition fallback was limited to native UI targets.
+    for condition in [UIFeatureMappings.Condition.symbolChanged("App.a()"), .fileChanged("App/A.swift")] {
+        var unknown = base
+        unknown.mappings?.features[0].when = condition
+        let report = XcodeHeadOnlySelector.select(current: unknown, source: .init(base: unknown.sources, mappings: unknown.mappings),
+            changes: [], baseRevision: "base")
+        #expect(report.diagnostics.contains { $0.code == "head_only_unsupported_condition" && $0.tests.contains(reader) })
+        #expect(report.selectedTests.contains(reader))
+    }
+}
+
 @Test func uiConditionSemanticNoopsAndPureMoves() {
     let condition = UIFeatureMappings.Condition.any([.sourceChanged("App/**"), .symbolChanged("App.a()")])
     let base = conditionGraph(condition: condition)

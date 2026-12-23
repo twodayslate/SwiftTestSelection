@@ -131,3 +131,37 @@ until their initializer effects have a separate supported proof. Hosted/UI
 startup and the consumer's stateful scopes remain independent open boundaries.
 This diagnostic recheck neither updates the saved graph nor replaces a fresh
 capture with the updated tool.
+
+
+## Direct input readers in head-only comparisons
+
+A source-file reader is not necessarily a compiler caller of the source it reads.
+For example, ChainOfCustody's terminology test recursively reads `.swift` and
+`.plist` files in its app and Messages source folders. A Core callee change outside
+those folders does not change that reader's input. Comment bytes inside those
+folders do. Treating every file as a transitive compiler boundary or using only
+semantic `sourceChanged` conditions would misrepresent this dependency.
+
+Version-2 conditions now accept `fileChanged` with a repository-relative glob.
+Declare the exact reader ID with independent additive input rules:
+
+```json
+{"name":"source-reader","tests":["Core/SourceAudit/read()"],
+ "when":{"any":[{"fileChanged":"App/**.swift"},
+                 {"fileChanged":"App/**.plist"}]}}
+```
+
+Retained head-only repository comparisons bind the captured build and export to
+both immutable Git trees, then compare regular blob identities within each query's
+scope. Additions, deletions and moves are direct input changes. A complete inventory
+can prove an empty glob unchanged. Non-regular paths, export transformations,
+missing capture evidence and unsupported modes remain unresolved and retain the
+declared non-UI reader as well as conservative UI candidates. This rule supplies
+positive input ownership, never a runtime isolation exemption or production
+boundary. Existing source/resource fallbacks are preserved.
+
+The separate `sourceChanged` operator remains semantic. It now supports bounded
+head-only Swift comparisons; `symbolChanged` still requires historical compiler
+evidence. None of these predicates establish a complete consumer runtime contract.
+Keep raw dependency selection distinct from any repository execution policy that
+intentionally defers comment-only checks or other coverage.

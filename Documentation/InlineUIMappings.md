@@ -142,8 +142,18 @@ independent additive rules. All condition leaves are validated, even when anothe
 leaf already determines the boolean value. Class defaults, file mappings, new-test
 selection and conservative fallbacks can independently select the same test.
 Reports include the annotation location and the condition's operand results; ordinary
-boundary explanations include the compiler path. Head-only mode retains the existing
-conservative fallback for conditions because it has no base compiler graph.
+boundary explanations include the compiler path. Head-only mode supports direct
+`sourceChanged` predicates using verified head snapshots and historical Git syntax.
+It retains the conservative fallback for `symbolChanged`, which requires historical
+compiler bindings. Unsupported operands remain unresolved in every boolean branch.
+`fileChanged` uses raw Git file bytes and membership instead of semantic Swift
+syntax. It is supported by retained head-only repository comparisons with verified
+capture/export evidence; other modes retain an unresolved result. It can declare
+source readers and non-Swift file inputs, including comment bytes. It adds declared
+consumers without providing compiler dependency roots or clearing runtime fallbacks.
+A complete Git inventory can prove a currently empty glob unchanged; missing
+inventory, transformed/omitted exports or non-regular paths cannot. Base and head
+policies both participate, and independent queries use only their own path scope.
 `sourceChanged` resolves against captured source snapshots, including empty and
 imports-only files with no compiled functions. This differs from a `sources`
 dependency boundary, which must have compiled roots to trace impact through callers.
