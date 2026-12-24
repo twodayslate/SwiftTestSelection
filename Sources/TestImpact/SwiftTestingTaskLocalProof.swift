@@ -26,7 +26,11 @@ enum SwiftTestingTaskLocalProof {
     private static let global = try! NSRegularExpression(pattern: #"(?:alloc_global|global_addr) @([^ ,]+)"#)
     private static let callback = try! NSRegularExpression(pattern: #"(%\d+) : \$@noescape @Sendable @async @callee_guaranteed \(\) -> @error any Error"#)
     private static let values = try! NSRegularExpression(pattern: #"%\d+"#)
-    private static let optionalPayload = try! NSRegularExpression(pattern: #"TaskLocal<Optional<([A-Za-z_][A-Za-z_0-9]*)>>"#)
+    // Preserve the nominal owner path. The real consumer stores
+    // CloudUploadOutbox.StorageScope; accepting only a top-level identifier
+    // discarded its otherwise identical nil-initialization evidence. Generic,
+    // existential and private-discriminator spellings remain unsupported.
+    private static let optionalPayload = try! NSRegularExpression(pattern: #"TaskLocal<Optional<([A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)*)>>"#)
 
     private static func matches(_ regex: NSRegularExpression, _ text: String) -> [String] {
         regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map {
@@ -94,8 +98,9 @@ enum SwiftTestingTaskLocalProof {
             parameter = matches(parameters, entry).firstIndex(of: inputs[0])
         }
         let body = optionalType.map { type in raw.map { $0.replacingOccurrences(of: "Optional<" + type + ">", with: "Optional<ReviewedStore>") } } ?? raw
-        guard let template = canonicalTemplates[role],
-              canonical(body, links: links, input: input, sdk: role.hasPrefix("sdk")) == template else { return nil }
+        let expected = [role] + (role == "optionalInitialize" ? ["optionalInitializeLoadable"] : [])
+        let normalized = canonical(body, links: links, input: input, sdk: role.hasPrefix("sdk"))
+        guard expected.contains(where: { canonicalTemplates[$0] == normalized }) else { return nil }
         return Evidence(role: role, links: links, parameter: parameter, valueType: optionalType)
     }
 
@@ -278,6 +283,25 @@ enum SwiftTestingTaskLocalProof {
         store %7 to %2
         %10 = tuple ()
         return %10
+        """#,
+        // Loadable payloads construct Optional.none as a value; opaque payloads
+        // use inject_enum_addr above. Neither path constructs a payload value.
+        // Keep their full instruction, SSA-use and lifetime contracts separate.
+        "optionalInitializeLoadable": #"""
+        sil @templateInitialize : $Function {
+        bb0(%0 : $Builtin.RawPointer):
+        alloc_global @storage
+        %2 = global_addr @storage : $*TaskLocal<Optional<ReviewedStore>>
+        %3 = metatype $@thick TaskLocal<Optional<ReviewedStore>>.Type
+        %4 = enum $Optional<ReviewedStore>, #Optional.none!enumelt
+        %5 = alloc_stack $Optional<ReviewedStore>
+        store %4 to %5
+        %7 = function_ref @$ss9TaskLocalC12wrappedValueAByxGx_tcfC : $@convention(method) <τ_0_0 where τ_0_0 : Sendable> (@in τ_0_0, @thick TaskLocal<τ_0_0>.Type) -> @owned TaskLocal<τ_0_0>
+        %8 = apply %7<Optional<ReviewedStore>>(%5, %3) : $@convention(method) <τ_0_0 where τ_0_0 : Sendable> (@in τ_0_0, @thick TaskLocal<τ_0_0>.Type) -> @owned TaskLocal<τ_0_0>
+        dealloc_stack %5
+        store %8 to %2
+        %11 = tuple ()
+        return %11
         """#,
         "sdkWithValue": #"""
         sil shared [export_implementation] [available 12.0.0] @$ss9TaskLocalC30withValueNonisolatedNonsending_9operation4file4lineqd__x_qd__yYaKYCXESSSutYaKlF : $@convention(method) @caller_isolated @async <Value where Value : Sendable><R> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor, @in_guaranteed Value, @guaranteed @caller_isolated @noescape @async @callee_guaranteed @substituted <τ_0_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor) -> (@out τ_0_0, @error any Error) for <R>, @guaranteed String, UInt, @guaranteed TaskLocal<Value>) -> (@out R, @error any Error) {
