@@ -7,6 +7,7 @@ import Foundation
 public struct SwiftTestingProcessAudit: Encodable, Sendable {
     public var hosts: [String]?
     public var modules: [String]?
+    public var processModules: [String: [String]]?
     public var factories: [String]?
     public var eagerDependencies: [String]?
     public var failure: String?
@@ -14,6 +15,13 @@ public struct SwiftTestingProcessAudit: Encodable, Sendable {
     init(target: String, current: XcodeTestGraph, graph: DependencyGraph) {
         hosts = current.runtimeInventory?.hosts[target]?.sorted()
         modules = current.runtimeInventory?.requiredModules(for: target)?.sorted()
+        processModules = current.runtimeInventory?.processModules(for: target).map {
+            Dictionary(uniqueKeysWithValues: $0.map { ($0.key.rawValue, $0.value.sorted()) })
+        }
+        if current.targets.first(where: { $0.name == target })?.isUITest == true {
+            failure = "Unverified UI runner/application startup inventory for " + target
+            return
+        }
         guard current.runtimeInventory?.diagnostics.isEmpty == true,
               current.runtimeInventory?.unavailableTargets?[target] == nil,
               let module = current.modules[target], let modules, hosts == [module],

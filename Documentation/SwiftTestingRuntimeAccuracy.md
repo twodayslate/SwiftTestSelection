@@ -82,3 +82,31 @@ preserves those paths and grants no new runtime exemptions.
 [Exact dependency selection](ExactDependencySelection.md) adds an independently
 reviewed expected-set gate to mapping review. It distinguishes extra from missing
 IDs and fails unresolved or stale comparisons without changing their candidates.
+
+## Native UI process ownership
+
+The runtime inventory now includes native UI targets instead of silently
+omitting them. It resolves `TEST_TARGET_NAME` against one application target's
+captured build settings, not its product or Swift module name. The runner's
+project modules and the application-under-test modules have separate process
+roles and transitive import closures. An app-hosted unit bundle retains one
+process containing both its test and application modules. Hostless bundles
+retain a distinct hostless role. The existing `hosts` field is the union of
+project roots, not a claim that separate UI processes share memory.
+
+Missing, ambiguous, non-application or conflicting UI owners and missing compiler
+inventories remain target-scoped failures. Unknown target names remain global
+failures because they cannot safely be attributed. Both graph archive formats
+preserve the roles; legacy graphs leave roles unknown. The public runtime audit
+reports each process closure and identifies unsupported UI runner/application
+startup explicitly.
+
+This fixes missing ownership evidence. It does not verify the generated runner,
+application startup, loaded plug-ins, per-launch environment, callbacks or
+cross-process effects. Native UI targets still cannot use the hostless discovery
+proof or the non-UI closed-module boundary. Selection and runtime uncertainty
+remain conservative until those separate contracts are implemented and verified.
+
+`UIProcessInventoryTests` covers separate processes, app-hosted ownership,
+archive/legacy behavior and ten rejected configuration variants in both settings
+orders. Existing runtime-boundary controls retain their outcomes.
