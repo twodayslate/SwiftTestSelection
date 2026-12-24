@@ -201,3 +201,43 @@ Swift 6.3 and 6.4 compiler families. Only the latter currently satisfies the
 separate complete storage contract's caller-isolated TaskLocal ABI. Older
 callbacks must keep fallback even when their provider is proved. Unsupported
 SDK shapes cannot be accepted merely to make a fixture or CI check green.
+
+## Stored initializers and SDK assertion helpers
+
+An explicitly typed instance stored property now keeps its name, type, modifiers
+and enclosing declaration in the comparison key while comparing its initializer
+as executable code. Inferred types, wrappers, static/lazy storage, accessors,
+opaque annotations and unreviewed macros retain the declaration fallback.
+This is not an effect-isolation contract: historical initialization effects and
+ordinary runtime uncertainty still require their existing evidence.
+
+Swift can fold a field initializer into a constructor without leaving a call to
+the standalone initializer function. Captures therefore retain exact SIL
+instruction lines separately from min/max declaration regions. Initializer
+selection uses those exact locations, including folded constructor instructions.
+Missing or partial module evidence requires recapture. Compact and JSON graph
+archives preserve the metadata; older captures cannot supply it retroactively.
+Native controls distinguish two constructor consumers from an unrelated entry
+and reject a wide region whose actual instructions do not touch the initializer.
+
+Surviving helper bodies may also use compiler-authenticated Swift Testing
+`#expect` and `#require` expression macros. The same source comparison must leave
+the other declarations unchanged. Missing inventories, shadowed macros, foreign
+plugins and mixed declaration changes retain fallback. This removes a macro-body
+classification limitation; it does not prove the helper's runtime effects or
+clear discovery/scoping diagnostics. Throwing, exit-test and trailing-closure
+overloads remain outside this helper contract.
+
+Nested registration comparisons exposed a stack-guard crash when a library
+client invokes synchronous selection from a small cooperative worker stack.
+The comparison now runs on a dedicated bounded analysis stack in that case;
+the main-thread CLI path stays synchronous. This changes neither test execution
+nor dependency policy. The existing compiled discovery controls reproduce the
+affected call path, with their assertions unchanged.
+
+The ChainOfCustody acceptance corpus now includes the private hosted player
+counter initializer with its two independently reviewed method IDs. The app
+declares the counter's `Mutex<Int>` type explicitly so the initializer edit does
+not change an inferred field type. Its expected set is unchanged from the earlier
+external control. These package controls do not establish a passing app corpus:
+fresh consumer capture and all existing exact-set gates remain required.

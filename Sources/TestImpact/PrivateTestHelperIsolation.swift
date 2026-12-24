@@ -409,7 +409,7 @@ enum PrivateTestHelperIsolation {
                 // not evidence that their historical expressions are unrelated.
                 old.key == unit.key || (old.key.hasPrefix(":") && old.key == String(unit.key.dropFirst(module.count))) ||
                     ((old.key.hasPrefix(module + ":") || old.key.hasPrefix(":")) && old.scope == unit.scope &&
-                    (["state", "type"].contains(unit.kind) && old.kind == "state" ||
+                    (["state", "storedInitializer", "type"].contains(unit.kind) && ["state", "storedInitializer"].contains(old.kind) ||
                      unit.kind == "type" && old.helperCallableName.map(SDKTestHelperSyntax.lifecycle.contains) == true))
             }
             for old in historical where old.kind == "function" {
@@ -730,7 +730,7 @@ enum PrivateTestHelperIsolation {
                    !units.contains(where: { $0.key == unit.key && $0.fingerprint == unit.fingerprint }) {
                     return "Unproven historical caller lifecycle implementation at " + unit.region.path + ":" + String(unit.region.startLine)
                 }
-                guard unit.kind == "state" else { continue }
+                guard ["state", "storedInitializer"].contains(unit.kind) else { continue }
                 guard let initialized = unit.helperStoredInitializer else {
                     return "Missing historical caller storage initializer evidence; refresh source proofs"
                 }

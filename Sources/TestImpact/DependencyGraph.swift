@@ -24,6 +24,10 @@ public struct FunctionNode: Codable, Sendable, Equatable {
     public var module: String
     public var name: String
     public var regions: [SourceRegion]
+    /// Exact physical SIL instruction lines, separate from the min/max regions
+    /// used for declaration binding. Initializers can be folded into a ctor
+    /// whose declaration starts outside the property's source range.
+    public var instructionSourceLines: [String: Set<Int>]? = nil
     /// Compiler-demangled nominal context, including the original module of an
     /// extended type. Nil is legacy/missing evidence; empty means unsupported.
     public var nominalTypeContext: String? = nil
@@ -132,6 +136,10 @@ public struct FunctionNode: Codable, Sendable, Equatable {
             guard let lhs, let rhs else { return nil }
             return lhs.union(rhs)
         }
+        if var lines = instructionSourceLines, let otherLines = other.instructionSourceLines {
+            lines.merge(otherLines) { $0.union($1) }
+            instructionSourceLines = lines
+        } else { instructionSourceLines = nil }
         compilerReferences = union(compilerReferences, other.compilerReferences)
         if genericDispatch != other.genericDispatch { genericDispatch = nil }
         fileOperandCallees = union(fileOperandCallees, other.fileOperandCallees)
