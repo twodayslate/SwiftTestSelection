@@ -7,8 +7,9 @@ import Foundation
 /// Unknown dylibs, image layouts and stripped registration symbols leave
 /// discovery open. A source import list cannot establish these facts.
 enum LinkedTestingRecords {
-    // Version 10 requires sealed link inputs and actual callers for runtime lookups.
-    static let inventoryVersion = 10
+    // Version 11 distinguishes passive UserDefaults instance implementations
+    // from metaclass/discovery hooks. Fresh linked-image capture is required.
+    static let inventoryVersion = 11
 
     struct Assertion: Hashable {
         let thunk: String
@@ -330,6 +331,17 @@ enum LinkedTestingRecords {
                   parent.count == 3, parent[1] == "0x0" else { return false }
             switch parent[2] {
             case "_OBJC_CLASS_$_NSObject", "_OBJC_CLASS_$__TtCs12_SwiftObject":
+                valid = true
+                return true
+            case "_OBJC_CLASS_$_NSUserDefaults":
+                // Foundation does not discover/instantiate UserDefaults
+                // subclasses by enumerating their instance methods. These
+                // implementations run only after an actual construction or
+                // receiver call, whose ordinary compiler/effect edges remain.
+                // This is a linked registration contract, not a storage or
+                // purity contract. Class methods (+initialize, standard, etc.)
+                // have already been refused above; categories, +load and image
+                // constructors are refused before reviewing any class record.
                 valid = true
                 return true
             case "_OBJC_CLASS_$_XCTestCase":

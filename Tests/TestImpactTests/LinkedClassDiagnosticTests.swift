@@ -18,7 +18,7 @@ func linkedDiscoveryReportsEveryUnsupportedClassWithoutAcceptingThem(extraClasse
     }
     final class PlainFixture: NSObject {}
     """ + (0..<extraClasses).map {
-        "\nfinal class ExtraFixture\($0): UserDefaults, @unchecked Sendable {}"
+        "\nfinal class ExtraFixture\($0): FileManager, @unchecked Sendable {}"
     }.joined()
     let file = root.appendingPathComponent("Classes.swift"), image = root.appendingPathComponent("Classes")
     try Data(source.utf8).write(to: file)
@@ -30,15 +30,14 @@ func linkedDiscoveryReportsEveryUnsupportedClassWithoutAcceptingThem(extraClasse
     #expect(inventory == nil)
     let report = messages.joined(separator: "\n")
     if extraClasses == 0 {
-        #expect(report.contains("PreferencesFixture"))
-        #expect(report.contains("_OBJC_CLASS_$_NSUserDefaults"))
+        #expect(!report.contains("PreferencesFixture"))
         #expect(report.contains("FilesFixture"))
         #expect(report.contains("_OBJC_CLASS_$_NSFileManager"))
         #expect(report.contains("HookFixture"))
         #expect(report.contains("discoveryHook"))
         #expect(!report.contains("failures omitted"))
     } else {
-        #expect(report.contains("6 further class failures omitted"))
+        #expect(report.contains("5 further class failures omitted"))
         #expect(report.count < 12_000)
     }
     #expect(!report.contains("PlainFixture"))
