@@ -30,11 +30,13 @@ import Testing
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let plugin = try macroPlugin(expansion: "func peer() {}", root: root)
+    let platform = try CommandRunner.run("xcrun", ["--sdk", "macosx", "--show-sdk-platform-path"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
     var imports: [String: [String]] = [:], fingerprints: [String: String] = [:], printing: [String: [String]] = [:]
     func compile(_ module: String, source: String) throws {
         try Data(source.utf8).write(to: root.appendingPathComponent(module + ".swift"))
         let command = try CommandRunner.run("env", ["TMPDIR=" + root.path, "xcrun", "swiftc", "-v", "-save-temps",
-            "-emit-module", "-explicit-module-build", "-module-name", module, "-I", root.path, "-load-plugin-executable", plugin,
+            "-emit-module", "-explicit-module-build", "-module-name", module, "-I", root.path,
+            "-F", platform + "/Developer/Library/Frameworks", "-I", platform + "/Developer/usr/lib", "-load-plugin-executable", plugin,
             module + ".swift", "-emit-module-path", module + ".swiftmodule"], at: root)
         let log = String(decoding: command.stderr + command.stdout, as: UTF8.self)
         let line = try #require(log.components(separatedBy: .newlines).first {
@@ -69,14 +71,26 @@ import Testing
     let declaration = #"@attached(peer, names: named(peer)) public macro MainActor() = #externalMacro(module: "ReviewMacros", type: "CaptureLine")"#
     try compile("ActorKit", source: declaration + "\n" + declaration.replacingOccurrences(of: "MainActor()", with: longName + "()"))
     try compile("Client", source: "import ActorKit\npublic struct ClientValue {}")
+    try compile("TestingClient", source: "import Testing\npublic struct ClientValue {}")
+    let compiler = URL(fileURLWithPath: try CommandRunner.run("xcrun", ["--find", "swiftc"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines))
+    let testingPlugin = compiler.deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("lib/swift/host/plugins/testing/libTestingMacros.dylib").resolvingSymlinksInPath()
+    fingerprints[testingPlugin.path] = try ArtifactFiles.digest(testingPlugin)
     try FileManager.default.removeItem(at: root.appendingPathComponent("ActorKit.swift"))
     let build = HelperBindingBuildEvidence(sourceInputs: "fixture", inputFiles: fingerprints, importedModules: imports,
         buildLogDigest: "log", buildSettingsDigest: "settings", productsDigest: "products")
     let sil = CapturedSIL(modules: [:], fingerprints: [:], diagnostics: [], moduleInterfaceCommands: printing, compiledSourcePaths: [])
-    let names = try CompilerMacroDeclarations.capture(modules: ["ActorKit", "Client"], sil: sil, build: build)
+    let names = try CompilerMacroDeclarations.capture(modules: ["ActorKit", "Client", "TestingClient"], sil: sil, build: build)
     #expect(try #require(names.namesByModule["ActorKit"]).contains("MainActor") == false)
     let clientNames = try #require(names.namesByModule["Client"])
     #expect(clientNames.isSuperset(of: ["MainActor", longName]))
+    var testingSource = SwiftSourceSnapshot.parse("import Testing", path: "TestingClient.swift", module: "TestingClient")
+    testingSource.usesUnmodeledMacroPlugin = false
+    #expect(names.authenticatesTestingSourceLocation(module: "TestingClient", source: testingSource))
+    // Origin proof alone does not remove the macro from conservative lookup.
+    #expect(names.unmodeledNames(module: "TestingClient", source: testingSource)?.contains("_sourceLocation") == true)
+    let restoredNames = try JSONDecoder().decode(CompilerMacroDeclarations.self, from: JSONEncoder().encode(names))
+    #expect(restoredNames.authenticatesTestingSourceLocation(module: "TestingClient", source: testingSource))
     try Data("changed".utf8).write(to: root.appendingPathComponent("ActorKit.swiftmodule"))
     let changed = try CompilerMacroDeclarations.capture(modules: ["Client"], sil: sil, build: build)
     #expect(changed.namesByModule["Client"] == nil)
@@ -158,4 +172,14 @@ import Testing
     #expect(oldProof.unmodeledNames(module: "UI", source: source) == all["UI"])
     let legacy = CompilerMacroDeclarations(buildInputs: "build", namesByModule: all)
     #expect(legacy.unmodeledNames(module: "UI", source: source) == all["UI"])
+}
+
+@Test func sdkSourceLocationOriginDoesNotGrantABlanketMacroExemption() {
+    let sdk = #"@freestanding(expression) public macro _sourceLocation() -> Testing.SourceLocation = #externalMacro(module: "TestingMacros", type: "SourceLocationMacro")"#
+    #expect(CompilerMacroDeclarations.names(in: sdk, excludingTestingPlugin: true) == ["_sourceLocation"])
+    #expect(CompilerMacroDeclarations.names(in: sdk, excludingTestingSourceLocation: true).isEmpty)
+    for foreign in [sdk.replacingOccurrences(of: "TestingMacros", with: "OtherMacros"),
+                    sdk.replacingOccurrences(of: "SourceLocationMacro", with: "OtherLocationMacro")] {
+        #expect(CompilerMacroDeclarations.names(in: sdk + "\n" + foreign, excludingTestingSourceLocation: true) == ["_sourceLocation"])
+    }
 }

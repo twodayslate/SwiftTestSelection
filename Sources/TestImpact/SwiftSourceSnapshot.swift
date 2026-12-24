@@ -290,7 +290,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Bump when parsing or supplemental syntax evidence changes; nil archives
     /// must be reparsed from Git rather than substituted for historical syntax.
     var indexedActor: IndexedActorLocations?
-    static let currentParserVersion = 85
+    static let currentParserVersion = 86
     /// Older snapshots can recover this inventory from Git while retaining their original parser version.
     var macroInputVersion: Int? = nil
     /// Ordinary module imports can only look up publicly visible Swift macros.
@@ -298,6 +298,8 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     var ordinaryMacroImports: Set<String>? = nil
     /// Attached attributes and freestanding macro sites, grouped by spelling.
     var attachedAttributeInputs: [String: [String]]? = nil
+    /// SDK SourceLocationMacro coordinates, usable only with sealed origin proof.
+    var testingSourceLocationInputs: [String]? = nil
     /// Set by the compiler capture. Git-only historical parses have no plugin inventory.
     var usesUnmodeledMacroPlugin: Bool? = nil
     var hasTestingMacroSites: Bool {
@@ -528,6 +530,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
         result.ownershipFileObservations = []
         result.macroInputVersion = AttachedMacroInputs.version
         result.attachedAttributeInputs = text.contains("@") || text.contains("#") ? AttachedMacroInputs.capture(tree, locations: locations, indexedMainActor: indexedMainActor) : [:]
+        result.testingSourceLocationInputs = AttachedMacroInputs.testingSourceLocationInputs(tree, locations: locations, path: path)
         if result.attachedAttributeInputs?.isEmpty == false && !tree.hasError {
             let imports = tree.tokens(viewMode: .sourceAccurate).compactMap { token -> ImportDeclSyntax? in
                 guard token.tokenKind == .keyword(.import) else { return nil }
