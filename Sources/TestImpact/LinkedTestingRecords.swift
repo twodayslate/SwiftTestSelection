@@ -7,7 +7,7 @@ import Foundation
 /// Unknown dylibs, image layouts and stripped registration symbols leave
 /// discovery open. A source import list cannot establish these facts.
 enum LinkedTestingRecords {
-    // Version 11 distinguishes passive UserDefaults instance implementations
+    // Version 11 distinguishes passive Foundation instance implementations
     // from metaclass/discovery hooks. Fresh linked-image capture is required.
     static let inventoryVersion = 11
 
@@ -178,7 +178,8 @@ enum LinkedTestingRecords {
             guard let data = try? Data(contentsOf: metadataDirectory.appendingPathComponent(file)),
                   let info = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
                   info["CFBundleExecutable"] as? String == image.lastPathComponent,
-                  !info.keys.contains(where: { $0 == "NSPrincipalClass" || $0.hasPrefix("NSPrincipalClass-") || $0.hasPrefix("NSPrincipalClass~") })
+                  !info.keys.contains(where: { $0 == "NSExtension" || $0.hasPrefix("NSExtension-") || $0.hasPrefix("NSExtension~") ||
+                      $0 == "NSPrincipalClass" || $0.hasPrefix("NSPrincipalClass-") || $0.hasPrefix("NSPrincipalClass~") })
             else { return nil }
         }
         return image
@@ -333,8 +334,8 @@ enum LinkedTestingRecords {
             case "_OBJC_CLASS_$_NSObject", "_OBJC_CLASS_$__TtCs12_SwiftObject":
                 valid = true
                 return true
-            case "_OBJC_CLASS_$_NSUserDefaults":
-                // Foundation does not discover/instantiate UserDefaults
+            case "_OBJC_CLASS_$_NSUserDefaults", "_OBJC_CLASS_$_NSFileManager", "_OBJC_CLASS_$_NSExtensionContext":
+                // Hostless Foundation discovery does not instantiate these
                 // subclasses by enumerating their instance methods. These
                 // implementations run only after an actual construction or
                 // receiver call, whose ordinary compiler/effect edges remain.
@@ -342,6 +343,8 @@ enum LinkedTestingRecords {
                 // purity contract. Class methods (+initialize, standard, etc.)
                 // have already been refused above; categories, +load and image
                 // constructors are refused before reviewing any class record.
+                // Test bundles with extension/principal-class entry points are
+                // excluded by executableWithoutPrincipalClass as well.
                 valid = true
                 return true
             case "_OBJC_CLASS_$_XCTestCase":

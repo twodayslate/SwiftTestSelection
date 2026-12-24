@@ -5,10 +5,10 @@ import Testing
 @testable import TestImpact
 
 /// Inspect real linked metadata and run the native Testing entry point in a
-/// separate process. Discovery must not construct a preferences subclass; an
+/// separate process. Discovery must not construct a passive SDK subclass; an
 /// actual consumer must still execute its effectful initializer.
-@Test(arguments: [false, true])
-func linkedPreferencesArePassiveOnlyWithoutMetaclassHooks(classHook: Bool) throws {
+@Test(arguments: ["UserDefaults", "FileManager", "NSExtensionContext"], [false, true])
+func linkedFoundationInstancesArePassiveOnlyWithoutMetaclassHooks(family: String, classHook: Bool) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("linked-preferences-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -29,12 +29,12 @@ func linkedPreferencesArePassiveOnlyWithoutMetaclassHooks(classHook: Bool) throw
     let text = """
     import Foundation
     import Testing
-    final class PreferencesFixture: UserDefaults, @unchecked Sendable {
+    final class PreferencesFixture: \(family), @unchecked Sendable {
         init?(ownedSuite: String) {
-            super.init(suiteName: ownedSuite)
+            \(family == "UserDefaults" ? "super.init(suiteName: ownedSuite)" : "super.init()")
             _ = FileManager.default.createFile(atPath: \(literal), contents: nil)
         }
-        override func data(forKey name: String) -> Data? { Data(name.utf8) }
+        \(family == "UserDefaults" ? "override " : "")func data(forKey name: String) -> Data? { Data(name.utf8) }
         \(classHook ? "@objc class func discoveryHook() {}" : "")
     }
     @Test func independent() {
@@ -60,7 +60,9 @@ func linkedPreferencesArePassiveOnlyWithoutMetaclassHooks(classHook: Bool) throw
         "-o", image.path], at: root)
     // The supported hostless image is an MH_BUNDLE. Execute a separately
     // linked entry point from the same native object to observe discovery.
-    let bundle = root.appendingPathComponent("Fixture.bundle")
+    let bundleDirectory = root.appendingPathComponent("Fixture.xctest")
+    try FileManager.default.createDirectory(at: bundleDirectory, withIntermediateDirectories: false)
+    let bundle = bundleDirectory.appendingPathComponent("Fixture")
     _ = try CommandRunner.run(compiler, [object.path, "-emit-library", "-Xlinker", "-bundle",
         "-L", libraries, "-F", frameworks, "-o", bundle.path], at: root)
     let layout = try query(["otool", "-l", bundle.path])
@@ -72,6 +74,22 @@ func linkedPreferencesArePassiveOnlyWithoutMetaclassHooks(classHook: Bool) throw
     } else {
         #expect(inventory?.records.count == 2, "\(failures)")
         #expect(failures.isEmpty)
+        // The passive metadata contract is not available to an extension host.
+        // Validate raw bundle metadata as well as the linked image itself.
+        let run = root.appendingPathComponent("Fixture.xctestrun")
+        try PropertyListSerialization.data(fromPropertyList: ["TestConfigurations": [["TestTargets": [[
+            "BlueprintName": "Fixture", "TestBundlePath": "__TESTROOT__/Fixture.xctest"
+        ]]]]], format: .binary, options: 0).write(to: run)
+        var info: [String: Any] = ["CFBundleExecutable": "Fixture", "CFBundlePackageType": "BNDL"]
+        func writeInfo() throws {
+            try PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0)
+                .write(to: bundleDirectory.appendingPathComponent("Info.plist"))
+        }
+        try writeInfo()
+        #expect(LinkedTestingRecords.capture(testRun: run, products: root)?["Fixture"]?.records.count == 2)
+        info["NSExtension"] = ["NSExtensionPrincipalClass": "Fixture.PreferencesFixture"]
+        try writeInfo()
+        #expect(LinkedTestingRecords.capture(testRun: run, products: root) == [:])
     }
     let parsed = try SILParser.parse(file: sil, module: "Fixture", sourceRoot: root)
     let initializer = try #require(parsed.functions.values.first { $0.name == "PreferencesFixture.init(ownedSuite:)" })
