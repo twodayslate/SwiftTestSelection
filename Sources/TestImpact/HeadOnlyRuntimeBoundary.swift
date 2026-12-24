@@ -202,7 +202,7 @@ extension TestRuntimeBoundary {
                 let next = after[key]!
                 if units.map(\.fingerprint).sorted() == next.map(\.fingerprint).sorted() { return true }
                 return !modules.contains(module) && units.count == 1 && next.count == 1 &&
-                    units[0].kind == "function" && next[0].kind == "function" &&
+                    units[0].isExecutableBody && next[0].isExecutableBody &&
                     units[0].headOnlyBodySupported == true && next[0].headOnlyBodySupported == true
             }) else { return prefix + "historical declarations or unsupported body changed: " + key }
         }

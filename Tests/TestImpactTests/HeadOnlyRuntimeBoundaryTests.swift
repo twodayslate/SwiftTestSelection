@@ -4,13 +4,16 @@ import Foundation
 import Testing
 @testable import TestImpact
 
-@Test func compiledHeadOnlyRuntimeBoundaryRequiresFullHistoricalEvidence() throws {
+@Test(arguments: [false, true])
+func compiledHeadOnlyRuntimeBoundaryRequiresFullHistoricalEvidence(storedInitializer: Bool) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let files = [
         "Core": "import Foundation\npublic func evaluate(_ body: () -> String) -> String { body() }\npublic func identifier() -> String { evaluate { UUID().uuidString } }",
-        "App": "public func label() -> String { \"before\" }",
+        "App": storedInitializer
+            ? "private final class Label { let value: String = \"before\" }\npublic func label() -> String { Label().value }"
+            : "public func label() -> String { \"before\" }",
         "CoreTests": "import XCTest\nimport Core\nfinal class CoreCase: XCTestCase { func testID() { XCTAssertFalse(identifier().isEmpty) } }",
         "Hosted": "import XCTest\nimport App\nfinal class AppCase: XCTestCase { func testLabel() { XCTAssertFalse(label().isEmpty) } }"
     ]

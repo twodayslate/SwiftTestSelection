@@ -239,6 +239,17 @@ archives preserve the metadata; older captures cannot supply it retroactively.
 Native controls distinguish two constructor consumers from an unrelated entry
 and reject a wide region whose actual instructions do not touch the initializer.
 
+An unchanged, declared hostless runtime boundary may also compose with a
+supported typed instance initializer edit outside its closed modules. The
+boundary previously accepted only function bodies and unnecessarily rejected
+that initializer despite its unchanged declaration identity. Both revisions
+must retain the complete declaration inventory and supported executable bodies;
+the closed modules, imports, hosts, compiler inputs and source identities retain
+their existing checks. The native boundary control exercises both edit kinds
+and rejects changed policies, closed-module bodies, macros, missing inputs and
+cross-boundary edges. This does not clear discovery or scope uncertainty, accept
+inferred/static/wrapped storage, or waive historical shared effects.
+
 Surviving helper bodies may also use compiler-authenticated Swift Testing
 `#expect` and `#require` expression macros. The same source comparison must leave
 the other declarations unchanged. Missing inventories, shadowed macros, foreign
