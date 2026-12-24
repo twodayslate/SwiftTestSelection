@@ -852,7 +852,11 @@ or individual tokens as `--xcodebuild-arg=-skipMacroValidation`.
 
 On macOS hosts where executable macros stall during CoreFoundation's user-encoding
 initialization, capture can explicitly restore only that setting before loading
-the original plugin. Set `IMPACT_CAPTURE_MACRO_TEXT_ENCODING=inherit` when
+the original plugin. Both executable plugin flags (`-load-plugin-executable`
+and standalone `-load-resolved-plugin`) use the same sealed launcher; resolved
+SDK library/server pairs retain their loading protocol and have both binaries
+sealed. Launchers explicitly target the macOS host even when Xcode's `SDKROOT`
+names an iOS Simulator SDK. Set `IMPACT_CAPTURE_MACRO_TEXT_ENCODING=inherit` when
 `__CF_USER_TEXT_ENCODING` contains the current user's hex triple, or set an
 explicit value such as `0x1f5:0x0:0x0` for UID 501. This is off by default and
 rejects a different UID. A native launcher forwards the plugin's arguments inside

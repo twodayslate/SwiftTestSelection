@@ -137,10 +137,17 @@ extension HelperBindingBuildEvidence {
 
 extension XcodeBuildArtifact {
     func verifyCapturedCompilerInputs() throws {
-        for (path, digest) in (macroLauncherFiles ?? [:]).sorted(by: { $0.key < $1.key }) {
+        var pluginInputs = compilerPluginFiles ?? [:]
+        for (path, digest) in macroLauncherFiles ?? [:] {
+            guard pluginInputs[path] == nil || pluginInputs[path] == digest else {
+                throw ImpactError("Conflicting captured compiler plugin input: " + path)
+            }
+            pluginInputs[path] = digest
+        }
+        for (path, digest) in pluginInputs.sorted(by: { $0.key < $1.key }) {
             guard PackageClangInputs.regular(path),
                   try ArtifactFiles.digest(URL(fileURLWithPath: path)) == digest else {
-                throw ImpactError("Captured macro launcher input changed or redirected: " + path)
+                throw ImpactError("Captured compiler plugin input changed or redirected: " + path)
             }
         }
         try helperBindingBuild?.verifyClangInputs()
