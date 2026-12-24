@@ -97,6 +97,15 @@ incomplete or stale contracts. Independently review expected test sets, then
 compare actual selections and fault-injected missing/extra dependencies. A green
 finite corpus establishes those cases, not a universal correctness guarantee.
 
+Scope, discovery and runtime-helper reviews can compose with captured Markdown
+exclusions. The policy must be identical at both revisions, the capture must
+identify each document as outside build inputs, and no target may own it as a
+source. Uncaptured documents, changed policies, compiled Markdown, resources,
+other source edits and stale exports still reject the single-body review. This
+composition does not remove explicit file-reader dependencies or prove any
+additional runtime callback. In particular, accepting the surrounding Git
+comparison does not make the consumer's stateful scope implementation supported.
+
 This change supplies the exact-set gate. It does not yet add the missing consumer
 runtime contracts or declare the consumer's map complete. No timing or universal
 accuracy claim follows from a passing gate.

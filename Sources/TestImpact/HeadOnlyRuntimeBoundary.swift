@@ -24,6 +24,18 @@ struct HeadOnlyRuntimeSourceEvidence {
     var omittedTreeChanges = Set<String>()
     var failure: String? { validationFailure(ignoringDocumentation: []) }
 
+    /// The build audit, unchanged policy and source ownership must agree. A
+    /// Markdown suffix alone cannot exempt a compiled or external build input.
+    static func reviewedDocumentation(captured: [String], current: UIFeatureMappings?,
+                                      historical: UIFeatureMappings?, owned: Set<String>) -> Set<String> {
+        guard let current, let historical,
+              current.ignoredDocumentation == historical.ignoredDocumentation else { return [] }
+        return Set(captured.filter { path in
+            path.hasSuffix(".md") && !owned.contains(path) &&
+                current.ignoredDocumentation?.contains { UIFeatureMappings.matches(path, pattern: $0) } == true
+        })
+    }
+
     struct MembershipChanges {
         let added: Set<String>
         let deleted: Set<String>
@@ -140,11 +152,9 @@ extension TestRuntimeBoundary {
         // selection scope. A suffix or the caller's ignored-path list alone is
         // insufficient: the capture must prove the file is not a build input.
         let owned = Set(current.targets.flatMap(\.sourceFiles))
-        let unchangedPolicy = current.mappings?.ignoredDocumentation == source.mappings?.ignoredDocumentation
-        let documentation = Set(artifact.headOnlyBuildEvidence?.documentation ?? []).filter { path in
-            unchangedPolicy && path.hasSuffix(".md") && !owned.contains(path) &&
-                current.mappings?.ignoredDocumentation?.contains { UIFeatureMappings.matches(path, pattern: $0) } == true
-        }
+        let documentation = HeadOnlyRuntimeSourceEvidence.reviewedDocumentation(
+            captured: artifact.headOnlyBuildEvidence?.documentation ?? [],
+            current: current.mappings, historical: source.mappings, owned: owned)
         let confirmed = current.confirmedManifestSources(comparedWith: source.base)
         if let failure = evidence.validationFailure(ignoringDocumentation: documentation, confirmedSources: confirmed) { return prefix + failure }
         guard source.diagnostics.isEmpty, source.unownedBaseSources.isEmpty else {
