@@ -100,6 +100,14 @@ must be reported rather than removed. Missing declarations must prevent claiming
 exact selection. A shared lifecycle change with genuine paths to every UI entry
 correctly requires every one of those entries.
 
+Linked class failures now identify each unsupported class and its superclass or
+metaclass implementation hooks, rather than stopping at a generic first failure.
+The diagnostic includes at most 32 class failures with an explicit omitted count.
+All existing acceptance checks remain in place: reporting a Foundation subclass
+does not authorize its registration, construction, callbacks or state effects.
+Keep a fresh `runtime-audit` with the consumer capture before deleting its sealed
+inputs so the actual remaining contracts can be reviewed from that evidence.
+
 The acceptance corpus must include isolated test-body and helper edits, shared
 lifecycle edits, cross-feature production changes, fixture/resource changes,
 source readers, stale bases, mixed documentation changes, empty comparisons and

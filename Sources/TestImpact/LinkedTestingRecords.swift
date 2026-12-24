@@ -251,8 +251,13 @@ enum LinkedTestingRecords {
         var inventory = Inventory()
         if classCount > 0 {
             problem = "Unverified Objective-C discovery classes or hooks"
-            guard let metadata = try? CommandRunner.run("xcrun", ["otool", "-ov", image.path], at: directory).text,
-                  verifiedClasses(in: metadata, count: classCount, plainCases: plainCases, inventory: &inventory) else { return nil }
+            guard let metadata = try? CommandRunner.run("xcrun", ["otool", "-ov", image.path], at: directory).text else { return nil }
+            let review = verifiedClasses(in: metadata, count: classCount, plainCases: plainCases, inventory: &inventory)
+            guard review.valid else {
+                problem += ": " + review.failures.prefix(32).joined(separator: "; ")
+                if review.failures.count > 32 { problem += "; \(review.failures.count - 32) further class failures omitted" }
+                return nil
+            }
         }
         let sections = fields.indices.filter { fields[$0] == ["sectname", "__swift5_tests"] }
         if sections.isEmpty { completed = true; return inventory }
@@ -277,14 +282,15 @@ enum LinkedTestingRecords {
 
     // XCTest calls class hooks and constructs case instances while discovering suites.
     // Inspect every linked class, including archive members without project sources.
-    private static func verifiedClasses(in metadata: String, count: UInt64, plainCases: [XCTestDiscoveryCase], inventory: inout Inventory) -> Bool {
+    private static func verifiedClasses(in metadata: String, count: UInt64, plainCases: [XCTestDiscoveryCase], inventory: inout Inventory)
+        -> (valid: Bool, failures: [String]) {
         let sections = metadata.components(separatedBy: "\nContents of ").filter {
             $0.prefix(while: { $0 != "\n" }).hasSuffix(",__objc_classlist) section")
         }
-        guard sections.count == 1 else { return false }
+        guard sections.count == 1 else { return (false, ["Missing or ambiguous class-list metadata"]) }
         let lines = sections[0].split(separator: "\n").dropFirst()
         let classes = lines.split(whereSeparator: { $0.first?.isHexDigit == true })
-        guard classes.count == count else { return false }
+        guard classes.count == count else { return (false, ["Class-list extent does not match its linked records"]) }
         let evidence = Dictionary(grouping: plainCases, by: \.qualifiedName)
         let symbols = lines.compactMap { line -> String? in
             let fields = line.split(whereSeparator: \.isWhitespace)
@@ -293,22 +299,43 @@ enum LinkedTestingRecords {
                   (fields.first == "imp" && symbol.hasPrefix("_$s")) else { return nil }
             return String(symbol)
         }
-        let names = evidence.isEmpty ? [:] : SILOwnership.demangledNames(Set(symbols).sorted())
-        return classes.allSatisfy { record in
+        let names = SILOwnership.demangledNames(Set(symbols).sorted())
+        var failures: [String] = []
+        // Visit every record before aggregating. A short-circuiting allSatisfy
+        // hid the next unsupported class until another expensive app capture.
+        let accepted = classes.enumerated().map { offset, record -> Bool in
+            let fields = record.map { $0.split(whereSeparator: \.isWhitespace) }
+            let symbol = fields.first(where: { $0.first == "name" && $0.count == 3 })?.last.map(String.init)
+            let identity = symbol.map { names[$0] ?? $0 } ?? "class record \(offset + 1)"
+            var valid = false, reason = "Malformed class or metaclass metadata"
+            defer { if !valid { failures.append(identity + ": " + reason) } }
             let sides = record.split(separator: "Meta Class")
             guard sides.count == 2 else { return false }
             let metaclass = sides[1].map { $0.split(whereSeparator: \.isWhitespace) }
+            reason = "Unverified metaclass methods"
+            if let methods = metaclass.firstIndex(where: { $0.first == "baseMethods" }) {
+                // Relative method names may remain selector-reference addresses
+                // in otool output. The linked implementation symbol still
+                // identifies the hook without interpreting that address as text.
+                let hooks = metaclass[methods...].filter { $0.first == "imp" && $0.count > 2 }.compactMap {
+                    $0.last.map { names[String($0)] ?? String($0) }
+                }
+                if !hooks.isEmpty { reason += " (" + hooks.joined(separator: ", ") + ")" }
+            }
             guard metaclass.filter({ $0.first == "baseMethods" }) == [["baseMethods", "0x0"]] else { return false }
 
             let instance = sides[0].map { $0.split(whereSeparator: \.isWhitespace) }
+            reason = "Missing or unresolved superclass identity"
             guard let parent = instance.first(where: { $0.first == "superclass" }),
                   parent.count == 3, parent[1] == "0x0" else { return false }
             switch parent[2] {
             case "_OBJC_CLASS_$_NSObject", "_OBJC_CLASS_$__TtCs12_SwiftObject":
+                valid = true
                 return true
             case "_OBJC_CLASS_$_XCTestCase":
                 // Even a synthesized init can run arbitrary stored-property initializers.
                 // Only accept a linked Swift case whose source proves default construction.
+                reason = "Missing verified XCTest construction or assertion evidence"
                 let header = instance.prefix { $0.first != "baseMethods" }
                 guard let name = header.first(where: { $0.first == "name" }), name.count == 3,
                       instance.contains(["ivars", "0x0"]) else { return false }
@@ -319,11 +346,14 @@ enum LinkedTestingRecords {
                       let assertions = source.linkedAssertions(in: instance[methods..<end], names: names) else { return false }
                 inventory.cases.insert(source)
                 inventory.assertions.formUnion(assertions)
+                valid = true
                 return true
             default:
+                reason = "Unsupported superclass " + parent[2]
                 return false
             }
         }
+        return (accepted.allSatisfy { $0 }, failures)
     }
 
     private static func hexField(_ fields: [Substring], name: Substring) -> UInt64? {
