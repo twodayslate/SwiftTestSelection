@@ -5,7 +5,8 @@ import Foundation
 extension SwiftTestingRuntimeProof {
     /// Intraprocedural continuation ownership, separate from callback effects.
     /// Every reachable normal/error exit consumes the borrowed input once.
-    /// No alias, storage, capture, loop, repeated call or skipped exit is accepted.
+    /// Only a compiler noescape Sendable conversion may alias the input.
+    /// Storage, capture, loops, repeated calls and skipped exits stay unsupported.
     struct ScopeFlow: Codable, Equatable, Sendable {
         var version = 1
         var parameter: Int
@@ -14,15 +15,16 @@ extension SwiftTestingRuntimeProof {
     }
 
     static func scopeFlow(_ rawLines: [String]) -> ScopeFlow? {
-        guard rawLines.first?.contains("@noescape @Sendable @async @callee_guaranteed () -> @error any Error") == true else { return nil }
+        let callbackType = #"@noescape (?:@Sendable )?@async @callee_guaranteed \(\) -> @error any Error"#
+        guard rawLines.first?.range(of: callbackType, options: .regularExpression) != nil else { return nil }
         let lines = rawLines.map {
             $0.components(separatedBy: ", loc ")[0].components(separatedBy: ", scope ")[0]
                 .components(separatedBy: " // ")[0].trimmingCharacters(in: .whitespaces)
         }.filter { !$0.isEmpty && !$0.hasPrefix("//") }
-        guard let header = lines.first, header.contains("@noescape @Sendable @async @callee_guaranteed () -> @error any Error"), !header.contains("@inout "),
+        guard let header = lines.first, !header.contains("@inout "),
               let entry = lines.first(where: { $0.hasPrefix("bb0(") }) else { return nil }
         let parameters = try! NSRegularExpression(pattern: #"(%\d+) : (?:@closureCapture )?\$"#)
-        let callback = try! NSRegularExpression(pattern: #"(%\d+) : (?:@closureCapture )?\$@noescape @Sendable @async @callee_guaranteed \(\) -> @error any Error"#)
+        let callback = try! NSRegularExpression(pattern: #"(%\d+) : (?:@closureCapture )?\$("# + callbackType + ")")
         func groups(_ expression: NSRegularExpression, _ text: String) -> [[String]] {
             expression.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
                 (1..<match.numberOfRanges).map { (text as NSString).substring(with: match.range(at: $0)) }
@@ -31,6 +33,7 @@ extension SwiftTestingRuntimeProof {
         let inputs = groups(callback, entry)
         guard inputs.count == 1 else { return nil }
         let input = inputs[0][0]
+        var borrowed = [input: inputs[0][1]]
         let ids = groups(parameters, entry).map { $0[0] }
         guard let position = ids.firstIndex(of: input) else { return nil }
         let values = try! NSRegularExpression(pattern: #"%\d+"#)
@@ -51,15 +54,30 @@ extension SwiftTestingRuntimeProof {
             let rhs = line.range(of: " = ").map { String(line[$0.upperBound...]) } ?? line
             let op = String(rhs.prefix { $0 != " " })
             let usesInput = values.matches(in: rhs, range: NSRange(rhs.startIndex..., in: rhs)).contains {
-                (rhs as NSString).substring(with: $0.range) == input
+                borrowed[(rhs as NSString).substring(with: $0.range)] != nil
+            }
+            if usesInput, op == "convert_function" {
+                // Swift's TestScoping witness can drop Sendable to call a
+                // non-Sendable implementation. Both sides must retain the
+                // exact borrowed async/throwing signature; no actor, escape,
+                // result, parameter or error conversion is authorized here.
+                guard let converted = Pattern.groups(#"^(%\d+) = convert_function (%\d+)(?: : \$(.*))? to \$(.*)$"#, in: line),
+                      let original = borrowed[converted[1]],
+                      converted[2].isEmpty || converted[2] == original,
+                      converted[3].range(of: "^" + callbackType + "$", options: .regularExpression) != nil,
+                      original.replacingOccurrences(of: "@Sendable ", with: "") ==
+                        converted[3].replacingOccurrences(of: "@Sendable ", with: ""),
+                      borrowed[converted[0]] == nil else { return nil }
+                borrowed[converted[0]] = converted[3]
+                continue
             }
             if let fields = Pattern.groups(call, in: rhs) {
                 let args = fields[1].isEmpty ? [] : fields[1].components(separatedBy: ", ")
                 if usesInput {
-                    if fields[0] == input { guard args.isEmpty else { return nil } }
+                    if borrowed[fields[0]] != nil { guard args.isEmpty else { return nil } }
                     else {
-                        guard let target = references[fields[0]], args.filter({ $0 == input }).count == 1,
-                              let index = args.firstIndex(of: input), forwards[target].map({ $0 == index }) ?? true else { return nil }
+                        guard let target = references[fields[0]], args.filter({ borrowed[$0] != nil }).count == 1,
+                              let index = args.firstIndex(where: { borrowed[$0] != nil }), forwards[target].map({ $0 == index }) ?? true else { return nil }
                         forwards[target] = index
                     }
                     blocks[current]!.calls += 1
