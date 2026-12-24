@@ -158,6 +158,7 @@ enum SwiftTestingDiscoveryRoots {
                 graph.swiftTestingSuiteWitnesses?[symbol, default: []].formUnion(candidates)
             } else {
                 graph.functions[symbol]?.dependencies.formUnion(candidates)
+                graph.functions[symbol]?.independentDependencies?.formUnion(candidates)
             }
         }
     }

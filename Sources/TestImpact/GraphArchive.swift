@@ -33,6 +33,9 @@ public enum GraphArchive {
         var modeledDiscoveryBodies: Set<Int>?
         var nominalTypeContexts: [String: String]?
         var instructionSourceLines: [String: [String: Set<Int>]]?
+        var independentDependencies: [String: Set<String>]?
+        var branchReferences: [String: SILBranchReferences.Body]?
+        var processEnvironment: [String: SILProcessEnvironment.Evidence]?
         /// Optional for archives written before factory-effect evidence existed.
         var testVTableEntries: [String: Set<String>]?
         var swiftTestingEntryRoots: [String: [Int]]?
@@ -103,6 +106,9 @@ public enum GraphArchive {
             modeledDiscoveryBodies = Set(graph.functions.values.filter { $0.hasModeledDiscoveryInstructions == true }.map { ids[$0.id]! })
             nominalTypeContexts = graph.functions.compactMapValues(\.nominalTypeContext)
             instructionSourceLines = graph.functions.compactMapValues(\.instructionSourceLines)
+            independentDependencies = graph.functions.compactMapValues(\.independentDependencies)
+            branchReferences = graph.functions.compactMapValues(\.branchReferences)
+            processEnvironment = graph.functions.compactMapValues(\.processEnvironment)
             testVTableEntries = graph.testVTableEntries
             swiftTestingProcessInventoryVersion = graph.swiftTestingProcessInventoryVersion
             swiftTestingProcessFailures = graph.swiftTestingProcessFailures
@@ -221,6 +227,9 @@ public enum GraphArchive {
                 if modeledDiscoveryBodies?.contains(row[0]) == true { node.hasModeledDiscoveryInstructions = true }
                 node.nominalTypeContext = nominalTypeContexts?[node.id]
                 node.instructionSourceLines = instructionSourceLines?[node.id]
+                node.independentDependencies = independentDependencies?[node.id]
+                node.branchReferences = branchReferences?[node.id]
+                node.processEnvironment = processEnvironment?[node.id]
                 node.swiftTestingFormattingRequirements = swiftTestingFormattingRequirements?[node.id]
                 node.swiftTestingDiscoveryReferences = swiftTestingDiscoveryReferences?[node.id]
                 node.swiftTestingTraitProducers = swiftTestingTraitProducers?[node.id]

@@ -12,7 +12,7 @@ enum CompilerMacroInputs {
     static func annotate(_ sources: inout [String: SwiftSourceSnapshot], invocations: [String: [String]], root: URL, freshDerived: URL? = nil) {
         let candidates = sources.keys.filter { key in
             guard let file = sources[key] else { return false }
-            return file.attachedAttributeInputs?.isEmpty == false || file.units.contains(where: \.hasFileBindingCandidates)
+            return file.attachedAttributeInputs?.isEmpty == false || file.units.contains(where: \.hasFileBindingCandidates) || file.environmentInputSites?.isEmpty == false || file.launchOperationSites?.isEmpty == false
         }
         guard !candidates.isEmpty else { return }
         var byModule: [String: [String: String]] = [:]
@@ -26,6 +26,8 @@ enum CompilerMacroInputs {
             sources[key]?.indexedArrayAppendSites = nil
             sources[key]?.indexedArrayTypeSites = nil
             sources[key]?.indexedFileInitializers = nil
+            sources[key]?.indexedEnvironmentInputs = nil
+            sources[key]?.indexedLaunchOperations = nil
         }
         var binaryInputs: [String: Bool] = [:]
         lazy var activeCompiler = (try? CommandRunner.run("xcrun", ["--find", "swiftc"], at: root))?.text
@@ -45,6 +47,14 @@ enum CompilerMacroInputs {
                 let file = URL(fileURLWithPath: path)
                 guard let key = files[file.resolvingSymlinksInPath().path], let snapshot = sources[key] else { continue }
                 if let store = freshStore, let unit = output["index-unit-output-path"] ?? output["object"] {
+                    if let inputs = snapshot.environmentInputSites, !inputs.isEmpty {
+                        sources[key]?.indexedEnvironmentInputs = IndexedReferences.inventories(at: Set(inputs.keys), file: file, module: module,
+                            compiler: URL(fileURLWithPath: compiler), store: store, output: unit)
+                    }
+                    if let launches = snapshot.launchOperationSites, !launches.isEmpty {
+                        sources[key]?.indexedLaunchOperations = IndexedReferences.inventories(at: Set(launches.keys), file: file, module: module,
+                            compiler: URL(fileURLWithPath: compiler), store: store, output: unit)
+                    }
                     let initializers = Set(snapshot.units.compactMap(\.fileObservationInitializerSites).flatMap { $0 })
                     if !initializers.isEmpty {
                         let bindings = IndexedReferences.resolved(at: initializers, file: file, module: module,
