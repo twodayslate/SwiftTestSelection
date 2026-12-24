@@ -7,16 +7,22 @@ import Testing
 /// Real Git comparisons and native object/SIL/index records, with explicit
 /// build/process seal doubles. The separate Xcode fixture validates capture
 /// creation; this test never authorizes production execution.
-@Test func compiledLaunchReviewBindsEachEntryAndRejectsStaleEvidence() throws {
+@Test(arguments: ["", "_ = setenv(\"MODE\", \"notes\", 1)", "_ = unsetenv(\"MODE\")",
+                  "_ = getenv(\"MODE\")", "_ = putenv(strdup(\"MODE=notes\"))"])
+func compiledLaunchReviewBindsEachEntryAndRejectsStaleEvidence(environmentAccess: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("launch-review-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("Fixtures/LaunchEnvironment")
     let input = "Input.swift", settings = "Settings.swift", ui = "Journeys.swift"
-    let texts = try [input: String(contentsOf: fixtures.appendingPathComponent("Launch.swift"), encoding: .utf8),
+    var texts = try [input: String(contentsOf: fixtures.appendingPathComponent("Launch.swift"), encoding: .utf8),
                      settings: String(contentsOf: fixtures.appendingPathComponent("Settings.swift"), encoding: .utf8),
                      ui: String(contentsOf: fixtures.appendingPathComponent("Journeys.swift"), encoding: .utf8)]
+    if !environmentAccess.isEmpty {
+        texts[input] = try #require(texts[input]).replacingOccurrences(of: "fixtureText() -> String {",
+            with: "fixtureText() -> String {\n    " + environmentAccess)
+    }
     for (path, text) in texts { try Data(text.utf8).write(to: root.appendingPathComponent(path)) }
     func git(_ arguments: [String]) throws -> String {
         try CommandRunner.run("git", arguments, at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -103,12 +109,18 @@ import Testing
     }
     let result = review(current), prefix = "CheckoutUITests/Journeys/"
     let decision = try #require(result.decisions.first)
+    if !environmentAccess.isEmpty {
+        #expect(decision.status == "unproven", "\(decision)")
+        #expect(decision.reason.contains("mutable C environment storage"), "\(decision)")
+        #expect(result.contexts.isEmpty)
+        return
+    }
     #expect(decision.status == "validated", "\(decision)")
     #expect(decision.valuesByTest == [prefix + "notes()": ["notes"], prefix + "settings()": ["settings"],
                                     prefix + "relaunch()": ["notes", "settings"]], "\(decision)")
     #expect(Set(decision.unprovenTests.keys) == [prefix + "unknown()"])
     #expect(Set(result.contexts.keys) == Set(decision.valuesByTest.keys))
-    for failure in ["legacyIndex", "SDKShadow", "missingProcess", "missingModule", "stalePin", "changedPolicy", "incompleteGraph", "buildDiagnostic"] {
+    for failure in ["legacyIndex", "SDKShadow", "missingProcess", "missingModule", "stalePin", "changedPolicy", "incompleteGraph", "buildDiagnostic", "missingCompilerReferences", "globalEnvironment"] {
         var candidate = current
         switch failure {
         case "legacyIndex": candidate.sources["App:" + input]?.indexedEnvironmentInputs = nil
@@ -121,6 +133,10 @@ import Testing
         case "changedPolicy": candidate.mappings?.launchEnvironmentRules?[0].key = "OTHER"
         case "incompleteGraph": candidate.dependencies?.diagnostics = ["Incomplete compiler capture"]
         case "buildDiagnostic": candidate.diagnostics = ["Unknown build input"]
+        case "missingCompilerReferences", "globalEnvironment":
+            let function = try #require(candidate.dependencies?.functions.values.first { $0.module == "App" && $0.name == "fixtureText()" })
+            if failure == "missingCompilerReferences" { candidate.dependencies?.functions[function.id]?.compilerReferences = nil }
+            else { candidate.dependencies?.functions[function.id]?.stateAccesses?.insert("global:environ") }
         default: Issue.record("Unknown control")
         }
         let refusal = review(candidate)

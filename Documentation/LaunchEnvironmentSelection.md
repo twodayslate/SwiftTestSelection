@@ -24,6 +24,11 @@ the actual explicit launches in each native Swift Testing entry:
 
 The declaration must be the complete native source shape
 `enum Configuration { static let mode = ProcessInfo.processInfo.environment["MODE"] }`.
+
+Captured native C access to mutable environment storage (`setenv`, `putenv`,
+`unsetenv`, `getenv` and related entry points) prevents input narrowing. A
+`static let` does not prevent a mutation before its first lookup. The check
+includes imported C thunks and retains independent startup/runtime uncertainty.
 Other enum members are allowed. The tool matches the initializer and addressor
 against their complete captured SIL bodies and exact global identity. Fresh
 primary-file compiler index evidence must bind the lookup to Foundation's SDK

@@ -127,6 +127,26 @@ struct LaunchEnvironmentReview {
         guard current.sources.values.allSatisfy({ snapshot in
             snapshot.ownershipTypeBindings?["ProcessInfo"] == nil && snapshot.typeAliases?.contains("ProcessInfo") == false
         }) else { throw ImpactError("Unverified or shadowed ProcessInfo type identity") }
+        // A let freezes the first lookup, not the inherited process environment
+        // before initialization. Reject native access to its mutable C storage
+        // anywhere in the captured application process, including helpers which
+        // are not reachable from the selected fixture branch. getenv exposes a
+        // writable pointer too. Unknown startup/dynamic effects retain their
+        // independent runtime fallback; this check does not close that boundary.
+        let environmentStorage: Set<String> = ["setenv", "putenv", "unsetenv", "clearenv",
+            "getenv", "secure_getenv", "_NSGetEnviron", "environ"]
+        func environmentReference(_ symbol: String) -> Bool {
+            let symbol = symbol.hasPrefix("global:") ? String(symbol.dropFirst("global:".count)) : symbol
+            return environmentStorage.contains(symbol) || environmentStorage.contains { name in
+                // The native compiler may reference the imported C thunk rather
+                // than its underlying C symbol. The length is part of the name.
+                symbol.hasPrefix("$sSo\(name.utf8.count)" + name)
+            }
+        }
+        guard graph.functions.values.filter({ applicationModules.contains($0.module) && $0.hasProjectRuntimeContext }).allSatisfy({ node in
+            guard let refs = node.compilerReferences, let state = node.stateAccesses else { return false }
+            return !refs.contains(where: environmentReference) && !state.contains(where: environmentReference)
+        }) else { throw ImpactError("Application process can access mutable C environment storage") }
         let candidates = SILProcessEnvironment.addressors(key: rule.key, module: module, source: rule.source, graph: graph).filter {
             graph.functions[$0]?.name == rule.declaration + ".unsafeMutableAddressor"
         }
