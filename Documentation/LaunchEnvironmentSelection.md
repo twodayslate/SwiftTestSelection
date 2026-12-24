@@ -65,11 +65,23 @@ Run the real Xcode fixture with an independently owned Simulator destination:
 python3 Scripts/xcode_launch_inputs_test.py \
   --tool .build/debug/swift-test-impact \
   --destination 'platform=iOS Simulator,id=<owned UUID>' \
-  --output /tmp/launch-inputs.json
+  --output /tmp/launch-inputs.json --execute
 ```
 
 It captures one head with build-time SIL and no base build or compiler replay.
 The checks distinguish feature-path precision from retained independent
-fallbacks. This fixture does not execute the selected tests or establish app-wide
-exactness. The complete consumer acceptance corpus and retained-product checks
-remain necessary.
+fallbacks. `--execute` runs `verify-build` before and after retained execution,
+uses `test-without-building`, and requires every selected native leaf to pass
+with no missing, extra or skipped methods. Without that flag, it only analyzes
+the captured products. An existing `--work` directory can reuse its captured
+head, subject to the same verification; native result bundles are never overwritten.
+The complete consumer acceptance corpus remains necessary for app-wide exactness.
+
+The December 24 release-tool fixture captured one head, three modules and five
+native entries, with no base build or compiler replay. The guarded feature kept
+the settings entry, the settings/notes relaunch and the unknown-input entry;
+the notes-only entry was excluded from that feature path. Independent fallbacks
+still selected all five entries. Retained-product verification passed, and all
+four UI methods and the independent unit method executed and passed. This
+demonstrates the supported feature-path reduction and build reuse, not a smaller
+complete suite or an end-to-end CI saving.
