@@ -75,7 +75,17 @@ establish that either set is exact.
 
 Its actual `IsolatedCloudPersistence` trait uses a custom scope provider, a
 UUID directory, TaskLocal storage, a preferences factory, file-backed writers and
-deferred cleanup. The compiler now verifies its case-only identity scope provider. The separate
+deferred cleanup. The compiler now verifies its case-only identity scope provider.
+Optional TaskLocal initialization also retains a nested nominal owner such as
+`CloudUploadOutbox.StorageScope` and authenticates that complete type against the
+compiler's mangled declaration. Separate whole-body contracts cover address-only
+and loadable `Optional.none` initialization. A leaf-name match, changed constructor,
+mutable key, additional effect or missing type authentication cannot reuse that
+proof. Six native controls cover nested structs, actors and enums with loadable
+and opaque payloads, plus archive round trips and rejection mutations. This proves
+nil initialization only; it does not construct, isolate or grant an effect contract
+to a live payload or its later callback.
+The separate
 reviewed-storage contract still covers a narrower storage implementation. UI session cleanup also includes asynchronous predicates and
 application launches. Their dependencies must be modeled explicitly without
 asserting that process termination erases persistent data. Linked startup and
