@@ -226,6 +226,8 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
     }
     let conversion = "%1 = convert_function %0 : $" + source + " to $" + target
     #expect(SwiftTestingRuntimeProof.scopeFlow(body(conversion: conversion))?.modeledOperations == true)
+    let wrongInput = body(conversion: conversion).map { $0.replacingOccurrences(of: "any Error", with: "any ErrorPayload") }
+    #expect(SwiftTestingRuntimeProof.scopeFlow(wrongInput) == nil)
     for replacement in [target.replacingOccurrences(of: "@noescape ", with: ""),
                         "@MainActor " + target,
                         target.replacingOccurrences(of: "()", with: "(Int)"),

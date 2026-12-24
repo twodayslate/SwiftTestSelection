@@ -24,7 +24,7 @@ extension SwiftTestingRuntimeProof {
         guard let header = lines.first, !header.contains("@inout "),
               let entry = lines.first(where: { $0.hasPrefix("bb0(") }) else { return nil }
         let parameters = try! NSRegularExpression(pattern: #"(%\d+) : (?:@closureCapture )?\$"#)
-        let callback = try! NSRegularExpression(pattern: #"(%\d+) : (?:@closureCapture )?\$("# + callbackType + ")")
+        let callback = try! NSRegularExpression(pattern: #"(%\d+) : (?:@closureCapture )?\$("# + callbackType + #")(?=, %\d+ :|\):)"#)
         func groups(_ expression: NSRegularExpression, _ text: String) -> [[String]] {
             expression.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
                 (1..<match.numberOfRanges).map { (text as NSString).substring(with: match.range(at: $0)) }
