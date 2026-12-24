@@ -150,7 +150,7 @@ enum SILBranchReferences {
                         terminated = true; continue
                     }
                     if line.hasPrefix("switch_enum_addr ") || line.hasPrefix("switch_enum ") {
-                        guard switchOptional(line, state: state) else { return nil }
+                        guard switchEnum(line, state: state) else { return nil }
                         terminated = true; continue
                     }
                     if line.hasPrefix("return ") || line.hasPrefix("throw ") || line == "unreachable" {
@@ -197,11 +197,31 @@ enum SILBranchReferences {
             guard ids.allSatisfy({ $0.range(of: #"^%[0-9]+$"#, options: .regularExpression) != nil }) else { return nil }
             return (fields[0], ids.map { state.values[$0] ?? .unknown })
         }
-        func switchOptional(_ line: String, state: State) -> Bool {
+        func switchEnum(_ line: String, state: State) -> Bool {
             guard let fields = Pattern.groups(#"^switch_enum(_addr)? (%[0-9]+), (.*)$"#, in: line) else { return false }
             let operand = fields[0].isEmpty ? state.values[fields[1]] ?? .unknown : load(fields[1], state: state)
             let cases = fields[2].components(separatedBy: ", ")
-            guard cases.count == 2 else { return false }
+            // An unrelated enum switch does not make the whole function
+            // uninterpretable. Visit every compiled successor with unknown
+            // payloads. Never use an Optional fact to prune another nominal
+            // enum, a partial case inventory or a default branch.
+            let optionalCases = cases.compactMap {
+                Pattern.groups(#"^case #Optional\.(some|none)!enumelt: (bb[0-9]+)$"#, in: $0)
+            }
+            guard cases.count == 2, optionalCases.count == 2,
+                  Set(optionalCases.map { $0[0] }) == ["some", "none"] else {
+                guard !cases.isEmpty else { return false }
+                var seen = Set<String>()
+                for entry in cases {
+                    let branch = Pattern.groups(#"^case (#[^ ,]+!enumelt): (bb[0-9]+)$"#, in: entry) ??
+                        Pattern.groups(#"^(default) (bb[0-9]+)$"#, in: entry)
+                    guard let branch, seen.insert(branch[0]).inserted,
+                          let destination = blocks[branch[1]],
+                          enqueue(branch[1], arguments: Array(repeating: .unknown, count: destination.parameters.count),
+                                  from: state) else { return false }
+                }
+                return true
+            }
             var seen = Set<String>()
             for entry in cases {
                 guard let branch = Pattern.groups(#"^case #Optional\.(some|none)!enumelt: (bb[0-9]+)$"#, in: entry),

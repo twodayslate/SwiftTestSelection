@@ -4,6 +4,70 @@ import Foundation
 import Testing
 @testable import TestImpact
 
+@Test func compiledUnrelatedEnumSwitchPreservesAllPayloadPaths() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("enum-reference-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = root.appendingPathComponent("Fixture.swift"), sil = root.appendingPathComponent("Fixture.sil")
+    try """
+    enum Choice { case text(String), empty }
+    @_silgen_name("getMode") func mode() -> String?
+    @_silgen_name("fixtureCheck") func check()
+    @_silgen_name("fixtureOther") func other()
+    @_silgen_name("consumeText") func consume(_ value: String)
+    @_silgen_name("consumeEmpty") func empty()
+    func install(_ choice: Choice) {
+        switch choice { case .text(let text): consume(text); case .empty: empty() }
+        if mode() == "settings" { check(); return }
+        other()
+    }
+    """.write(to: source, atomically: true, encoding: .utf8)
+    _ = try CommandRunner.run("xcrun", ["swiftc", "-emit-sil", "-Onone", "-g", "-module-name", "EnumFixture", source.path, "-o", sil.path], at: root)
+    let parsed = try SILParser.parse(file: sil, module: "EnumFixture", sourceRoot: root)
+    let entry = try #require(parsed.functions.values.first { $0.name == "install(_:)" })
+    let body = try #require(entry.branchReferences)
+    #expect(body.lines.contains { $0.hasPrefix("switch_enum ") && $0.contains("#Choice.text") })
+    let graph = DependencyGraph(functions: parsed.functions)
+    for (value, required, excluded) in [(SILBranchReferences.Value.some(.text("settings")), "fixtureCheck", "fixtureOther"),
+                                       (.none, "fixtureOther", "fixtureCheck")] {
+        let projected = graph.applyingBranchConstants(["getMode": value])
+        for target in [required, "consumeText", "consumeEmpty"] {
+            #expect(projected.dependencyPath(from: [entry.id], to: [target]) != nil, "\(target)")
+        }
+        #expect(projected.dependencyPath(from: [entry.id], to: [excluded]) == nil)
+    }
+    let unknown = graph.applyingBranchConstants(["getMode": .unknown])
+    for target in ["fixtureCheck", "fixtureOther", "consumeText", "consumeEmpty"] {
+        #expect(unknown.dependencyPath(from: [entry.id], to: [target]) != nil)
+    }
+}
+
+@Test func unknownEnumDefaultsRetainEverySuccessorAndRejectMalformedEdges() throws {
+    let lines = """
+    bb0(%0 : $Choice):
+      switch_enum %0, case #Choice.text!enumelt: bb1, default bb2
+    bb1(%1 : $String):
+      %2 = function_ref @textPath : $@convention(thin) () -> ()
+      br bb3
+    bb2:
+      %3 = function_ref @defaultPath : $@convention(thin) () -> ()
+      br bb3
+    bb3:
+      %4 = tuple ()
+      return %4
+    """.components(separatedBy: "\n").map(SILBranchReferences.clean)
+    let body = SILBranchReferences.Body(lines: lines)
+    #expect(body.reachable(constants: [:], graph: .init()) == ["textPath", "defaultPath"])
+    for replacement in ["case #Choice.text!enumelt: bb1, default bb99",
+                        "case #Choice.text!enumelt: bb1, case #Choice.text!enumelt: bb2",
+                        "case #Choice.text!enumelt: bb1, default bb2, default bb2",
+                        "case #Choice.text!enumelt: bb1, unsupported bb2"] {
+        var invalid = body
+        invalid.lines[1] = "switch_enum %0, " + replacement
+        #expect(invalid.reachable(constants: [:], graph: .init()) == nil, "\(replacement)")
+    }
+}
+
 @Test func compiledOptionalStringGuardRetainsExactlyReachableReferences() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("guard-reference-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
