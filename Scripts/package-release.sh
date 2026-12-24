@@ -53,7 +53,7 @@ done < <(otool -L "$binary" | awk '/compatibility version/ {print $1}')
 cp LICENSE "$stage/package/LICENSE"
 cp Scripts/capture-build.py "$stage/package/Scripts/"
 cp Scripts/Experimental/prepare_sil_capture.py Scripts/Experimental/capture_swiftc.py \
-    Scripts/Experimental/capture_inputs.py "$stage/package/Scripts/Experimental/"
+    Scripts/Experimental/capture_inputs.py Scripts/Experimental/macro_launcher.py "$stage/package/Scripts/Experimental/"
 cp "$build_dir/checkouts/swift-syntax/LICENSE.txt" "$stage/package/licenses/swift-syntax-LICENSE.txt"
 if [[ -f "$build_dir/checkouts/swift-syntax/NOTICE.txt" ]]; then
     cp "$build_dir/checkouts/swift-syntax/NOTICE.txt" "$stage/package/licenses/swift-syntax-NOTICE.txt"

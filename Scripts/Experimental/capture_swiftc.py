@@ -17,18 +17,21 @@ import sys
 import time
 import uuid
 from capture_inputs import frontend_inputs, plugin_binaries
+from macro_launcher import encoding_policy, prepare as prepare_macro_launchers
 
 compiler = os.environ['IMPACT_REAL_SWIFTC']
 arguments = sys.argv[1:]
+execution_arguments = prepare_macro_launchers(arguments, os.getcwd(), os.environ['IMPACT_SIL_CAPTURE'],
+                                            compiler, encoding_policy(os.environ))
 if os.environ.get('IMPACT_CAPTURE_TRACE'):
     with open(os.environ['IMPACT_CAPTURE_TRACE'], 'a') as trace:
         trace.write(json.dumps(arguments) + '\n')
 if '-frontend' not in arguments:
     # Discovery queries pass through; install through -driver-use-frontend-path.
-    os.execv(compiler, [compiler, *arguments])
+    os.execv(compiler, [compiler, *execution_arguments])
 
 if not any(a in arguments for a in ['-c', '-emit-object']):
-    os.execv(compiler, [compiler, *arguments])
+    os.execv(compiler, [compiler, *execution_arguments])
 
 directory = pathlib.Path(os.environ['IMPACT_SIL_CAPTURE']).resolve()
 directory.mkdir(parents=True, exist_ok=True)
@@ -50,7 +53,7 @@ record = dict(inputLists=input_lists, sources=sources, sourceFiles=source_files,
               started=time.time(), status='incomplete')
 manifest = job / 'manifest.json'
 manifest.write_text(json.dumps(record, indent=2))
-capture_arguments = list(arguments)
+capture_arguments = list(execution_arguments)
 outputs = []
 if len(primaries) > 1 and '-supplementary-output-file-map' not in capture_arguments:
     # Repeated -sil-output-path values are accepted by the compiler but can

@@ -87,6 +87,9 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
         var cas = CASImportEvidence()
         var reader: CASImportMap.Reader?
         var files: [String: String] = [:], imported: [String: [String]] = [:], invocations: [String: [String]] = [:]
+        // The log retains original plugin operands. Also bind the sealed
+        // bootstrap used for execution, without changing macro ownership.
+        files = captured?.macroLauncherFiles ?? [:]
         func record(_ file: URL) throws {
             let path = file.standardizedFileURL.resolvingSymlinksInPath().path
             if files[path] == nil { files[path] = try ArtifactFiles.digest(URL(fileURLWithPath: path)) }

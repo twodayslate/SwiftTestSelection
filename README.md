@@ -90,7 +90,7 @@ to make the executable and helper location available in subsequent steps.
 Use `swift-test-impact` in place of `swift run swift-test-impact` in the examples
 below to use the binary.
 
-The archive also includes `Scripts/capture-build.py` and its three companion
+The archive also includes `Scripts/capture-build.py` and its companion
 scripts under `Scripts/Experimental`. For build-time SIL capture and `--head-only`,
 pass `--build-time-sil "$SWIFT_TEST_SELECTION/Scripts/capture-build.py"` using the
 same installation as the executable. These modes additionally require Python 3.9+.
@@ -849,6 +849,18 @@ Use the corresponding first-class options for these inputs. Additional external
 inputs still belong in the explicit cache/discovery context.
 Standalone `capture-build.py` also accepts trailing `-- -skipMacroValidation`,
 or individual tokens as `--xcodebuild-arg=-skipMacroValidation`.
+
+On macOS hosts where executable macros stall during CoreFoundation's user-encoding
+initialization, capture can explicitly restore only that setting before loading
+the original plugin. Set `IMPACT_CAPTURE_MACRO_TEXT_ENCODING=inherit` when
+`__CF_USER_TEXT_ENCODING` contains the current user's hex triple, or set an
+explicit value such as `0x1f5:0x0:0x0` for UID 501. This is off by default and
+rejects a different UID. A native launcher forwards the plugin's arguments inside
+the unchanged compiler sandbox. It does not bypass macro trust validation.
+Capture seals the encoding, launcher source and executable, receipt, and original
+plugin bytes; retained execution rejects changed inputs. Original plugin/package
+authentication and dependency uncertainty still apply. This option addresses
+plugin startup only and grants no mapping or runtime-isolation exemption.
 
 Run the macro-package integration on an account without approval for its pinned
 CasePaths macro revision. It checks the default trust error, one-head-build SIL
