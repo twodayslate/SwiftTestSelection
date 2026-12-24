@@ -161,10 +161,13 @@ struct SwiftTestingReview {
         try head.validate()
         try base.validate()
         let evidence = files.evidence
-        if let failure = evidence.ownershipValidationFailure(ignoringDocumentation: []) ??
-            build.resourceValidationFailure(for: evidence.changedPaths) { throw ImpactError(failure) }
+        let documentation = HeadOnlyRuntimeSourceEvidence.reviewedDocumentation(
+            captured: build.documentation, current: head, historical: base,
+            owned: Set(current.targets.flatMap(\.sourceFiles)))
+        if let failure = evidence.ownershipValidationFailure(ignoringDocumentation: documentation) ??
+            build.resourceValidationFailure(for: evidence.changedPaths.subtracting(documentation)) { throw ImpactError(failure) }
         guard changed.count == 1, let unit = changed.first, unit.kind == "function", !affected.isEmpty,
-              evidence.changedPaths == [unit.region.path], !evidence.unverifiedArchiveSources.contains(unit.region.path),
+              evidence.changedPaths.subtracting(documentation) == [unit.region.path], !evidence.unverifiedArchiveSources.contains(unit.region.path),
               let blob = evidence.sourceBlobIDs[unit.region.path],
               let file = current.sources[unit.qualifiedSourcePath], file.sourceBlobIDs?.contains(blob) == true,
               let old = source.base[unit.qualifiedSourcePath], old.units.map(\.key) == file.units.map(\.key),
