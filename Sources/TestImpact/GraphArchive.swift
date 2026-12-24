@@ -32,6 +32,7 @@ public enum GraphArchive {
         var dynamicDeclarationModules: [String: [String: Set<String>]]?
         var modeledDiscoveryBodies: Set<Int>?
         var nominalTypeContexts: [String: String]?
+        var instructionSourceLines: [String: [String: Set<Int>]]?
         /// Optional for archives written before factory-effect evidence existed.
         var testVTableEntries: [String: Set<String>]?
         var swiftTestingEntryRoots: [String: [Int]]?
@@ -101,6 +102,7 @@ public enum GraphArchive {
             })
             modeledDiscoveryBodies = Set(graph.functions.values.filter { $0.hasModeledDiscoveryInstructions == true }.map { ids[$0.id]! })
             nominalTypeContexts = graph.functions.compactMapValues(\.nominalTypeContext)
+            instructionSourceLines = graph.functions.compactMapValues(\.instructionSourceLines)
             testVTableEntries = graph.testVTableEntries
             swiftTestingProcessInventoryVersion = graph.swiftTestingProcessInventoryVersion
             swiftTestingProcessFailures = graph.swiftTestingProcessFailures
@@ -218,6 +220,7 @@ public enum GraphArchive {
                 guard cursor == row.count, graph.functions[node.id] == nil else { throw ImpactError("Invalid compact graph node record") }
                 if modeledDiscoveryBodies?.contains(row[0]) == true { node.hasModeledDiscoveryInstructions = true }
                 node.nominalTypeContext = nominalTypeContexts?[node.id]
+                node.instructionSourceLines = instructionSourceLines?[node.id]
                 node.swiftTestingFormattingRequirements = swiftTestingFormattingRequirements?[node.id]
                 node.swiftTestingDiscoveryReferences = swiftTestingDiscoveryReferences?[node.id]
                 node.swiftTestingTraitProducers = swiftTestingTraitProducers?[node.id]

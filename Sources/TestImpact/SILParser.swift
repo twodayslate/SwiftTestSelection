@@ -341,6 +341,7 @@ public enum SILParser {
                     current!.hasModeledDiscoveryInstructions = true
                     current!.mayDestroyValue = false
                     current!.stateAccesses = []
+                    current!.instructionSourceLines = [:]
                     current!.receiverTypeOrigins = []
                     current!.receiverGenericCalls = []
                     literalMetatypes.removeAll(keepingCapacity: true)
@@ -440,7 +441,12 @@ public enum SILParser {
                 current = nil
                 return
             }
-            if let found = location(line) { addLocation(found) }
+            if let found = location(line) {
+                addLocation(found)
+                if !line.hasPrefix("//") {
+                    current!.instructionSourceLines?[found.path, default: []].insert(found.startLine)
+                }
+            }
             if line.hasPrefix("//") { return }
             genericDispatch?.consume(line)
             if current!.hasModeledDiscoveryInstructions == true,

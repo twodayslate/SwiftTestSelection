@@ -438,20 +438,30 @@ enum XcodeHeadOnlySelector {
         var changed: [SourceUnit] = []
         var semanticPaths = policyPaths.union(HelperFormattingContracts.changedPolicyPaths(base: source.base, head: current.sources))
         semanticPaths.formUnion(registrations.semanticPaths)
-        // Only delegate SDK macro inputs to the registration proof for
-        // surviving test bodies. Keep the full inventory for helper edits,
-        // changed imports, other declarations and unverified captures.
+        // Delegate only authenticated SDK expression macros inside surviving
+        // test/helper bodies. Changed imports, headers, enclosing declarations,
+        // foreign/shadowed macros and unverified captures retain the inventory.
         var macroImports = source.verifiedMacroImports
-        if !registrations.supportedBodies.isEmpty, let inventory = current.buildArtifact?.macroDeclarations {
+        var supportedMacroHelpers = Set<String>()
+        if let inventory = current.buildArtifact?.macroDeclarations {
             for key in source.verifiedMacroImports.keys {
                 guard let before = source.base[key], let after = current.sources[key],
                       let id = after.sourceIdentity(storedAs: key),
-                      after.comparisonUnits.contains(where: { registrations.supportedBodies.contains($0.key) }),
                       let names = inventory.unmodeledNames(module: id.module, source: after) else { continue }
+                let helpers = Set(after.comparisonUnits.compactMap { unit -> String? in
+                    guard unit.isSwiftTestingHelperBodyCandidate,
+                          old[unit.key]?.count == 1, new[unit.key]?.count == 1,
+                          let prior = old[unit.key]?.first, prior.isSwiftTestingHelperBodyCandidate,
+                          prior.region.path == unit.region.path, prior.conditionalBranch == unit.conditionalBranch,
+                          prior.fingerprint != unit.fingerprint,
+                          names.isDisjoint(with: ["expect", "require"]) else { return nil }
+                    return unit.key
+                })
+                guard !helpers.isEmpty || after.comparisonUnits.contains(where: { registrations.supportedBodies.contains($0.key) }) else { continue }
                 // A mixed bundle can edit a plain XCTest entry in the same file.
                 // Its unchanged header and macro-free body are checked separately.
                 func isEntryEdit(_ unit: SourceUnit) -> Bool {
-                    if registrations.supportedBodies.contains(unit.key) { return true }
+                    if registrations.supportedBodies.contains(unit.key) || helpers.contains(unit.key) { return true }
                     guard unit.headOnlyBodySupported == true, old[unit.key]?.count == 1,
                           new[unit.key]?.count == 1, let a = old[unit.key]?.first, let b = new[unit.key]?.first,
                           a.fingerprint != b.fingerprint, a.region.path == b.region.path,
@@ -461,6 +471,7 @@ enum XcodeHeadOnlySelector {
                 if comparison.equivalent(before.comparisonUnits.filter { !isEntryEdit($0) },
                                          after.comparisonUnits.filter { !isEntryEdit($0) }) {
                     macroImports[key] = names
+                    supportedMacroHelpers.formUnion(helpers)
                 }
             }
         }
@@ -582,14 +593,14 @@ enum XcodeHeadOnlySelector {
                 continue
             }
             guard before.count == 1, after.count == 1, let a = before.first, let b = after.first,
-                  a.kind == "function", b.kind == "function", a.region.path == b.region.path, !movedBetweenBranches else {
+                  a.isExecutableBody, b.isExecutableBody, a.kind == b.kind, a.region.path == b.region.path, !movedBetweenBranches else {
                 declarationChanges.append(.describe(key: key, before: before, after: after, source: source, current: current, index: callerIndex))
                 let affectedPaths = Set(fallbackUnits.map(\.region.path)).sorted()
                 reviewedFallback("head_only_declaration_change", "Added, deleted, ambiguous or changed declaration/header has no base compiler edges: \(affectedPaths.isEmpty ? key : affectedPaths.joined(separator: ", "))")
                 continue
             }
             let unusedInline = effects.unusedInline.contains(.init(b))
-            guard unusedInline || entryEdits[key] != nil || registrations.supportedBodies.contains(key) || (a.headOnlyBodySupported == true && b.headOnlyBodySupported == true) else {
+            guard unusedInline || entryEdits[key] != nil || registrations.supportedBodies.contains(key) || supportedMacroHelpers.contains(key) || (a.headOnlyBodySupported == true && b.headOnlyBodySupported == true) else {
                 fallback("head_only_unsupported_body", "Attributes, macros or opaque result types can change callers outside a surviving body: \(b.region.path):\(b.region.startLine)")
                 continue
             }
@@ -705,7 +716,14 @@ enum XcodeHeadOnlySelector {
                     fallback("unverified_source_location", "Cannot bind the changed declaration to physical compiler locations in head: \(unit.region.path):\(unit.region.startLine)")
                     continue
                 }
-                let overlapping = Set(current.sources.values.flatMap(\.units).filter { $0.kind == "function" && $0.region.intersects(unit.region) }.map(\.key))
+                if unit.kind == "storedInitializer", graph.functions.values.contains(where: { node in
+                    node.module == module && node.instructionSourceLines == nil &&
+                        node.regions.contains { region in owners.contains { $0.sourceFiles.contains(region.path) } }
+                }) {
+                    fallback("head_only_initializer_locations", "Incomplete captured instruction locations for stored initializer ownership in \(module); recapture the graph")
+                    continue
+                }
+                let overlapping = Set(current.sources.values.flatMap(\.units).filter { $0.isExecutableBody && $0.region.intersects(unit.region) }.map(\.key))
                 guard overlapping == [unit.key] else {
                     fallback("head_only_ambiguous_location", "Overlapping declaration locations cannot identify the changed body in \(unit.region.path)")
                     continue
@@ -726,7 +744,7 @@ enum XcodeHeadOnlySelector {
             let omittedKeys = Set(excludedChanges.map(\.key))
             for (key, units) in new where !omittedKeys.contains(key) &&
                 (!comparison.equivalent(old[key] ?? [], units) || policyHelpers.contains(key)) {
-                for unit in units where unit.kind == "function" {
+                for unit in units where unit.isExecutableBody {
                     affected.formUnion((index.byFile[unit.region.path] ?? []).filter { id in
                         unit.containsCompilerLocation(of: graph.functions[id]!, physicalModules: registrations.headPhysicalModules)
                     })
