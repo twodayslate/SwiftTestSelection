@@ -58,7 +58,7 @@ enum SwiftTestingFactoryProof {
         var traitProducerSlots: [Int: String]?
     }
 
-    private static let closureConversion = try! NSRegularExpression(pattern: #"^(?:thin_to_thick_function |partial_apply (?:\[\w+\] )*)(%\d+)(?: to |\()"#)
+    private static let closureConversion = try! NSRegularExpression(pattern: #"^(?:(?:thin_to_thick_function|convert_function) |partial_apply (?:\[\w+\] )*)(%\d+)(?: to |\()"#)
 
     private static func conditionName(_ symbol: String) -> String? {
         let prefix = "$s7Testing5TraitPA2A09ConditionB0VRszrlE"
@@ -68,11 +68,13 @@ enum SwiftTestingFactoryProof {
     }
 
     /// A function reference is deferred only if every occurrence is used solely
-    /// to build a callback handed to the SDK. Captures and constructor arguments
-    /// can execute user code during discovery and retain their ordinary edges.
+    /// to build a callback handed to the SDK. Follow nested closure construction
+    /// as well: actor-isolated parameterized bodies use a reabstraction thunk
+    /// capturing the body closure. Computing a capture with apply is still eager.
     private static func deferredReferences(factoryCall: String, factoryCallbacks: [String], definitions: [String: String],
                                            uses: [String: [String]], references: [String: String]) -> Set<String> {
         var deferredValues = Set<String>()
+        var pending: [(String, String)] = []
         for instruction in definitions.values {
             let callbacks: [String]
             if instruction == factoryCall {
@@ -85,11 +87,25 @@ enum SwiftTestingFactoryProof {
                 callbacks = [arguments[1]]
             }
             for argument in callbacks {
-                guard let conversion = definitions[argument], let closure = Pattern.groups(closureConversion, in: conversion)?.first,
-                      uses[closure] == [conversion],
-                      uses[argument]?.allSatisfy({ $0 == instruction || $0 == "strong_release " + argument ||
-                          $0 == "release_value " + argument || $0 == "destroy_value " + argument }) == true else { continue }
-                deferredValues.insert(closure)
+                guard let conversion = definitions[argument], Pattern.groups(closureConversion, in: conversion) != nil else { continue }
+                pending.append((argument, instruction))
+            }
+        }
+        var visited = Set<String>()
+        while let (id, consumer) = pending.popLast() {
+            guard visited.insert(id).inserted, let users = uses[id], !users.isEmpty,
+                  users.allSatisfy({ $0 == consumer || $0 == "strong_release " + id ||
+                      $0 == "release_value " + id || $0 == "destroy_value " + id }) else { continue }
+            if references[id] != nil {
+                deferredValues.insert(id)
+                continue
+            }
+            guard let conversion = definitions[id], Pattern.groups(closureConversion, in: conversion) != nil else { continue }
+            // partial_apply constructs a closure; it does not call its function
+            // or a captured closure. Stop at apply, loads, unknown conversions
+            // and any value with an additional eager/escaping use.
+            for match in value.matches(in: conversion, range: NSRange(conversion.startIndex..., in: conversion)) {
+                pending.append(((conversion as NSString).substring(with: match.range), conversion))
             }
         }
         let eager = references.filter { !deferredValues.contains($0.key) }.values
@@ -272,7 +288,7 @@ enum SwiftTestingFactoryProof {
         for rhs in definitions.values {
             let opcode = rhs.prefix { $0 != " " }
             switch opcode {
-            case "apply", "function_ref", "thin_to_thick_function", "partial_apply",
+            case "apply", "function_ref", "thin_to_thick_function", "convert_function", "partial_apply",
                  "integer_literal", "string_literal", "metatype", "init_existential_metatype",
                  "tuple_extract", "struct_extract", "ref_tail_addr", "index_addr", "tuple_element_addr",
                  "init_existential_addr", "init_enum_data_addr", "mark_dependence", "pointer_to_address":

@@ -135,3 +135,43 @@ func unsupportedStoredInitializerRetainsDeclarationBoundary(member: String) {
     #expect(Set(tests).isSubset(of: Set(report.selectedTests)))
     #expect(report.explanations.contains { $0.test == tests[1] && $0.kind == "fallback" })
 }
+
+@Test(arguments: [false, true], [false, true])
+func compiledParameterizedInitializerKeepsDeferredBodyOffDiscoveryPaths(mainActor: Bool, eagerCapture: Bool) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("parameterized-initializer-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = """
+    import Testing
+    private final class Counter { let value: Int = 1 }
+    private struct Observe: TestTrait { let value: Int }
+    \(mainActor ? "@MainActor" : "")
+    struct Cases {
+        @Test(\(eagerCapture ? "Observe(value: Counter().value), " : "")arguments: [false, true]) func reads(detail: Bool) async { #expect(Counter().value == 1) }
+        @Test func constructs() { _ = Counter() }
+        @Test func other() { #expect(true) }
+    }
+    """
+    let tests = ["UI/Cases/reads(detail:)", "UI/Cases/constructs()", "UI/Cases/other()"]
+    let compiler = try CommandRunner.run("xcrun", ["--find", "swiftc"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let plugins = URL(fileURLWithPath: compiler).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib/swift/host/plugins/testing")
+    let head = try boundaryGraph(["Cases.swift": source], tests: tests, root: root,
+        compilerArguments: ["-plugin-path", plugins.path], allowTestDiagnostics: true, compiler: compiler)
+    let base = SwiftSourceSnapshot.parse(source.replacingOccurrences(of: "value: Int = 1", with: "value: Int = 0"), path: "Cases.swift", module: "UI")
+    let report = XcodeHeadOnlySelector.select(current: head, source: .init(base: ["UI:Cases.swift": base], mappings: head.mappings),
+        changes: [.init(path: "Cases.swift")], baseRevision: "base")
+    #expect(Set(tests.prefix(2)).isSubset(of: Set(report.selectedTests)))
+    let consumers = Set(report.explanations.filter { $0.kind == "dependency" }.map(\.test))
+    let expected = eagerCapture ? Set(tests) : Set(tests.prefix(2))
+    #expect(consumers == expected, "Keep actual eager trait construction; a deferred test body is not a discovery consumer")
+    if !mainActor && !eagerCapture { #expect(report.selectedTests == Array(tests.prefix(2)).sorted()) }
+    // An unsupported actor/runtime proof must still retain conservative entries.
+    for test in Set(report.selectedTests).subtracting(expected) {
+        #expect(report.explanations.contains { $0.test == test && $0.kind == "fallback" })
+    }
+    let saved = try GraphArchive.decode(GraphArchive.encode(head))
+    let replay = XcodeHeadOnlySelector.select(current: saved, source: .init(base: ["UI:Cases.swift": base], mappings: saved.mappings),
+        changes: [.init(path: "Cases.swift")], baseRevision: "base")
+    #expect(replay.selectedTests == report.selectedTests)
+    #expect(Set(replay.explanations.filter { $0.kind == "dependency" }.map(\.test)) == expected)
+}

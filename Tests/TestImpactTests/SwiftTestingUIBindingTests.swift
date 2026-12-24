@@ -159,7 +159,15 @@ import Testing
     #expect(graph.testDiagnostics[tests[3]]?.contains(SwiftTestingDiscoveryRoots.runtimeEvidence) == true)
     #expect(graph.testDiagnostics[tests[4]]?.isEmpty ?? true)
     #expect(graph.testDiagnostics[tests[5]]?.contains(SwiftTestingDiscoveryRoots.traitRuntimeEvidence) == true)
-    #expect(graph.testDiagnostics[tests[6]]?.contains(SwiftTestingDiscoveryRoots.runtimeEvidence) == true)
+    // The SDK Bool-array provider and its reabstracted body closure are bounded.
+    // Unrelated custom traits still leave shared discovery unresolved above.
+    let scalarFactories = (graph.tests[tests[6]] ?? []).compactMap { graph.functions[$0] }.filter { $0.swiftTestingRuntimeArguments != nil }
+    #expect(scalarFactories.count == 1)
+    let scalarFactory = try #require(scalarFactories.first)
+    #expect(scalarFactory.swiftTestingRuntimeArguments?.typesAuthenticated == true)
+    #expect(scalarFactory.swiftTestingRuntimeArguments?.metadataCleanup == true)
+    #expect(SwiftTestingRuntimeProof.arguments(scalarFactory, in: graph))
+    #expect(graph.testDiagnostics[tests[6]] == [SwiftTestingDiscoveryRoots.unresolvedEffects])
     // A namesake macro's source spelling cannot hide compiler-emitted traits.
     let plainSpelling = SwiftSourceSnapshot.parse(text.replacingOccurrences(of: "@Test(Wrapper(payload: [Incidental()]), RuntimeTrait())", with: "@Test"), path: "Tests.swift", module: "UI")
     var hiddenTrait = DependencyGraph(functions: parsed.functions)

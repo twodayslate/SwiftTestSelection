@@ -264,6 +264,7 @@ extension XcodeTestGraph {
                 archived.macroInputVersion = parsed.macroInputVersion
                 archived.ordinaryMacroImports = parsed.ordinaryMacroImports
                 archived.attachedAttributeInputs = parsed.attachedAttributeInputs
+                archived.testingSourceLocationInputs = parsed.testingSourceLocationInputs
             }
             var matched = Set<Int>()
             var restoredInvocations = true

@@ -241,3 +241,31 @@ declares the counter's `Mutex<Int>` type explicitly so the initializer edit does
 not change an inferred field type. Its expected set is unchanged from the earlier
 external control. These package controls do not establish a passing app corpus:
 fresh consumer capture and all existing exact-set gates remain required.
+
+## SDK source locations and deferred callback construction
+
+The authenticated `TestingMacros.SourceLocationMacro` reports source file,
+line and column. An earlier edit in the same file can move its UTF-8 offset
+without changing any of those inputs. A separate snapshot inventory now compares
+its physical and presumed coordinates, retaining file identity. Only a sealed,
+unshadowed SDK declaration may use that inventory. Other macros retain their
+full syntax, lexical-context and byte-offset inputs. Missing coordinates or
+origin, foreign plugins, unsupported invocations and changed coordinates retain
+fallback. The declaration inventory version is 4 and source parser version is
+86; a fresh consumer capture is required to adopt this proof.
+
+Actor-isolated parameterized tests can lower to a `convert_function` around a
+reabstraction closure capturing the actual test-body closure. Factory discovery
+now follows that pure closure-construction chain to classify the body reference
+as deferred. It stops at calls, loads, unsupported conversions, escaping values
+and additional eager uses. An initializer computed as an eager trait operand
+still reaches every discovery consumer. Release/effect uncertainty and the linked
+process audit remain separate gates.
+
+A native three-method control reproduced the incorrect dependency path from an
+unrelated test through discovery into the parameterized test's private field
+initializer. Its expected compiler consumers remain the two constructing methods.
+Both actor and non-actor variants now retain those consumers, while independent
+eager-trait variants require all three. Archive replay preserves both results.
+These phase checks must not be presented as eliminating unrelated runtime
+fallbacks or making the consumer's complete accuracy gate pass.

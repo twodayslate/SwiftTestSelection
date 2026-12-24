@@ -443,11 +443,18 @@ enum XcodeHeadOnlySelector {
         // foreign/shadowed macros and unverified captures retain the inventory.
         var macroImports = source.verifiedMacroImports
         var supportedMacroHelpers = Set<String>()
+        var verifiedTestingSourceLocations = Set<String>()
         if let inventory = current.buildArtifact?.macroDeclarations {
             for key in source.verifiedMacroImports.keys {
                 guard let before = source.base[key], let after = current.sources[key],
                       let id = after.sourceIdentity(storedAs: key),
                       let names = inventory.unmodeledNames(module: id.module, source: after) else { continue }
+                if let priorID = before.sourceIdentity(storedAs: key), priorID == id,
+                   before.ordinaryMacroImports == after.ordinaryMacroImports,
+                   after.ordinaryMacroImports?.contains("Testing") == true,
+                   inventory.authenticatesTestingSourceLocation(module: id.module, source: after) {
+                    verifiedTestingSourceLocations.insert(key)
+                }
                 let helpers = Set(after.comparisonUnits.compactMap { unit -> String? in
                     guard unit.isSwiftTestingHelperBodyCandidate,
                           old[unit.key]?.count == 1, new[unit.key]?.count == 1,
@@ -477,7 +484,8 @@ enum XcodeHeadOnlySelector {
         }
         let macroPaths = AttachedMacroInputs.changedPaths(base: source.base, head: current.sources,
             unowned: source.unownedBaseSources, historicalNames: source.historicalMacroNames,
-            uncertainImports: source.uncertainMacroImports, verifiedImports: macroImports, touching: paths)
+            uncertainImports: source.uncertainMacroImports, verifiedImports: macroImports,
+            verifiedTestingSourceLocations: verifiedTestingSourceLocations, touching: paths)
         if !macroPaths.isEmpty {
             semanticPaths.formUnion(macroPaths)
             fallback("attached_macro_inputs", AttachedMacroInputs.reason(macroPaths))
