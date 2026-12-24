@@ -137,6 +137,12 @@ extension HelperBindingBuildEvidence {
 
 extension XcodeBuildArtifact {
     func verifyCapturedCompilerInputs() throws {
+        for (path, digest) in (macroLauncherFiles ?? [:]).sorted(by: { $0.key < $1.key }) {
+            guard PackageClangInputs.regular(path),
+                  try ArtifactFiles.digest(URL(fileURLWithPath: path)) == digest else {
+                throw ImpactError("Captured macro launcher input changed or redirected: " + path)
+            }
+        }
         try helperBindingBuild?.verifyClangInputs()
         for (_, proof) in (linkedPlatformInputs ?? [:]).sorted(by: { $0.key < $1.key }) {
             try proof.verifyPlatformResolutions()

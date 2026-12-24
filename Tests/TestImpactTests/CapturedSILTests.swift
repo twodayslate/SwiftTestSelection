@@ -152,6 +152,52 @@ import Testing
     try JSONSerialization.data(withJSONObject: withPlugin).write(to: manifest)
     seal["manifests"] = ["job/manifest.json": try ArtifactFiles.digest(manifest)]
     #expect(throws: (any Error).self) { try load() }
+
+    // Opting in requires a receipt for every executable operand. The graph
+    // retains the original plugin identity and separately seals its bootstrap.
+    let encoding = "0x1f5:0x0:0x0"
+    seal["inputIdentity"] = ["macroTextEncoding": encoding]
+    withPlugin["arguments"] = ["-module-name", "M", "-g", "-Onone", "-load-plugin-executable", binaryPath + "#Plugin"]
+    withPlugin["pluginBinaries"] = [binaryPath: try ArtifactFiles.digest(product)]
+    try JSONSerialization.data(withJSONObject: withPlugin).write(to: manifest)
+    seal["manifests"] = ["job/manifest.json": try ArtifactFiles.digest(manifest)]
+    #expect(throws: ImpactError.self) { try load() }
+    let canonicalRoot = try #require(realpath(root.path, nil)); defer { free(canonicalRoot) }
+    let launcherDirectory = URL(fileURLWithPath: String(cString: canonicalRoot)).appendingPathComponent("wrapper/macro-launchers/test-key")
+    try FileManager.default.createDirectory(at: launcherDirectory, withIntermediateDirectories: true)
+    let launcher = launcherDirectory.appendingPathComponent("launcher")
+    let launcherSource = launcherDirectory.appendingPathComponent("launcher.c")
+    let receipt = launcherDirectory.appendingPathComponent("receipt.json")
+    try Data("sealed native launcher".utf8).write(to: launcher)
+    try Data(CapturedMacroLauncher.source(binary: binaryPath, encoding: encoding).utf8).write(to: launcherSource)
+    let launcherRecord: [String: Any] = ["version": 1, "binary": binaryPath,
+        "binarySHA256": try ArtifactFiles.digest(product), "launcher": launcher.path,
+        "launcherSHA256": try ArtifactFiles.digest(launcher), "source": launcherSource.path,
+        "sourceSHA256": try ArtifactFiles.digest(launcherSource), "textEncoding": encoding]
+    try JSONSerialization.data(withJSONObject: launcherRecord).write(to: receipt)
+    seal["macroLaunchers"] = [receipt.path: try ArtifactFiles.digest(receipt)]
+    let bootstrapped = try load()
+    #expect(bootstrapped.macroLauncherFiles.count == 4)
+    #expect(bootstrapped.pluginBinaries == [binaryPath: try ArtifactFiles.digest(product)])
+    var retained = XcodeBuildArtifact(revision: revision, context: [:], toolchain: "compiler",
+        buildLogDigest: logDigest, buildSettingsDigest: settingsDigest, productsDirectory: products.path,
+        xctestrun: "app", products: productManifest)
+    // Even an unsupported binding input cannot drop bootstrap verification.
+    try retained.captureBindingInputs(log: "unsupported", source: root, captured: bootstrapped)
+    #expect(retained.helperBindingBuild == nil)
+    let restoredLauncher = try JSONDecoder().decode(XcodeBuildArtifact.self, from: JSONEncoder().encode(retained))
+    try restoredLauncher.verifyCapturedCompilerInputs()
+    for file in [receipt, launcher, launcherSource] {
+        let original = try Data(contentsOf: file)
+        try Data("changed".utf8).write(to: file)
+        #expect(throws: (any Error).self) { try bootstrapped.validateFiles() }
+        #expect(throws: (any Error).self) { try restoredLauncher.verifyCapturedCompilerInputs() }
+        #expect(throws: (any Error).self) { try load() }
+        try original.write(to: file)
+    }
+    seal.removeValue(forKey: "inputIdentity")
+    #expect(throws: ImpactError.self) { try load() }
+    seal.removeValue(forKey: "macroLaunchers")
     try originalJournal.write(to: manifest)
     seal["manifests"] = ["job/manifest.json": try ArtifactFiles.digest(manifest)]
     try originalSeal.write(to: sealPath)

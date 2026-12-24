@@ -21,6 +21,7 @@ import re
 
 sys.path.insert(0, str(Path(__file__).parent / 'Experimental'))
 from capture_inputs import macro_input_snapshot, package_clang_snapshot, linked_input_snapshot, system_clang_snapshot
+from macro_launcher import encoding_policy, receipts as macro_launcher_receipts
 
 
 def validate_xcodebuild_arguments(arguments):
@@ -219,13 +220,13 @@ def build(args, session):
     macro_inputs = macro_input_snapshot(root, args.derived_data)
     package_clang = package_clang_snapshot(root, args.derived_data)
     system_maps = system_clang_snapshot(settings, compiler)
-    helper_files = [Path(__file__), prepare, prepare.with_name('capture_swiftc.py'), prepare.with_name('capture_inputs.py')]
+    helper_files = [Path(__file__), prepare, prepare.with_name('capture_swiftc.py'), prepare.with_name('capture_inputs.py'), prepare.with_name('macro_launcher.py')]
     helper_identity = hashlib.sha256(json.dumps({p.name: digest(p) for p in helper_files}, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     identity = dict(helper=helper_identity, tree=tree, context=args.context, toolchain=toolchain, settings=hashlib.sha256(settings).hexdigest(), command=command,
-                    xcodebuildArguments=additional)
+                    xcodebuildArguments=additional, macroTextEncoding=encoding_policy(env))
     seal_path = session / 'build.json'
     previous = json.loads(seal_path.read_text()) if seal_path.exists() else {}
-    compatible = previous.get('root') == str(root) and all(previous.get('inputIdentity', {}).get(k) == identity[k] for k in ['helper', 'toolchain', 'settings', 'command', 'context', 'xcodebuildArguments'])
+    compatible = previous.get('root') == str(root) and all(previous.get('inputIdentity', {}).get(k) == identity[k] for k in ['helper', 'toolchain', 'settings', 'command', 'context', 'xcodebuildArguments', 'macroTextEncoding'])
     # An incremental compiler can skip macro expansion after an external input
     # change. Never bless those old products with a new resource snapshot.
     compatible = compatible and previous.get('macroInputs') == macro_inputs and previous.get('packageClangInputs') == package_clang and previous.get('systemClangInputs') == system_maps
@@ -286,7 +287,8 @@ def build(args, session):
                 buildLogDigest=digest(log_path), buildSettingsDigest=digest(settings_path),
                 products=products, manifests=manifests, inventory=inventory, drivers=drivers, inputIdentity=identity,
                 driverDirectories=directories, responseFiles=responses, macroInputs=macro_inputs, packageClangInputs=package_clang,
-                linkedInputs=linked_input_snapshot(log, root), systemClangInputs=system_maps)
+                linkedInputs=linked_input_snapshot(log, root), systemClangInputs=system_maps,
+                macroLaunchers=macro_launcher_receipts(capture, identity['macroTextEncoding']))
     atomic(seal_path, seal)
     print(json.dumps(dict(silCapture=str(session), buildLog=str(log_path), buildSettings=str(settings_path), revision=revision), indent=2))
 

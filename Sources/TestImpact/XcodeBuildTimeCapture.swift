@@ -13,7 +13,8 @@ struct XcodeBuildTimeCapture {
         self.helper = helper.standardizedFileURL.resolvingSymlinksInPath()
         let scripts = [self.helper, self.helper.deletingLastPathComponent().appendingPathComponent("Experimental/prepare_sil_capture.py"),
             self.helper.deletingLastPathComponent().appendingPathComponent("Experimental/capture_swiftc.py"),
-            self.helper.deletingLastPathComponent().appendingPathComponent("Experimental/capture_inputs.py")]
+            self.helper.deletingLastPathComponent().appendingPathComponent("Experimental/capture_inputs.py"),
+            self.helper.deletingLastPathComponent().appendingPathComponent("Experimental/macro_launcher.py")]
         identity = try XcodeGraphCache.key(Dictionary(uniqueKeysWithValues: scripts.map { ($0.lastPathComponent, try ArtifactFiles.digest($0)) }))
     }
 

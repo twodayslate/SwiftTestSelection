@@ -113,7 +113,7 @@ shutil.copyfile(Path(os.environ['RELEASE_ASSETS']) / target.name, target)
 class PackagedCaptureTests(unittest.TestCase):
     def test_extracted_helpers_capture_a_real_compiler_job(self):
         helpers = ['capture-build.py', 'Experimental/prepare_sil_capture.py',
-                   'Experimental/capture_swiftc.py', 'Experimental/capture_inputs.py']
+                   'Experimental/capture_swiftc.py', 'Experimental/capture_inputs.py', 'Experimental/macro_launcher.py']
         scripts = DISTRIBUTION / 'Scripts'
         for name in helpers:
             self.assertEqual((scripts / name).read_bytes(), (ROOT / 'Scripts' / name).read_bytes())
