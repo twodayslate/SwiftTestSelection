@@ -123,16 +123,18 @@ does not authorize its registration, construction, callbacks or state effects.
 Keep a fresh `runtime-audit` with the consumer capture before deleting its sealed
 inputs so the actual remaining contracts can be reviewed from that evidence.
 
-Linked inventory version 11 recognizes a direct UserDefaults subclass with no
-metaclass methods as passive during hostless discovery. Foundation does not
-enumerate and construct these subclasses as test cases. Image constructors,
+Linked inventory version 11 recognizes direct UserDefaults, FileManager and
+NSExtensionContext subclasses with no metaclass methods as passive during hostless
+discovery. Foundation does not enumerate and construct these subclasses as test
+cases. Extension/principal-class hosts, image constructors,
 categories, `+load`, class hooks and unsupported parents still refuse the
 inventory. Ordinary initializer, override, callback and state-effect edges remain;
 this is no storage-isolation exemption. A native fixture inspects an MH_BUNDLE
 and executes the same object through the Testing entry point: an independent
 test leaves an effectful initializer untouched, its actual consumer constructs
-it, and adding a metaclass hook rejects the linked proof. Four native cases pass,
-including aggregated unsupported-class diagnostics. Old graphs require recapture.
+it, and adding a metaclass hook or extension entry point rejects the linked proof.
+Six native family/hook cases and two aggregated diagnostic cases exercise the
+contract. Old graphs require recapture.
 
 The acceptance corpus must include isolated test-body and helper edits, shared
 lifecycle edits, cross-feature production changes, fixture/resource changes,
