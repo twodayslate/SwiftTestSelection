@@ -18,11 +18,27 @@ public struct TestRuntimeBoundary: Codable, Sendable, Equatable {
 /// Compiler-produced transitive import inventories plus Xcode host ownership.
 /// Optional on saved graphs: absence never establishes isolation.
 public struct XcodeRuntimeInventory: Codable, Sendable {
+    /// Project module ownership for each process, not proof of its startup,
+    /// registrations, platform agent or external effects. Native UI bundles
+    /// execute in a runner separate from the application under test.
+    public struct Process: Codable, Sendable, Equatable {
+        public enum Role: String, Codable, Sendable {
+            case hostless, appHosted, uiRunner, applicationUnderTest
+        }
+        public var role: Role
+        public var modules: Set<String>
+
+        public init(role: Role, modules: Set<String>) {
+            self.role = role; self.modules = modules
+        }
+    }
+
     public var imports: [String: Set<String>]
     public var hosts: [String: Set<String>]
     public var diagnostics: [String]
     public var unavailableModules: [String: String]? = nil
     public var unavailableTargets: [String: String]? = nil
+    public var processes: [String: [Process]]? = nil
 
     public init(imports: [String: Set<String>], hosts: [String: Set<String>], diagnostics: [String] = []) {
         self.imports = imports; self.hosts = hosts; self.diagnostics = diagnostics
@@ -66,8 +82,12 @@ public struct XcodeRuntimeInventory: Codable, Sendable {
                 } catch { unavailable[module] = String(describing: error) }
             }
             var hosts: [String: Set<String>] = [:]
+            var processes: [String: [Process]] = [:]
             var unavailableTargets: [String: String] = [:]
-            let testSettings = settings.filter { $0.buildSettings["PRODUCT_TYPE"] == "com.apple.product-type.bundle.unit-test" }
+            let uiProduct = "com.apple.product-type.bundle.ui-testing"
+            let testSettings = settings.filter {
+                ["com.apple.product-type.bundle.unit-test", uiProduct].contains($0.buildSettings["PRODUCT_TYPE"] ?? "")
+            }
             // Without a target name we cannot scope the failure safely. All other
             // host/import failures belong to the identified test target only.
             guard testSettings.allSatisfy({ !($0.buildSettings["TARGET_NAME"] ?? "").isEmpty }) else {
@@ -82,6 +102,26 @@ public struct XcodeRuntimeInventory: Codable, Sendable {
                         throw ImpactError(reason)
                     }
                     var roots: Set<String> = [module]
+                    if values["PRODUCT_TYPE"] == uiProduct {
+                        guard (values["TEST_HOST"] ?? "").isEmpty,
+                              let application = values["TEST_TARGET_NAME"], !application.isEmpty else {
+                            throw ImpactError("Missing or conflicting UI application target: \(target)")
+                        }
+                        // TEST_TARGET_NAME names the target, not its Swift module
+                        // or product. Never guess ownership from a bundle suffix.
+                        let owners = settings.filter { $0.buildSettings["TARGET_NAME"] == application }
+                        guard owners.count == 1,
+                              owners[0].buildSettings["PRODUCT_TYPE"] == "com.apple.product-type.application",
+                              let appModule = owners[0].buildSettings["PRODUCT_MODULE_NAME"],
+                              appModule != module, imports[appModule] != nil else {
+                            throw ImpactError("Cannot resolve UI application compiler inventory for \(target)")
+                        }
+                        roots.insert(appModule)
+                        processes[target] = [.init(role: .uiRunner, modules: [module]),
+                                             .init(role: .applicationUnderTest, modules: [appModule])]
+                        hosts[target] = roots
+                        continue
+                    }
                     if let host = values["TEST_HOST"], !host.isEmpty {
                         let path = URL(fileURLWithPath: host).standardizedFileURL.path
                         let owners = settings.filter { candidate in
@@ -94,12 +134,14 @@ public struct XcodeRuntimeInventory: Codable, Sendable {
                         }
                         roots.insert(hostModule)
                     }
+                    processes[target] = [.init(role: roots == [module] ? .hostless : .appHosted, modules: roots)]
                     hosts[target] = roots
                 } catch { unavailableTargets[target] = String(describing: error) }
             }
             var result = Self(imports: imports, hosts: hosts)
             result.unavailableModules = unavailable
             result.unavailableTargets = unavailableTargets
+            result.processes = processes
             return result
         } catch {
             return Self(imports: [:], hosts: [:], diagnostics: ["Runtime boundary inventory unavailable: \(error)"])
@@ -127,6 +169,23 @@ public struct XcodeRuntimeInventory: Codable, Sendable {
     func requiredModules(for target: String) -> Set<String>? {
         guard diagnostics.isEmpty, unavailableTargets?[target] == nil, let roots = hosts[target], !roots.isEmpty else { return nil }
         return importedModules(from: roots)
+    }
+
+    /// Keep the application out of the UI runner's in-process closure. Absence
+    /// on older graphs means unknown roles, never an inferred hostless process.
+    func processModules(for target: String) -> [Process.Role: Set<String>]? {
+        guard diagnostics.isEmpty, unavailableTargets?[target] == nil,
+              let records = processes?[target], !records.isEmpty else { return nil }
+        let roles = Set(records.map(\.role))
+        guard roles == [.hostless] || roles == [.appHosted] || roles == [.uiRunner, .applicationUnderTest] else { return nil }
+        var result: [Process.Role: Set<String>] = [:]
+        for process in records {
+            guard result[process.role] == nil, !process.modules.isEmpty,
+                  let modules = importedModules(from: process.modules) else { return nil }
+            result[process.role] = modules
+        }
+        guard Set(records.flatMap(\.modules)) == hosts[target] else { return nil }
+        return result
     }
 
     func importedModules(from roots: Set<String>) -> Set<String>? {
