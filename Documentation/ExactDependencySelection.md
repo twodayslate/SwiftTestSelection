@@ -1,5 +1,9 @@
 # Exact dependency selection
 
+For compiler-bound per-test fixture dispatch, see
+[verified launch inputs](LaunchEnvironmentSelection.md). This removes supported
+unreachable indirect feature edges without waiving unrelated runtime evidence.
+
 The consumer's requirement is the exact set of tests with genuine dependencies
 on a change. A dependent test remains required even when that particular edit
 does not make its assertions fail. Compare raw impact selection separately from

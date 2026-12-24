@@ -42,6 +42,12 @@ public struct FunctionNode: Codable, Sendable, Equatable {
     /// callbacks), before broad dispatch candidates are added. Nil means legacy
     /// or unknown edge provenance.
     public var compilerReferences: Set<String>? = nil
+    /// Edges added by dispatch, runtime registration or implicit destruction.
+    /// Preserve these even if the same symbol is an unreachable function_ref.
+    var independentDependencies: Set<String>? = nil
+    /// Captured compiler control flow, never a source-text branch heuristic.
+    var branchReferences: SILBranchReferences.Body? = nil
+    var processEnvironment: SILProcessEnvironment.Evidence? = nil
     /// Complete uses of direct generic references and witness receivers before
     /// dispatch expansion. Missing/conflicting evidence retains broad edges.
     var genericDispatch: SILGenericDispatch.Body? = nil
@@ -141,6 +147,9 @@ public struct FunctionNode: Codable, Sendable, Equatable {
             instructionSourceLines = lines
         } else { instructionSourceLines = nil }
         compilerReferences = union(compilerReferences, other.compilerReferences)
+        independentDependencies = union(independentDependencies, other.independentDependencies)
+        if branchReferences != other.branchReferences { branchReferences = nil }
+        if processEnvironment != other.processEnvironment { processEnvironment = nil }
         if genericDispatch != other.genericDispatch { genericDispatch = nil }
         fileOperandCallees = union(fileOperandCallees, other.fileOperandCallees)
         swiftTestingExistentialTypes = union(swiftTestingExistentialTypes, other.swiftTestingExistentialTypes)

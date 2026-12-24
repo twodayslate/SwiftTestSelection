@@ -179,6 +179,7 @@ public enum SILParser {
                     if let ids = deallocators[allocation], ids.count == 1, let id = ids.first {
                         bound[caller]?.genericDispatch = nil
                         bound[caller]?.dependencies.insert(id)
+                        bound[caller]?.independentDependencies?.insert(id)
                         bound[caller]?.swiftTestingDiscoveryReferences?.insert(id)
                     }
                 }
@@ -200,6 +201,7 @@ public enum SILParser {
         var taskLocalImmutableStorage = Set<String>()
         var testingRuntimeLines: [String]?
         var genericDispatch: SILGenericDispatch.Builder?
+        var branchReferences: SILBranchReferences.Builder?
         var pendingName = ""
         var pendingLocation: SourceRegion?
         var locations: [String: ClosedRange<Int>] = [:]
@@ -331,6 +333,9 @@ public enum SILParser {
                     testingFactoryLines = line.hasSuffix("-> @out Test {") ? [] : nil
                     testingRuntimeLines = [line]
                     genericDispatch = SILGenericDispatch.Builder(header: line, module: module)
+                    branchReferences = SILBranchReferences.Builder()
+                    branchReferences?.consume(line)
+                    current!.independentDependencies = []
                     current!.captureModules = [module]
                     current!.fileOperandCallees = []
                     current!.dynamicCallSignatures = []
@@ -413,6 +418,8 @@ public enum SILParser {
                     current!.swiftTestingFormattingRequirements = formattingRequirements
                 }
                 current!.compilerReferences = current!.dependencies
+                current!.branchReferences = branchReferences?.finish()
+                current!.processEnvironment = branchReferences?.completeLines.flatMap(SILProcessEnvironment.analyze)
                 current!.genericDispatch = genericDispatch?.finish()
                 current!.swiftTestingTaskLocal = testingRuntimeLines.flatMap { SwiftTestingTaskLocalProof.analyze($0, immutable: taskLocalImmutableStorage) }
                 current!.swiftTestingCaseProvider = testingRuntimeLines.flatMap(SwiftTestingCaseProviderProof.analyze)
@@ -449,6 +456,7 @@ public enum SILParser {
             }
             if line.hasPrefix("//") { return }
             genericDispatch?.consume(line)
+            branchReferences?.consume(line)
             if current!.hasModeledDiscoveryInstructions == true,
                !SwiftTestingDiscoveryEffects.models(line, directReferences: directReferences, nilActors: &nilActorValues) {
                 current!.hasModeledDiscoveryInstructions = nil
@@ -636,7 +644,7 @@ public enum SILParser {
                     let signature = String(line[start.upperBound..<end.lowerBound])
                     let call = match[0] + " " + match[1] + signature
                     current!.dynamicCallSignatures?.insert(call)
-                    if ExternalHelperEffects.tracksReceiverCallSite(declaration) || XCTestFoundationCallbacks.coders[declaration] != nil {
+                    if ExternalHelperEffects.tracksReceiverCallSite(declaration) || declaration == "XCUIApplication.launchEnvironment" || XCTestFoundationCallbacks.coders[declaration] != nil {
                         if let point = location(line), let fields = Pattern.groups(Expressions.location, in: line),
                            let column = Int(fields[2]), column > 0 {
                             current!.dynamicCallSites?.insert(call + "\t" + point.path + "\t" + String(point.startLine) + "\t" + String(column))

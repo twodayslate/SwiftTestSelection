@@ -467,6 +467,12 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     var indexedArrayAppendSites: Set<UInt64>? = nil
     var indexedArrayTypeSites: Set<UInt64>? = nil
     var indexedFileInitializers: [UInt64: String]? = nil
+    /// Syntactic ProcessInfo environment tokens and exact compiler USRs from
+    /// the fresh primary-file index. Nil bindings never establish SDK identity.
+    var environmentInputSites: [UInt64: String]? = nil
+    var indexedEnvironmentInputs: [UInt64: Set<String>]? = nil
+    var launchOperationSites: [UInt64: String]? = nil
+    var indexedLaunchOperations: [UInt64: Set<String>]? = nil
     var ownershipMayRunTests: Bool? = nil
     var ownershipSelectorLiterals: Set<String>? = nil
     public var identifierNames: Set<String>? = nil
@@ -527,6 +533,8 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
         let locations = SourceLocationConverter(fileName: path, tree: tree)
         var result = Self(units: [], inheritance: [:], diagnostics: [])
         result.parserVersion = Self.currentParserVersion
+        result.environmentInputSites = LaunchEnvironmentSyntax.inputSites(in: tree, locations: locations)
+        result.launchOperationSites = LaunchEnvironmentSyntax.launchSites(in: tree, locations: locations)
         result.ownershipFileObservations = []
         result.macroInputVersion = AttachedMacroInputs.version
         result.attachedAttributeInputs = text.contains("@") || text.contains("#") ? AttachedMacroInputs.capture(tree, locations: locations, indexedMainActor: indexedMainActor) : [:]

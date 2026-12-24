@@ -569,6 +569,8 @@ enum SILGenericDispatch {
                 }
                 if complete && !targets.isEmpty {
                     node.dependencies.remove(callee); node.dependencies.formUnion(targets)
+                    node.independentDependencies?.formUnion(targets)
+                    node.branchReferences = nil
                 }
             }
             graph.functions[item.id] = node

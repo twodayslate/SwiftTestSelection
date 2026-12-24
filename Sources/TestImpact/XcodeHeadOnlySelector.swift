@@ -89,7 +89,7 @@ struct XcodeHeadOnlySources {
         let hasContracts = hasBindingContracts || !HelperFormattingContracts.declarations(current.sources, current.mappings).isEmpty || !(result.mappings?.helperFormattingContracts?.isEmpty ?? true)
         let hasOwnershipRules = [current.mappings, result.mappings].contains { $0?.helperOwnershipRules?.isEmpty == false }
         let reviewsFileInputs = [current.mappings, result.mappings].contains { $0?.features.contains { !($0.when?.filePatterns.isEmpty ?? true) } == true }
-        let reviewsTesting = [current.mappings, result.mappings].contains { $0?.reviewsTestingEffects == true }
+        let reviewsTesting = [current.mappings, result.mappings].contains { $0?.reviewsTestingEffects == true || $0?.launchEnvironmentRules?.isEmpty == false }
         var auditCallers = reviewsTesting || reviewsFileInputs || hasOwnershipRules || !callerModules.isEmpty || hasContracts || !(current.mappings?.testRuntimeBoundaries?.isEmpty ?? true)
         if !auditCallers {
             // The selector groups declarations across all paths in the scope.
@@ -390,6 +390,7 @@ enum XcodeHeadOnlySelector {
         var comparison = HeadOnlySourceComparison(head: current.mappings, base: source.mappings)
         lazy var callerIndex = HeadOnlyDeclarationChange.CallerIndex(current)
         var testingDecisions: [SwiftTestingReviewDecision] = []
+        var launchDecisions: [LaunchEnvironmentDecision] = []
         var ownershipDecisions: [HelperOwnershipDecision] = []
         let ownershipRules = (current.mappings?.helperOwnershipRules ?? []) + (source.mappings?.helperOwnershipRules ?? [])
         func reviewedFallback(_ code: String, _ reason: String) {
@@ -875,7 +876,8 @@ enum XcodeHeadOnlySelector {
                 }
             }
             // Removing an argument can leave only the historical registration input.
-            var featureMatches = UIFeatureMatches(paths: current.mappings?.registrationSourceMatches(registrations.semanticPaths, targets: current.targets) ?? [:])
+            let registrationMatches = current.mappings?.registrationSourceMatches(registrations.semanticPaths, targets: current.targets) ?? [:]
+            var featureMatches = UIFeatureMatches(paths: registrationMatches)
             if !production.isEmpty || !featureMatches.paths.isEmpty {
                 if let mappings = current.mappings, let mi = mappingIndex {
                     var mappedTests = Set<String>(), covered = Set<String>()
@@ -900,11 +902,32 @@ enum XcodeHeadOnlySelector {
                         }
                     }
                     featureMatches.propagateDependencies(mappings.features)
+                    let launchReview = LaunchEnvironmentReview(current: current, source: source, graph: graph,
+                        baseRevision: baseRevision, buildFailure: buildEvidenceFailure).evaluate()
+                    launchDecisions += launchReview.decisions
+                    var matchesByContext: [String: UIFeatureMatches] = [:]
+                    var matchesByTest: [String: UIFeatureMatches] = [:]
+                    let productionChanges = production.map { unit in
+                        LaunchFeatureSelection.Change(path: unit.region.path, functions: Set((index.byFile[unit.region.path] ?? []).filter { id in
+                            graph.functions[id]!.regions.contains { $0.intersects(unit.region) }
+                        }).intersection(affected))
+                    }
+                    for (test, contexts) in launchReview.contexts where !contexts.isEmpty {
+                        let key = contexts.map(\.key).sorted().joined(separator: "\n")
+                        if matchesByContext[key] == nil {
+                            matchesByContext[key] = LaunchFeatureSelection.matches(mappings: mappings, roots: mi.roots,
+                                graph: graph, index: index, changes: productionChanges, registrations: registrationMatches, contexts: contexts)
+                        }
+                        matchesByTest[test] = matchesByContext[key]
+                    }
                     for feature in mappings.features where featureMatches.paths[feature.name] != nil {
-                        let tests = mi.tests[feature.name] ?? []
-                        let reason = featureMatches.unresolved.contains(feature.name) ? "Possible dependency through unresolved generic dispatch affects UI feature " : "Changed production source or dependency affects UI feature "
-                        include(tests, kind: "explicitMapping", reason: reason + feature.name, path: [feature.name] + (featureMatches.paths[feature.name] ?? []))
-                        if tests.isEmpty { fallback("head_only_unresolved_mapping", "Affected feature \(feature.name) has no tests", tests: uiTests) }
+                        for test in (mi.tests[feature.name] ?? []).sorted() {
+                            let matches = matchesByTest[test] ?? featureMatches
+                            guard let path = matches.paths[feature.name] else { continue }
+                            let reason = matches.unresolved.contains(feature.name) ? "Possible dependency through unresolved generic dispatch affects UI feature " : "Changed production source or dependency affects UI feature "
+                            include([test], kind: "explicitMapping", reason: reason + feature.name, path: [feature.name] + path)
+                        }
+                        if (mi.tests[feature.name] ?? []).isEmpty { fallback("head_only_unresolved_mapping", "Affected feature \(feature.name) has no tests", tests: uiTests) }
                     }
                     if !production.isEmpty {
                         fallback("head_only_unmapped_ui", "UI tests outside explicit mappings remain selected", tests: uiTests.subtracting(mappedTests))
@@ -929,6 +952,7 @@ enum XcodeHeadOnlySelector {
                 "UI feature mappings are explicit dependency contracts, not measured coverage. Validate selections with full runs."])
         report.uiConditionDecisions = conditionDecisions.isEmpty ? nil : conditionDecisions
         report.swiftTestingReviewDecisions = testingDecisions.isEmpty ? nil : testingDecisions
+        report.launchEnvironmentDecisions = launchDecisions.isEmpty ? nil : launchDecisions
         report.helperOwnershipDecisions = ownershipDecisions.isEmpty ? nil : ownershipDecisions
         report.runtimeBoundaryDecisions = runtimeDecisions.isEmpty ? nil : runtimeDecisions.sorted { $0.target < $1.target }
         report.headOnlyDeclarationChanges = declarationChanges.isEmpty ? nil : declarationChanges

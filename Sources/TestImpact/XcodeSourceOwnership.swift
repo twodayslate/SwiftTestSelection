@@ -137,6 +137,8 @@ enum XcodeSourceOwnership {
         guard sources.allSatisfy({ $0.value.usesUnmodeledMacroPlugin == graph.sources[$0.key]?.usesUnmodeledMacroPlugin &&
             $0.value.indexedActor == graph.sources[$0.key]?.indexedActor &&
             $0.value.indexedFileInitializers == graph.sources[$0.key]?.indexedFileInitializers &&
+            $0.value.indexedEnvironmentInputs == graph.sources[$0.key]?.indexedEnvironmentInputs &&
+            $0.value.indexedLaunchOperations == graph.sources[$0.key]?.indexedLaunchOperations &&
             $0.value.indexedArrayTypeSites == graph.sources[$0.key]?.indexedArrayTypeSites &&
             $0.value.indexedArrayAppendSites == graph.sources[$0.key]?.indexedArrayAppendSites }) else {
             return false

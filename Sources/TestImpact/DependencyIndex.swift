@@ -32,7 +32,7 @@ struct DependencyIndex {
         byFile = files; byModule = modules
     }
 
-    func paths(to destinations: Set<String>) -> Paths {
+    func paths(to destinations: Set<String>, excludingEdges excluded: [String: Set<String>] = [:]) -> Paths {
         var distance = Array(repeating: -1, count: symbols.count)
         var queue = destinations.compactMap { ids[$0] }
         for id in queue { distance[id] = 0 }
@@ -40,17 +40,19 @@ struct DependencyIndex {
         while cursor < queue.count {
             let id = queue[cursor]; cursor += 1
             for parent in reverse[id] where distance[parent] == -1 {
+                if excluded[symbols[parent]]?.contains(symbols[id]) == true { continue }
                 distance[parent] = distance[id] + 1
                 queue.append(parent)
             }
         }
-        return Paths(index: self, distance: distance, destinations: destinations)
+        return Paths(index: self, distance: distance, destinations: destinations, excluded: excluded)
     }
 
     struct Paths {
         let index: DependencyIndex
         let distance: [Int]
         let destinations: Set<String>
+        let excluded: [String: Set<String>]
         func path(from roots: Set<String>) -> [String]? {
             if let same = roots.intersection(destinations).min() { return [same] }
             // Original BFS breaks equal-length ties by sorted roots, then sorted
@@ -59,7 +61,9 @@ struct DependencyIndex {
                 .min(by: { (distance[$0], $0) < (distance[$1], $1) }) else { return nil }
             var result = [index.symbols[cursor]]
             while distance[cursor] > 0 {
-                cursor = index.forward[cursor].first { distance[$0] == distance[cursor] - 1 }!
+                cursor = index.forward[cursor].first {
+                    distance[$0] == distance[cursor] - 1 && excluded[index.symbols[cursor]]?.contains(index.symbols[$0]) != true
+                }!
                 result.append(index.symbols[cursor])
             }
             return result
