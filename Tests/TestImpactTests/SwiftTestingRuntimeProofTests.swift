@@ -4,7 +4,7 @@ import Foundation
 import Testing
 @testable import TestImpact
 
-@Test(arguments: ["recursive", "sharedScopes", "profile", "nested", "scope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "guardedOpaque", "global", "opaque", "doubleRun", "conditionalRun", "escapedRun", "taskLocal", "arguments", "unknownArguments", "shadowArguments", "effectfulArguments", "eager", "referencePayload"])
+@Test(arguments: ["recursive", "sharedScopes", "profile", "nested", "scope", "nonSendableScope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "guardedOpaque", "global", "opaque", "doubleRun", "conditionalRun", "escapedRun", "taskLocal", "arguments", "unknownArguments", "shadowArguments", "effectfulArguments", "eager", "referencePayload"])
 func compiledTestingRuntimeCallbacks(scenario: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("testing-runtime-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -12,7 +12,7 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
     let compiler = try CommandRunner.run("xcrun", ["--find", "swiftc"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
     let plugins = URL(fileURLWithPath: compiler).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib/swift/host/plugins/testing")
     let identity = "try await run()"
-    let scoping = ["scope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "guardedOpaque", "doubleRun", "conditionalRun", "escapedRun", "taskLocal"].contains(scenario)
+    let scoping = ["scope", "nonSendableScope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "guardedOpaque", "doubleRun", "conditionalRun", "escapedRun", "taskLocal"].contains(scenario)
     let callback: String
     switch scenario {
     case "guardedRun", "guardedOpaque": callback = "guard testCase != nil else { try await run(); return }; try await forward(run)"
@@ -28,7 +28,7 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
         func provideScope(for test: Test, testCase: Test.Case?, performing run: @Sendable () async throws -> Void) async throws { \(callback) }
     }
     """
-    let scopeMethod = "func provideScope(for test: Test, testCase: Test.Case?, performing run: @Sendable () async throws -> Void) async throws { \(callback) }"
+    let scopeMethod = "func provideScope(for test: Test, testCase: Test.Case?, performing run: \(scenario == "nonSendableScope" ? "" : "@Sendable ")() async throws -> Void) async throws { \(callback) }"
     let prepare: String
     switch scenario {
     case "global": prepare = "shared = true"
@@ -98,7 +98,7 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
     }
     // Profiling adds a linked initializer. Callback purity cannot close that
     // separate process-inventory gap even when every callback is modeled.
-    let supported = ["recursive", "sharedScopes", "nested", "scope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "arguments"].contains(scenario)
+    let supported = ["recursive", "sharedScopes", "nested", "scope", "nonSendableScope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "arguments"].contains(scenario)
     if scenario == "profile" {
         #expect(graph.functions.values.contains { SwiftTestingRuntimeProof.traits($0, in: graph) })
     }
@@ -213,6 +213,33 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
         "bb2(%2 : $any Error):", "throw %2", "bb3(%3 : $()):", "%5 = tuple ()", "return %5",
         "bb4(%4 : $any Error):", "throw %4"]
     #expect(SwiftTestingRuntimeProof.scopeFlow(skippedError) == nil)
+}
+
+@Test func borrowedScopeConversionPreservesLifetimeAndRejectsSignatureChanges() {
+    let source = "@noescape @Sendable @async @callee_guaranteed () -> @error any Error"
+    let target = source.replacingOccurrences(of: "@Sendable ", with: "")
+    let header = "sil @scope : $@convention(thin) @async (@guaranteed " + source + ") -> @error any Error {"
+    func body(conversion: String, call: String = "%1", extra: [String] = []) -> [String] {
+        [header, "bb0(%0 : $" + source + "):", conversion] + extra + [
+            "try_apply " + call + "() : $" + target + ", normal bb1, error bb2",
+            "bb1(%2 : $()):", "%3 = tuple ()", "return %3", "bb2(%4 : $any Error):", "throw %4"]
+    }
+    let conversion = "%1 = convert_function %0 : $" + source + " to $" + target
+    #expect(SwiftTestingRuntimeProof.scopeFlow(body(conversion: conversion))?.modeledOperations == true)
+    for replacement in [target.replacingOccurrences(of: "@noescape ", with: ""),
+                        "@MainActor " + target,
+                        target.replacingOccurrences(of: "()", with: "(Int)"),
+                        target.replacingOccurrences(of: "@error any Error", with: "Int"),
+                        target.replacingOccurrences(of: "any Error", with: "SpecificError")] {
+        let changed = "%1 = convert_function %0 : $" + source + " to $" + replacement
+        #expect(SwiftTestingRuntimeProof.scopeFlow(body(conversion: changed)) == nil, "\(replacement)")
+    }
+    for escaped in ["%5 = copy_value %1", "store %1 to %99", "%5 = partial_apply [callee_guaranteed] %99(%1)"] {
+        #expect(SwiftTestingRuntimeProof.scopeFlow(body(conversion: conversion, extra: [escaped])) == nil)
+    }
+    let double = body(conversion: conversion, extra: [
+        "try_apply %0() : $" + source + ", normal bb9, error bb2", "bb9(%99 : $()):"])
+    #expect(SwiftTestingRuntimeProof.scopeFlow(double) == nil)
 }
 
 

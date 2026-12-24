@@ -95,6 +95,17 @@ application launches. Their dependencies must be modeled explicitly without
 asserting that process termination erases persistent data. Linked startup and
 package loader effects need their own input and callback contracts.
 
+Borrowed continuation analysis now supports native noescape conversions between
+otherwise identical Sendable and non-Sendable async throwing callbacks. Swift
+Testing emits this conversion when a trait implementation omits Sendable, as
+SnapshotTesting does. Compiler types and every alias use must retain the same
+borrowed signature and one invocation on every normal/error path. Escape,
+storage, copying, actor/result/error changes and repeated invocation are refused.
+The native non-Sendable trait control and all 23 callback scenarios pass; both
+archive formats retain rejection of incomplete evidence. This adds continuation
+ownership support only. It does not close SnapshotTesting's configuration,
+counter, value-destruction or shared-state effect contracts.
+
 A complete runtime specification needs exact code owners, transitive callees,
 test consumers, fixture/resource and source-file readers, shared-state readers
 and writers, resets, lifecycle stages, callback escape and lifetime boundaries,
