@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from macro_launcher import digest, encoding_policy, prepare, receipts
 
 
@@ -72,6 +73,28 @@ class MacroLauncherTests(unittest.TestCase):
             path.write_bytes(original)
         with self.assertRaises(ValueError): receipts(self.capture, None)
         with self.assertRaises(ValueError): receipts(self.capture, self.encoding + '0')
+
+    def test_resolved_plugins_use_a_host_launcher_despite_the_destination_sdk(self):
+        sdk = subprocess.check_output(['xcrun', '--sdk', 'iphonesimulator', '--show-sdk-path'], text=True).strip()
+        operand = '#' + str(self.binary) + '#Plugin'
+        for arguments, index in [(['-load-resolved-plugin', operand], 1),
+                                 (['-load-resolved-plugin=' + operand], 0),
+                                 (['-Xfrontend', '-load-resolved-plugin', '-Xfrontend', operand], 3)]:
+            with patch.dict(os.environ, {'SDKROOT': sdk}):
+                changed = prepare(arguments, self.root, self.capture, self.compiler, self.encoding)
+            value = changed[index].removeprefix('-load-resolved-plugin=')
+            library, launcher, module = value.split('#')
+            self.assertEqual((library, module), ('', 'Plugin'))
+            self.assertIn('platform MACOS', subprocess.check_output(['xcrun', 'vtool', '-show-build', launcher], text=True))
+            self.assertEqual(subprocess.check_output([launcher, 'resolved'], env={}, text=True).splitlines(), [self.encoding, 'resolved'])
+        # The compiler's SDK library/server protocol stays untouched.
+        library = ['-load-resolved-plugin', '/sdk/libMacro.dylib#/sdk/server#SDKMacro']
+        self.assertEqual(prepare(library, self.root, self.capture, self.compiler, self.encoding), library)
+        library_only = ['-load-resolved-plugin', '/sdk/libMacro.dylib##SDKMacro']
+        self.assertEqual(prepare(library_only, self.root, self.capture, self.compiler, self.encoding), library_only)
+        for value in ['#missing', '##Plugin', '#path#', 'path#server#module#extra']:
+            with self.assertRaises(ValueError):
+                prepare(['-load-resolved-plugin', value], self.root, self.capture, self.compiler, self.encoding)
 
 
 if __name__ == '__main__': unittest.main()

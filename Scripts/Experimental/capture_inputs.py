@@ -23,16 +23,24 @@ def plugin_binaries(arguments, directory):
     result = {}
     for index, argument in enumerate(arguments):
         flag, separator, value = argument.partition('=')
-        if flag not in ['-load-plugin-executable', '-load-plugin-library']:
+        if flag not in ['-load-plugin-executable', '-load-plugin-library', '-load-resolved-plugin']:
             continue
         if not separator:
             if index + 1 == len(arguments): raise ValueError('Missing plugin binary: ' + flag)
             value = arguments[index + 1]
-        if flag == '-load-plugin-executable':
+        values = [value]
+        if flag == '-load-resolved-plugin':
+            parts = value.split('#')
+            if len(parts) != 3 or not (parts[0] or parts[1]) or not parts[2]:
+                raise ValueError('Malformed resolved plugin operand: ' + value)
+            values = [part for part in parts[:2] if part]
+        elif flag == '-load-plugin-executable':
             value, separator, module = value.rpartition('#')
             if not separator or not module: raise ValueError('Missing plugin module: ' + argument)
-        path = (pathlib.Path(directory) / value).resolve(strict=True)
-        result[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
+            values = [value]
+        for value in values:
+            path = (pathlib.Path(directory) / value).resolve(strict=True)
+            result[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
     return result
 
 

@@ -114,9 +114,18 @@ class MacroInputsTests(unittest.TestCase):
     def test_frontend_seals_loaded_executable_and_library_bytes(self):
         binary = self.root / 'ExampleMacros'
         binary.write_text('plugin binary')
-        for flag, operand in [('-load-plugin-executable', str(binary) + '#ExampleMacros'), ('-load-plugin-library', str(binary))]:
+        for flag, operand in [('-load-plugin-executable', str(binary) + '#ExampleMacros'),
+                              ('-load-plugin-library', str(binary)),
+                              ('-load-resolved-plugin', str(binary) + '##ExampleMacros'),
+                              ('-load-resolved-plugin', '#' + str(binary) + '#ExampleMacros')]:
             for args in [[flag, operand], [flag + '=' + operand], ['-Xfrontend', flag, '-Xfrontend', operand]]:
                 self.assertEqual(plugin_binaries(args, self.root), {str(binary): self.sha(binary)})
+        server = self.root / 'plugin-server'
+        server.write_text('server binary')
+        self.assertEqual(plugin_binaries(['-load-resolved-plugin', str(binary) + '#' + str(server) + '#ExampleMacros'], self.root),
+                         {str(binary): self.sha(binary), str(server): self.sha(server)})
+        for value in ['#missing', '##Plugin', '#path#', 'path#server#module#extra']:
+            with self.assertRaises(ValueError): plugin_binaries(['-load-resolved-plugin', value], self.root)
         # A successful compiler exit must not bless a changed loaded plugin.
         compiler = self.root / 'mutating-compiler'
         compiler.write_text('''#!/usr/bin/env python3

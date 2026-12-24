@@ -186,21 +186,40 @@ struct CapturedSIL: Sendable {
             guard let i = job.arguments.firstIndex(of: "-module-name"), i + 1 < job.arguments.count else { throw ImpactError("Captured job has no module") }
             let module = job.arguments[i + 1]
             maps[module, default: []].insert(try CASImportMap(arguments: job.arguments, compiler: job.compiler, derived: inputs.derivedData))
-            if seal.macroInputs != nil || seal.inputIdentity?.macroTextEncoding != nil {
+            do {
                 let arguments = job.arguments.filter { $0 != "-Xfrontend" }
                 var loaded = Set<String>()
                 var executables = Set<String>()
                 for index in arguments.indices {
                     let parts = arguments[index].split(separator: "=", maxSplits: 1).map(String.init)
-                    guard let flag = parts.first, ["-load-plugin-executable", "-load-plugin-library"].contains(flag) else { continue }
+                    guard let flag = parts.first, ["-load-plugin-executable", "-load-plugin-library", "-load-resolved-plugin"].contains(flag) else { continue }
                     var operand = parts.count == 2 ? parts[1] : index + 1 < arguments.count ? arguments[index + 1] : ""
-                    if flag == "-load-plugin-executable", let separator = operand.lastIndex(of: "#") { operand = String(operand[..<separator]) }
+                    var paths: [String]
+                    var executable: String?
+                    if flag == "-load-resolved-plugin" {
+                        let fields = operand.split(separator: "#", omittingEmptySubsequences: false).map(String.init)
+                        guard fields.count == 3, !fields[0].isEmpty || !fields[1].isEmpty, !fields[2].isEmpty else {
+                            throw ImpactError("Module \(module): malformed resolved macro plugin operand")
+                        }
+                        paths = fields.prefix(2).filter { !$0.isEmpty }
+                        if fields[0].isEmpty { executable = fields[1] }
+                    } else {
+                        if flag == "-load-plugin-executable" {
+                            guard let separator = operand.lastIndex(of: "#"), separator < operand.index(before: operand.endIndex) else {
+                                throw ImpactError("Module \(module): missing executable macro module")
+                            }
+                            operand = String(operand[..<separator]); executable = operand
+                        }
+                        paths = [operand]
+                    }
                     guard !operand.isEmpty, !operand.hasPrefix("-") else { throw ImpactError("Module \(module): missing captured macro plugin operand") }
-                    let binary = canonical(URL(fileURLWithPath: operand, relativeTo: URL(fileURLWithPath: job.directory)).path)
-                    loaded.insert(binary)
-                    if flag == "-load-plugin-executable" { executables.insert(binary) }
+                    for path in paths {
+                        let binary = canonical(URL(fileURLWithPath: path, relativeTo: URL(fileURLWithPath: job.directory)).path)
+                        loaded.insert(binary)
+                        if path == executable { executables.insert(binary) }
+                    }
                 }
-                guard let binaries = job.pluginBinaries, Set(binaries.keys) == loaded else {
+                guard Set(job.pluginBinaries?.keys.map { $0 } ?? []) == loaded else {
                     throw ImpactError("Module \(module): missing exact loaded macro plugin binary inventory")
                 }
                 if seal.inputIdentity?.macroTextEncoding != nil, !executables.isSubset(of: wrappedPlugins) {

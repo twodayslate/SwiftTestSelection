@@ -10,6 +10,7 @@ import fcntl
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import subprocess
@@ -47,7 +48,7 @@ def prepare(arguments, directory, capture, compiler, encoding):
     result = list(arguments)
     for index, argument in enumerate(arguments):
         flag, equal, operand = argument.partition('=')
-        if flag != '-load-plugin-executable':
+        if flag not in ['-load-plugin-executable', '-load-resolved-plugin']:
             continue
         if not equal:
             operand_index = index + 1
@@ -56,7 +57,19 @@ def prepare(arguments, directory, capture, compiler, encoding):
             if operand_index == len(arguments):
                 raise ValueError('Missing executable macro operand')
             operand = arguments[operand_index]
-        binary, separator, module = operand.rpartition('#')
+        resolved = flag == '-load-resolved-plugin'
+        if resolved:
+            parts = operand.split('#')
+            if len(parts) != 3 or not (parts[0] or parts[1]) or not parts[2]:
+                raise ValueError('Malformed resolved plugin operand')
+            # Library/server pairs retain SDK loading and sandbox behavior.
+            # Only standalone executable macros need this bootstrap.
+            if parts[0]:
+                continue
+            binary, module = parts[1:]
+            separator = '#'
+        else:
+            binary, separator, module = operand.rpartition('#')
         if not separator or not module:
             raise ValueError('Missing executable macro module')
         binary = (Path(directory) / binary).resolve(strict=True)
@@ -75,12 +88,18 @@ def prepare(arguments, directory, capture, compiler, encoding):
                     raise ValueError('Changed macro launcher or original binary')
             else:
                 source.write_text(text)
-                subprocess.run([str(Path(compiler).parent / 'clang'), str(source), '-o', str(launcher)], check=True)
+                if platform.system() != 'Darwin' or platform.machine() not in ['arm64', 'x86_64']:
+                    raise ValueError('Macro text encoding bootstrap requires a supported macOS host')
+                sdk = subprocess.check_output(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], text=True).strip()
+                # Xcode sets SDKROOT to the destination SDK. A macro plugin is
+                # a host program even when the compiled source targets iOS.
+                subprocess.run([str(Path(compiler).parent / 'clang'), '-target', platform.machine() + '-apple-macosx13.0',
+                                '-isysroot', sdk, str(source), '-o', str(launcher)], check=True)
                 record = dict(version=1, binary=str(binary), binarySHA256=binary_hash,
                               launcher=str(launcher), launcherSHA256=digest(launcher),
                               source=str(source), sourceSHA256=digest(source), textEncoding=encoding)
                 receipt.write_text(json.dumps(record, indent=2) + '\n')
-        replacement = str(launcher) + '#' + module
+        replacement = ('#' if resolved else '') + str(launcher) + '#' + module
         if equal:
             result[index] = flag + '=' + replacement
         else:

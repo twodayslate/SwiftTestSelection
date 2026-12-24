@@ -144,20 +144,61 @@ import Testing
     let resolvedBinary = try #require(realpath(product.path, nil)); defer { free(resolvedBinary) }
     let binaryPath = String(cString: resolvedBinary)
     var withPlugin = complete
+    withPlugin["arguments"] = ["-module-name", "M", "-g", "-Onone", "-load-resolved-plugin", "#" + binaryPath + "#Plugin"]
     withPlugin["pluginBinaries"] = [binaryPath: try ArtifactFiles.digest(product)]
     try JSONSerialization.data(withJSONObject: withPlugin).write(to: manifest)
     seal["manifests"] = ["job/manifest.json": try ArtifactFiles.digest(manifest)]
     #expect(try load().pluginBinaries[binaryPath] == ArtifactFiles.digest(product))
+    withPlugin.removeValue(forKey: "pluginBinaries")
+    try JSONSerialization.data(withJSONObject: withPlugin).write(to: manifest)
+    seal["manifests"] = ["job/manifest.json": try ArtifactFiles.digest(manifest)]
+    #expect(throws: ImpactError.self) { try load() }
     withPlugin["pluginBinaries"] = [binaryPath: "stale-plugin-bytes"]
     try JSONSerialization.data(withJSONObject: withPlugin).write(to: manifest)
     seal["manifests"] = ["job/manifest.json": try ArtifactFiles.digest(manifest)]
     #expect(throws: (any Error).self) { try load() }
 
+    // Resolved SDK libraries can load in process or through a server. Seal
+    // both loaded files even when no package macro contract is available.
+    let server = root.appendingPathComponent("sdk-plugin-server")
+    try Data("server bytes".utf8).write(to: server)
+    let serverRealpath = try #require(realpath(server.path, nil)); defer { free(serverRealpath) }
+    let serverPath = String(cString: serverRealpath)
+    for serverOperand in ["", serverPath] {
+        withPlugin["arguments"] = ["-module-name", "M", "-g", "-Onone", "-load-resolved-plugin", binaryPath + "#" + serverOperand + "#SDKMacro"]
+        var binaries = [binaryPath: try ArtifactFiles.digest(product)]
+        if !serverOperand.isEmpty { binaries[serverPath] = try ArtifactFiles.digest(server) }
+        withPlugin["pluginBinaries"] = binaries
+        try JSONSerialization.data(withJSONObject: withPlugin).write(to: manifest)
+        seal["manifests"] = ["job/manifest.json": try ArtifactFiles.digest(manifest)]
+        let sdkCapture = try load()
+        #expect(sdkCapture.pluginBinaries == binaries)
+        var sdkRetained = XcodeBuildArtifact(revision: revision, context: [:], toolchain: "compiler",
+            buildLogDigest: logDigest, buildSettingsDigest: settingsDigest, productsDirectory: products.path,
+            xctestrun: "app", products: productManifest)
+        try sdkRetained.captureBindingInputs(log: "unsupported", source: root, captured: sdkCapture)
+        let sdkRestored = try JSONDecoder().decode(XcodeBuildArtifact.self, from: JSONEncoder().encode(sdkRetained))
+        try sdkRestored.verifyCapturedCompilerInputs()
+        for path in binaries.keys {
+            let file = URL(fileURLWithPath: path), original = try Data(contentsOf: file)
+            try Data("changed SDK plugin".utf8).write(to: file)
+            #expect(throws: (any Error).self) { try sdkCapture.validateFiles() }
+            #expect(throws: (any Error).self) { try sdkRestored.verifyCapturedCompilerInputs() }
+            try original.write(to: file)
+        }
+        if !serverOperand.isEmpty {
+            withPlugin["pluginBinaries"] = [binaryPath: try ArtifactFiles.digest(product)]
+            try JSONSerialization.data(withJSONObject: withPlugin).write(to: manifest)
+            seal["manifests"] = ["job/manifest.json": try ArtifactFiles.digest(manifest)]
+            #expect(throws: ImpactError.self) { try load() }
+        }
+    }
+
     // Opting in requires a receipt for every executable operand. The graph
     // retains the original plugin identity and separately seals its bootstrap.
     let encoding = "0x1f5:0x0:0x0"
     seal["inputIdentity"] = ["macroTextEncoding": encoding]
-    withPlugin["arguments"] = ["-module-name", "M", "-g", "-Onone", "-load-plugin-executable", binaryPath + "#Plugin"]
+    withPlugin["arguments"] = ["-module-name", "M", "-g", "-Onone", "-load-plugin-executable", binaryPath + "#Plugin", "-load-resolved-plugin", "#" + binaryPath + "#Plugin"]
     withPlugin["pluginBinaries"] = [binaryPath: try ArtifactFiles.digest(product)]
     try JSONSerialization.data(withJSONObject: withPlugin).write(to: manifest)
     seal["manifests"] = ["job/manifest.json": try ArtifactFiles.digest(manifest)]
@@ -187,6 +228,9 @@ import Testing
     #expect(retained.helperBindingBuild == nil)
     let restoredLauncher = try JSONDecoder().decode(XcodeBuildArtifact.self, from: JSONEncoder().encode(retained))
     try restoredLauncher.verifyCapturedCompilerInputs()
+    var conflicting = restoredLauncher
+    conflicting.compilerPluginFiles = [launcher.path: "different-sealed-digest"]
+    #expect(throws: ImpactError.self) { try conflicting.verifyCapturedCompilerInputs() }
     for file in [receipt, launcher, launcherSource] {
         let original = try Data(contentsOf: file)
         try Data("changed".utf8).write(to: file)

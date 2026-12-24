@@ -90,6 +90,10 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
         // The log retains original plugin operands. Also bind the sealed
         // bootstrap used for execution, without changing macro ownership.
         files = captured?.macroLauncherFiles ?? [:]
+        for (path, hash) in captured?.pluginBinaries ?? [:] {
+            if let prior = files[path], prior != hash { throw ImpactError("Macro plugin input disagreement: " + path) }
+            files[path] = hash
+        }
         func record(_ file: URL) throws {
             let path = file.standardizedFileURL.resolvingSymlinksInPath().path
             if files[path] == nil { files[path] = try ArtifactFiles.digest(URL(fileURLWithPath: path)) }
@@ -121,7 +125,7 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
             // even at the initial snapshot. Preserve forwarded/joined forms.
             let inputFlags = XcodeResourceInputs.swiftHeaderInputs.union(["-vfsoverlay", "-ivfsoverlay",
                 "-fmodule-map-file", "-explicit-swift-module-map-file"])
-            let pluginFlags = ["-load-plugin-executable", "-load-plugin-library", "-external-plugin-path", "-plugin-path"]
+            let pluginFlags = ["-load-plugin-executable", "-load-plugin-library", "-load-resolved-plugin", "-external-plugin-path", "-plugin-path"]
             for index in operands.indices {
                 let parts = operands[index].split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
                 guard let flag = parts.first, pluginFlags.contains(flag) else { continue }
@@ -133,8 +137,16 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
                     guard path == pluginRoot || path.hasPrefix(pluginRoot + "/") else {
                         throw ImpactError("Module \(module): unbounded custom plugin search path: \(operand)")
                     }
-                } else if flag == "-load-plugin-executable", let captured, let macro = captured.macroInputs {
-                    let (binary, hash) = try macro.authenticate(executable: operand, consumer: module, inputDirectory: inputDirectory, capture: captured)
+                } else if ["-load-plugin-executable", "-load-resolved-plugin"].contains(flag), let captured, let macro = captured.macroInputs {
+                    let executable: String
+                    if flag == "-load-resolved-plugin" {
+                        let parts = operand.split(separator: "#", omittingEmptySubsequences: false)
+                        guard parts.count == 3, parts[0].isEmpty, !parts[1].isEmpty, !parts[2].isEmpty else {
+                            throw ImpactError("Module \(module): unsupported resolved macro library/server boundary")
+                        }
+                        executable = String(parts[1]) + "#" + String(parts[2])
+                    } else { executable = operand }
+                    let (binary, hash) = try macro.authenticate(executable: executable, consumer: module, inputDirectory: inputDirectory, capture: captured)
                     for (path, hash) in macro.files {
                         if let existing = files[path], existing != hash { throw ImpactError("Macro plugin input disagreement: \(path)") }
                         files[path] = hash

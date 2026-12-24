@@ -49,7 +49,9 @@ import Testing
     let evidence = try HelperBindingBuildEvidence.capture(log: log, source: source, sourceInputs: ArtifactFiles.sourceInputs(log: log, directory: source), artifact: artifact, captured: capture)
     #expect(evidence.matches(artifact))
     #expect(evidence.inputFiles == fresh.files)
-    for suffix in ["-load-plugin-executable=" + operand, "-Xfrontend -load-plugin-executable -Xfrontend " + operand] {
+    for suffix in ["-load-plugin-executable=" + operand, "-Xfrontend -load-plugin-executable -Xfrontend " + operand,
+                   "-load-resolved-plugin #" + operand, "-load-resolved-plugin=#" + operand,
+                   "-Xfrontend -load-resolved-plugin -Xfrontend #" + operand] {
         #expect(try XcodeFreshExtractionInputs.read(log: prefix + suffix, source: source, captured: capture).files == fresh.files)
     }
     let alias = operand.replacingOccurrences(of: "/private/var/", with: "/var/").replacingOccurrences(of: "/private/tmp/", with: "/tmp/")
