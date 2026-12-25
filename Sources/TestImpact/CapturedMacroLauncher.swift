@@ -20,21 +20,27 @@ struct CapturedMacroLauncher: Decodable {
     var sourceSHA256: String
     var textEncoding: String
     var activityMode: String? = nil
+    var logBootstrap: String? = nil
 
-    static func source(binary: String, encoding: String, activity: String? = nil) -> String {
+    static func source(binary: String, encoding: String, activity: String? = nil, logBootstrap: String? = nil) -> String {
         let literal = "\"" + binary.utf8.map { String(format: "\\x%02x", $0) }.joined() + "\""
-        return "#include <stdlib.h>\n#include <unistd.h>\nint main(int argc, char **argv) {\n" +
+        return (logBootstrap == "swift" ? "#include <os/log.h>\n" : "") +
+            "#include <stdlib.h>\n#include <unistd.h>\nint main(int argc, char **argv) {\n" +
             "  if (setenv(\"__CF_USER_TEXT_ENCODING\", \"" + encoding + "\", 1)) return 126;\n" +
             (activity == "disable" ? "  if (setenv(\"OS_ACTIVITY_MODE\", \"disable\", 1)) return 126;\n" : "") +
+            (logBootstrap == "swift" ? "  (void)os_log_create(\"com.apple.swift\", \"SectionScan\");\n" : "") +
             "  argv[0] = " + literal + ";\n  execv(argv[0], argv);\n  return 127;\n}\n"
     }
 
-    func verifiedFiles(receipt: URL, session: URL, encoding: String?, activity: String? = nil, products: URL,
+    func verifiedFiles(receipt: URL, session: URL, encoding: String?, activity: String? = nil, logBootstrap: String? = nil, products: URL,
                        productManifest: [String: String]) throws -> [String: String] {
         let root = try Self.canonical(session.path) + "/wrapper/macro-launchers"
         let folder = receipt.deletingLastPathComponent()
         let productRoot = try Self.canonical(products.path)
-        guard ((version == 1 && activity == nil) || (version == 2 && activity == "disable")),
+        guard ((version == 1 && activity == nil && logBootstrap == nil) ||
+               (version == 2 && activity == "disable" && logBootstrap == nil) ||
+               (version == 3 && activity == "disable" && logBootstrap == "swift")),
+              logBootstrap == self.logBootstrap,
               activity == activityMode, encoding == textEncoding,
               textEncoding.range(of: #"^0x[0-9a-fA-F]+:0x[0-9a-fA-F]+:0x[0-9a-fA-F]+$"#, options: .regularExpression) != nil else {
             throw ImpactError("Mismatched captured macro launcher version, encoding or activity policy")
@@ -60,7 +66,7 @@ struct CapturedMacroLauncher: Decodable {
                 throw ImpactError("Changed captured macro launcher input: " + path)
             }
         }
-        guard try String(contentsOfFile: source, encoding: .utf8) == Self.source(binary: binary, encoding: textEncoding, activity: activityMode) else {
+        guard try String(contentsOfFile: source, encoding: .utf8) == Self.source(binary: binary, encoding: textEncoding, activity: activityMode, logBootstrap: logBootstrap) else {
             throw ImpactError("Captured macro launcher source does not match the closed encoding bootstrap")
         }
         return files
