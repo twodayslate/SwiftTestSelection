@@ -220,6 +220,25 @@ import Testing
     let bootstrapped = try load()
     #expect(bootstrapped.macroLauncherFiles.count == 4)
     #expect(bootstrapped.pluginBinaries == [binaryPath: try ArtifactFiles.digest(product)])
+    seal["inputIdentity"] = ["macroTextEncoding": encoding, "macroActivityMode": "disable"]
+    #expect(throws: ImpactError.self) { try load() }
+    let originalLauncherSource = try Data(contentsOf: launcherSource)
+    let originalLauncherReceipt = try Data(contentsOf: receipt)
+    try Data(CapturedMacroLauncher.source(binary: binaryPath, encoding: encoding, activity: "disable").utf8).write(to: launcherSource)
+    var activityRecord = launcherRecord
+    activityRecord["version"] = 2
+    activityRecord["activityMode"] = "disable"
+    activityRecord["sourceSHA256"] = try ArtifactFiles.digest(launcherSource)
+    try JSONSerialization.data(withJSONObject: activityRecord).write(to: receipt)
+    seal["macroLaunchers"] = [receipt.path: try ArtifactFiles.digest(receipt)]
+    let quietMacro = try load()
+    #expect(quietMacro.macroLauncherFiles.count == 4)
+    try quietMacro.validateFiles()
+    seal["inputIdentity"] = ["macroTextEncoding": encoding]
+    #expect(throws: ImpactError.self) { try load() }
+    try originalLauncherSource.write(to: launcherSource)
+    try originalLauncherReceipt.write(to: receipt)
+    seal["macroLaunchers"] = [receipt.path: try ArtifactFiles.digest(receipt)]
     var retained = XcodeBuildArtifact(revision: revision, context: [:], toolchain: "compiler",
         buildLogDigest: logDigest, buildSettingsDigest: settingsDigest, productsDirectory: products.path,
         xctestrun: "app", products: productManifest)
