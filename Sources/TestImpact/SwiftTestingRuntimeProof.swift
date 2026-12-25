@@ -35,8 +35,8 @@ enum SwiftTestingRuntimeProof {
         var metadataCleanup: Bool
     }
 
-    /// Native arrays of compiler-authenticated Swift scalars have no project
-    /// Collection witnesses or element destruction. Provider effects are checked
+    /// Native arrays of compiler-authenticated Swift scalars and literal strings
+    /// have no project Collection witnesses or element destruction. Provider effects are checked
     /// independently; a native result type alone does not establish locality.
     static func arguments(_ node: FunctionNode, in graph: DependencyGraph) -> Bool {
         if node.swiftTestingDeferredProviderCount == 0 { return true }

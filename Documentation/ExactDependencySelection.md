@@ -412,3 +412,24 @@ namesake. Other attributes and qualified/unknown actors retain fallback. SDK
 Testing registration may hop to the authenticated SDK singleton; its exact
 getter, metatype, executor hop and release are checked, and project definitions
 of that getter are rejected. This does not waive custom actor or case effects.
+
+## Literal string argument arrays
+
+Deferred argument providers can now return native `Array<Swift.String>` as well
+as the previously authenticated numeric and Boolean arrays. The compiler
+demangler must identify Swift's element type. Every provider instruction,
+reference, state access, dispatch and lifetime remains checked; an SDK return
+type alone does not authorize an effectful provider. Only the existing closed
+SDK metadata/literal constructors are permitted. Shadow types, shared arrays,
+interpolation and effectful helper calls retain fallback. Native user enums and
+custom collections require their own witness/effect evidence and are not
+authorized by this addition.
+
+The native callback matrix now passes 34 cases, including ASCII, Unicode and
+empty strings and four new negative providers. Both archive formats preserve
+exact selection for an unrelated method and an edited argument literal. Missing
+provider evidence, extra edges, shared state, destruction, dynamic dispatch and
+a project replacement of Swift's literal constructor are rejected. Four
+compiled/captured functions covering 53 cases pass in 17.768 seconds. These are
+bounded tool controls, not consumer exactness or timing savings. The module and
+analysis cache fingerprints require regenerated evidence.
