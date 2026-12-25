@@ -26,6 +26,10 @@ enum SwiftTestingDiscoveryEffects {
         "$s7Testing5TraitPA2A09ConditionB0VRszrlE8disabled2if_14sourceLocationAESbyYbKXA_AA7CommentVSgAA06SourceG0VtFZ",
         "$s7Testing14SourceLocationV6__here6fileID0E4Path4line6columnACSS_SSS2itFZ",
         "$s7Testing14__SourceBoundsV21__uncheckedLowerBound05upperF0AcA0B8LocationV_Si4line_Si6columnttcfC",
+        // SDK Testing constructs an Objective-C selector for class methods whose
+        // names start with test. Its inlinable body only interns that String;
+        // it neither instantiates the suite nor dispatches the test method.
+        "$s7Testing26__xcTestCompatibleSelectory10ObjectiveC0E0VSgSSF",
     ]
 
     static func models(_ line: String, directReferences: [String: String], nilActors: inout Set<Substring>) -> Bool {

@@ -20,6 +20,7 @@ struct CapturedSIL: Sendable {
     var systemClangInputs: [String: String] = [:]
     var linkedInputs: [String: LinkedAvailabilityInputs] = [:]
     var pluginBinaries: [String: String] = [:]
+    var sdkMacroLibraries: [String: Set<String>] = [:]
     var macroLauncherFiles: [String: String] = [:]
     // Keep the sealed requirement even when partial coverage forces replay.
     // Such maps cannot establish the complete compiler input inventory.
@@ -177,6 +178,7 @@ struct CapturedSIL: Sendable {
         }
         var maps: [String: Set<CASImportMap?>] = [:]
         var printingArguments: [String: [String]] = [:], conflictingArguments = Set<String>()
+        var sdkMacroLibraries: [String: Set<String>] = [:]
         for (relative, digest) in seal.manifests.sorted(by: { $0.key < $1.key }) {
             let path = directory.appendingPathComponent(relative).standardizedFileURL.resolvingSymlinksInPath()
             guard path.path.hasPrefix(directory.resolvingSymlinksInPath().path + "/"), try ArtifactFiles.digest(path) == digest else {
@@ -249,6 +251,8 @@ struct CapturedSIL: Sendable {
             let sources = Set(job.sourceFiles.map { absolute($0).path })
             guard sources == Set((seal.inventory[module] ?? []).map(canonical)) else { invalid.insert(module); continue }
             for (source, hash) in job.sources { try record(absolute(source).path, hash) }
+            let sdkLibraries = SDKMacroLibraries.authenticated(arguments: job.arguments, compiler: job.compiler, files: job.pluginBinaries ?? [:])
+            sdkMacroLibraries[module] = sdkMacroLibraries[module].map { $0.intersection(sdkLibraries) } ?? sdkLibraries
             if let command = job.moduleInterfaceCommand(), printingArguments[module].map({ $0 == command }) != false {
                 printingArguments[module] = command
             } else {
@@ -305,6 +309,7 @@ struct CapturedSIL: Sendable {
             result.fingerprints[path] = digest
         }
         result.pluginBinaries = pluginBinaries
+        result.sdkMacroLibraries = sdkMacroLibraries.filter { modules[$0.key] != nil }
         result.macroLauncherFiles = launcherFiles
         result.moduleInterfaceCommands = printingArguments.filter { modules[$0.key] != nil && !conflictingArguments.contains($0.key) }
         result.buildSeal = (inputs.derivedData.appendingPathComponent("Build/Products"), products, logDigest, settingsDigest)

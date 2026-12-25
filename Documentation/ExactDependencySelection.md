@@ -4,6 +4,28 @@ For compiler-bound per-test fixture dispatch, see
 [verified launch inputs](LaunchEnvironmentSelection.md). This removes supported
 unreachable indirect feature edges without waiving unrelated runtime evidence.
 
+## SDK loader and selector-registration precision
+
+The captured SDK `SwiftMacros` library has a separate loader-identity proof.
+It requires the selected Xcode compiler and SDK, the exact supported platform's
+`libSwiftMacros.dylib#swift-plugin-server#SwiftMacros` binding, and both sealed
+binary hashes in every captured job for the module. Missing, duplicate, shadowed,
+changed or mismatched inputs retain unknown-plugin fallback. This only permits
+independent authentication of SDK Testing macro origins: `TaskLocal`,
+`DebugDescription` and all other Swift macro names remain unmodeled and retain
+their full-input comparison. It grants no macro effect exemption.
+
+Swift Testing class methods named `test…` also emit the SDK's
+`__xcTestCompatibleSelector(String)` metadata conversion. The selected SDK's
+inlinable implementation only constructs an Objective-C selector; it does not
+construct the suite or invoke the method. That exact ABI joins the existing SDK
+metadata operations. Native macOS and iOS Simulator controls cover structs,
+classes and inherited classes, and retain fallback for eager custom traits.
+The four class controls fail before this addition and pass afterward. The
+combined six-function native/macro/registration matrix passes in 7.479 seconds;
+this does not establish real-app exactness or execution savings. Graph caches
+are invalidated, and consumer adoption requires a fresh matching capture.
+
 The consumer's requirement is the exact set of tests with genuine dependencies
 on a change. A dependent test remains required even when that particular edit
 does not make its assertions fail. Compare raw impact selection separately from
