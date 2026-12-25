@@ -138,10 +138,14 @@ public enum SILParser {
         static let method = try! NSRegularExpression(pattern: #"\b(class_method|super_method|witness_method|objc_method|objc_super_method)\b.*#([^\s:]+)"#)
         static let witnessType = try! NSRegularExpression(pattern: #"\bwitness_method \$([\w.]+),"#)
         static let classTable = try! NSRegularExpression(pattern: #"^sil_vtable(?: \[[^\]]+\])* ([\w.]+) \{"#)
-        static let witnessTable = try! NSRegularExpression(pattern: #"^sil_witness_table(?: [\w]+| \[[^\]]+\])* ([\w.]+): ([\w.]+) module ([\w]+) \{"#)
-        static let baseProtocol = try! NSRegularExpression(pattern: #"^base_protocol ([\w.]+): ([\w.]+): \1 module (\w+)$"#)
-        static let associatedScope = try! NSRegularExpression(pattern: #"^associated_conformance \(TestScopeProvider: TestScoping\): ([\w.]+): TestScoping module ([\w]+)$"#)
-        static let externalWitness = try! NSRegularExpression(pattern: #"^sil_witness_table(?: [\w]+| \[[^\]]+\])* ([\w.]+): ([\w.]+) module ([\w]+)$"#)
+        // Macro-generated nominal identifiers can themselves begin with $s.
+        // Keep their complete literal receiver identity in the inventory; they
+        // are neither native scalar aliases nor permission to ignore effects.
+        static let witnessReceiver = #"([\w.]+|\$s\w+)"#
+        static let witnessTable = try! NSRegularExpression(pattern: #"^sil_witness_table(?: [\w]+| \[[^\]]+\])* "# + witnessReceiver + #": ([\w.]+) module ([\w]+) \{"#)
+        static let baseProtocol = try! NSRegularExpression(pattern: #"^base_protocol ([\w.]+): "# + witnessReceiver + #": \1 module (\w+)$"#)
+        static let associatedScope = try! NSRegularExpression(pattern: #"^associated_conformance \(TestScopeProvider: TestScoping\): "# + witnessReceiver + #": TestScoping module ([\w]+)$"#)
+        static let externalWitness = try! NSRegularExpression(pattern: #"^sil_witness_table(?: [\w]+| \[[^\]]+\])* "# + witnessReceiver + #": ([\w.]+) module ([\w]+)$"#)
         static let value = try! NSRegularExpression(pattern: #"^(%[\w]+) ="#)
         static let conversion = try! NSRegularExpression(pattern: #"^(%[\w]+) = (?:thin_to_thick_function|convert_function|convert_escape_to_noescape|copy_value|move_value|begin_borrow|partial_apply)(?: \[[^\]]*\])* (%[\w]+)"#)
         static let metatype = try! NSRegularExpression(pattern: #"@(?:thick|thin|objc_metatype) ([^\r\n]+?)\.(?:Type|Protocol)(?=[, )]|$)"#)
