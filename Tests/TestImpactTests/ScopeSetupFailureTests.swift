@@ -4,7 +4,7 @@ import Foundation
 import Testing
 @testable import TestImpact
 
-@Test(arguments: ["throwingSetup", "statefulSetup", "opaqueSetup", "swallowedFailure", "doubleRun", "normalSkip", "alwaysThrow", "propagatedSetup", "swallowedForwardFailure", "nestedPropagatedSetup", "nestedSwallowedSetup", "throwAfterRun"])
+@Test(arguments: ["throwingSetup", "statefulSetup", "opaqueSetup", "requiredSetup", "requiredSetupAndDefer", "swallowedFailure", "doubleRun", "normalSkip", "alwaysThrow", "alwaysTrap", "propagatedSetup", "swallowedForwardFailure", "nestedPropagatedSetup", "nestedSwallowedSetup", "throwAfterRun"])
 func compiledScopesDistinguishSetupFailureFromSkippedExecution(scenario: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("scope-setup-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -15,10 +15,13 @@ func compiledScopesDistinguishSetupFailureFromSkippedExecution(scenario: String)
     let invocation = "try await run()"
     let body: String
     switch scenario {
+    case "requiredSetup": body = "try #require(ready()); " + invocation
+    case "requiredSetupAndDefer": body = "defer { shared = true }; try #require(ready()); " + invocation
     case "swallowedFailure": body = "do { try setup(false) } catch { return }; " + invocation
     case "doubleRun": body = "try setup(false); " + invocation + "; " + invocation
     case "normalSkip": body = "if testCase != nil { return }; " + invocation
     case "alwaysThrow": body = "throw SetupFailure.failed"
+    case "alwaysTrap": body = "fatalError(\"No continuation\")"
     case "propagatedSetup": body = "try await forward(run)"
     case "swallowedForwardFailure": body = "do { try await forward(run) } catch {}"
     case "nestedPropagatedSetup": body = "try await propagate(run)"
@@ -30,6 +33,7 @@ func compiledScopesDistinguishSetupFailureFromSkippedExecution(scenario: String)
     let files = ["Traits.swift": """
     import Testing
     enum SetupFailure: Error { case failed }
+    func ready() -> Bool { true }
     nonisolated(unsafe) var shared = false
     @_silgen_name("runtime_setup_effect") func opaque()
     func setup(_ fail: Bool) throws { \(effect)if fail { throw SetupFailure.failed } }
@@ -69,12 +73,12 @@ func compiledScopesDistinguishSetupFailureFromSkippedExecution(scenario: String)
     let implementation = try #require(graph.functions.values.first {
         $0.name == "Marker.provideScope(for:testCase:performing:)"
     })
-    let bounded = ["throwingSetup", "statefulSetup", "opaqueSetup", "propagatedSetup", "nestedPropagatedSetup", "throwAfterRun"].contains(scenario)
+    let bounded = ["throwingSetup", "statefulSetup", "opaqueSetup", "requiredSetup", "requiredSetupAndDefer", "propagatedSetup", "nestedPropagatedSetup", "throwAfterRun"].contains(scenario)
     for data in [try GraphArchive.encode(captured), try JSONEncoder().encode(captured)] {
         let restored = try #require(GraphArchive.decode(data).dependencies)
         #expect(SwiftTestingRuntimeProof.continuationBounded(implementation.id, in: restored) == bounded, "\(scenario)")
         if bounded {
-            #expect(restored.functions[implementation.id]?.swiftTestingScopeFlow?.version == 2)
+            #expect(restored.functions[implementation.id]?.swiftTestingScopeFlow?.version == 3)
             for fault in ["missing", "version", "callee", "errorBounds", "errorPropagation"] {
                 var changed = restored
                 switch fault {
@@ -87,7 +91,7 @@ func compiledScopesDistinguishSetupFailureFromSkippedExecution(scenario: String)
                 #expect(!SwiftTestingRuntimeProof.continuationBounded(implementation.id, in: changed), "\(fault)")
             }
         }
-        if ["statefulSetup", "opaqueSetup"].contains(scenario) {
+        if ["statefulSetup", "opaqueSetup", "requiredSetupAndDefer"].contains(scenario) {
             #expect(!SwiftTestingRuntimeProof.bounded([implementation.id], in: restored, scope: true))
             #expect(restored.testDiagnostics[tests[0]]?.isEmpty == false)
         }

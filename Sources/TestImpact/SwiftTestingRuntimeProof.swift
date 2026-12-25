@@ -204,7 +204,7 @@ enum SwiftTestingRuntimeProof {
                   node.uncertainties.subtracting(scope ? ["Indirect function invocation"] : []).isEmpty else { return false }
             let ordinary = actorLifetime ? refs.subtracting([SwiftTestingMainActorLifetime.getter]) : refs
             if body.version == 2 {
-                guard scope, let flow = node.swiftTestingScopeFlow, [1, 2].contains(flow.version), flow.modeledOperations,
+                guard scope, let flow = node.swiftTestingScopeFlow, [1, 2, 3].contains(flow.version), flow.modeledOperations,
                       continuationBounded(id, in: graph),
                       flow.forwards.keys.allSatisfy({ visit($0, scope: true) }),
                       ordinary.subtracting(flow.forwards.keys).allSatisfy({ visit($0, scope: false) }) else { return false }

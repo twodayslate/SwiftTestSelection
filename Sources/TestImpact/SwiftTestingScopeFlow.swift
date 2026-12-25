@@ -9,7 +9,7 @@ extension SwiftTestingRuntimeProof {
     /// Only a compiler noescape Sendable conversion may alias the input.
     /// Storage, capture, loops, repeated calls and skipped exits stay unsupported.
     struct ScopeFlow: Codable, Equatable, Sendable {
-        var version = 2
+        var version = 3
         var parameter: Int
         var forwards: [String: Int]
         var modeledOperations: Bool
@@ -99,6 +99,13 @@ extension SwiftTestingRuntimeProof {
                 guard !successors.isEmpty else { return nil }
                 blocks[current]!.next = successors
             case "return", "throw": blocks[current]!.exit = op
+            case "unreachable":
+                // Swift Testing's throwing generic assertion helper can have
+                // a compiler-impossible error successor. It cannot return
+                // normally or skip into another block. This is termination
+                // evidence only: the ordinary effect proof remains open.
+                blocks[current]!.exit = op
+                modeled = false
             case "enum":
                 if rhs == "enum $Optional<any Actor>, #Optional.none!enumelt", let end = line.range(of: " = ") {
                     nilActors.insert(String(line[..<end.lowerBound]))
@@ -111,7 +118,7 @@ extension SwiftTestingRuntimeProof {
             }
         }
         guard blocks.count <= 64 else { return nil }
-        var active = Set<String>(), completed = Set<String>(), normalExit = false, earlyFailure = false
+        var active = Set<String>(), completed = Set<String>(), normalExit = false, invokedErrorExit = false, earlyFailure = false
         func visit(_ id: String, calls: Int) -> Bool {
             let key = id + ":" + String(calls)
             if completed.contains(key) { return true }
@@ -125,6 +132,9 @@ extension SwiftTestingRuntimeProof {
             } else if block.exit == "throw" {
                 result = true // The bound above permits zero or one invocation.
                 earlyFailure = earlyFailure || count == 0
+                invokedErrorExit = invokedErrorExit || count == 1
+            } else if block.exit == "unreachable" {
+                result = true
             } else {
                 result = !block.next.isEmpty && block.next.allSatisfy { visit($0, calls: count) }
             }
@@ -132,13 +142,13 @@ extension SwiftTestingRuntimeProof {
             if result { completed.insert(key) }
             return result
         }
-        guard visit("bb0", calls: 0), normalExit || !earlyFailure else { return nil }
+        guard visit("bb0", calls: 0), normalExit || invokedErrorExit else { return nil }
         // A forwarded scope may itself fail before invoking the input. Its
         // caller must propagate that failure, rather than catch it and return
         // normally as though the continuation had run.
         func escapes(_ id: String, active: Set<String>) -> Bool {
             guard !active.contains(id), let block = blocks[id], block.calls == 0 else { return false }
-            if let exit = block.exit { return exit == "throw" }
+            if let exit = block.exit { return exit == "throw" || exit == "unreachable" }
             return !block.next.isEmpty && block.next.allSatisfy { escapes($0, active: active.union([id])) }
         }
         let escaping = forwardedErrors.keys.filter { target in
@@ -159,7 +169,7 @@ extension SwiftTestingRuntimeProof {
                 guard let earlyFailure = visit(callback) else { return nil }
                 active.remove(id); complete[id] = earlyFailure; return earlyFailure
             }
-            guard let flow = graph.functions[id]?.swiftTestingScopeFlow, [1, 2].contains(flow.version) else { return nil }
+            guard let flow = graph.functions[id]?.swiftTestingScopeFlow, [1, 2, 3].contains(flow.version) else { return nil }
             let escaping = Set(flow.escapingForwardedErrors ?? [])
             guard escaping.count == (flow.escapingForwardedErrors?.count ?? 0),
                   escaping.isSubset(of: Set(flow.forwards.keys)),
