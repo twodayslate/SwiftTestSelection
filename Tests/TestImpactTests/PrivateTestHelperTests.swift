@@ -84,11 +84,27 @@ final class Calendar: UITestCase {
     for text in unsafe { #expect(parse(text).units.compactMap(\.privateTestHelper).isEmpty, "\(text)") }
 }
 
+private struct CompiledPrivateHelperFixture {
+    let root: URL
+    let before: String
+    let after: String
+    let current: XcodeTestGraph
+    let added: Bool
+    let safety: String
+}
+
 @Test(arguments: [false, true], ["plain", "escape", "objc", "state", "lifecycle"])
 func compiledPrivateXCTestHelpersSelectOnlyProvenConsumers(added: Bool, safety: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("private-helper-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
+    let fixture = try capturePrivateHelperFixture(root: root, added: added, safety: safety)
+    if let report = try verifyPrivateHelperPrecisionAndFallbacks(fixture) {
+        try verifyPrivateHelperScopes(fixture, report: report)
+    }
+}
+
+private func capturePrivateHelperFixture(root: URL, added: Bool, safety: String) throws -> CompiledPrivateHelperFixture {
     let helper = added ? navigationHelper : sharingHelper
     // Keep the old caller statements: removed historical SDK effects have no
     // head compiler evidence, even when the replacement helper itself is safe.
@@ -127,8 +143,15 @@ func compiledPrivateXCTestHelpersSelectOnlyProvenConsumers(added: Bool, safety: 
     current.dependencies = graph
     // Evidence must survive the graph/archive JSON boundary used by consumers.
     current = try JSONDecoder().decode(XcodeTestGraph.self, from: JSONEncoder().encode(current))
+    return .init(root: root, before: before, after: after, current: current, added: added, safety: safety)
+}
+
+private func verifyPrivateHelperPrecisionAndFallbacks(_ fixture: CompiledPrivateHelperFixture) throws -> ImpactReport? {
+    let current = fixture.current, added = fixture.added, safety = fixture.safety
+    let tests = current.tests
+    let graph = try #require(current.dependencies)
     var base = current.sources
-    base["UI:UI.swift"] = SwiftSourceSnapshot.parse(before, path: "UI.swift", module: "UI")
+    base["UI:UI.swift"] = SwiftSourceSnapshot.parse(fixture.before, path: "UI.swift", module: "UI")
     let source = XcodeHeadOnlySources(base: base, mappings: current.mappings)
     let opaque = DependencyIndex(graph).paths(to: Set(graph.functions.values.filter(\.hasOpaqueRuntimeDependency).map(\.id)))
     let unrelated = "UI/Calendar/testCalendar()"
@@ -140,7 +163,7 @@ func compiledPrivateXCTestHelpersSelectOnlyProvenConsumers(added: Bool, safety: 
     if safety != "plain" {
         #expect(report.selectedTests.contains(unrelated))
         #expect(report.diagnostics.contains { $0.code == (added ? "head_only_declaration_change" : safety == "objc" ? "head_only_unsupported_body" : "head_only_runtime_uncertainty") })
-        return
+        return nil
     }
     let helperUnit = try #require(current.sources["UI:UI.swift"]?.units.first { $0.privateTestHelper != nil })
     #expect(PrivateTestHelperIsolation.proves(helperUnit, previous: base["UI:UI.swift"]?.units.first { $0.key == helperUnit.key }, current: current, base: base, graph: graph, index: DependencyIndex(graph)))
@@ -214,6 +237,22 @@ func compiledPrivateXCTestHelpersSelectOnlyProvenConsumers(added: Bool, safety: 
     #expect(select(mixed, paths: ["UI.swift", "App.swift"]).selectedTests == tests.sorted())
     #expect(select(mixed).selectedTests == report.selectedTests)
 
+    return report
+}
+
+private func verifyPrivateHelperScopes(_ fixture: CompiledPrivateHelperFixture, report: ImpactReport) throws {
+    let root = fixture.root, before = fixture.before, after = fixture.after, current = fixture.current
+    let tests = current.tests, unrelated = "UI/Calendar/testCalendar()"
+    var base = current.sources
+    base["UI:UI.swift"] = SwiftSourceSnapshot.parse(before, path: "UI.swift", module: "UI")
+    let source = XcodeHeadOnlySources(base: base, mappings: current.mappings)
+    func select(_ head: XcodeTestGraph, base: XcodeHeadOnlySources = source, paths: [String] = ["UI.swift"]) -> ImpactReport {
+        XcodeHeadOnlySelector.select(current: head, source: base, changes: paths.map { .init(path: $0) }, baseRevision: "base", excludedTestEntries: Set(tests.prefix(2)))
+    }
+    var mixed = current
+    mixed.targets.append(.init(name: "App", productType: "com.apple.product-type.application", sourceFiles: ["App.swift"]))
+    mixed.modules["App"] = "App"
+    mixed.sources["App:App.swift"] = SwiftSourceSnapshot.parse("func newProduction() {}", path: "App.swift", module: "App")
     // Exercise the public scope machinery with actual base Git syntax, one
     // already compiled head graph, and an unrelated structural production edit.
     try Data(before.utf8).write(to: root.appendingPathComponent("UI.swift"))
