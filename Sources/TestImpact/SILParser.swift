@@ -423,11 +423,14 @@ public enum SILParser {
                 current!.genericDispatch = genericDispatch?.finish()
                 current!.swiftTestingTaskLocal = testingRuntimeLines.flatMap { SwiftTestingTaskLocalProof.analyze($0, immutable: taskLocalImmutableStorage) }
                 current!.swiftTestingCaseProvider = testingRuntimeLines.flatMap(SwiftTestingCaseProviderProof.analyze)
-                current!.swiftTestingScopeFlow = testingRuntimeLines.flatMap(SwiftTestingRuntimeProof.scopeFlow)
-                current!.swiftTestingRuntimeBody = testingRuntimeLines.flatMap(SwiftTestingRuntimeProof.analyze)
+                let actorBody = testingRuntimeLines.flatMap(SwiftTestingMainActorLifetime.removingVerifiedOperations)
+                let runtimeBody = actorBody ?? testingRuntimeLines
+                current!.swiftTestingScopeFlow = runtimeBody.flatMap(SwiftTestingRuntimeProof.scopeFlow)
+                current!.swiftTestingRuntimeBody = runtimeBody.flatMap(SwiftTestingRuntimeProof.analyze)
                 if current!.swiftTestingRuntimeBody == nil, current!.swiftTestingScopeFlow?.modeledOperations == true {
                     current!.swiftTestingRuntimeBody = .init(version: 2, trivialResult: false, scopeForwarding: "cfg")
                 }
+                if actorBody != nil { current!.swiftTestingRuntimeBody?.mainActorLifetimeVersion = 1 }
                 if current!.dependencies.contains(where: SwiftTestingFactoryProof.isFactory) {
                     let evidence = SwiftTestingFactoryProof.analyze(testingFactoryLines ?? [],
                         modeledInstructions: current!.hasModeledDiscoveryInstructions == true)

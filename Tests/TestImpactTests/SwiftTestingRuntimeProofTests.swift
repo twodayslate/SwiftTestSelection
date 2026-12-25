@@ -4,7 +4,7 @@ import Foundation
 import Testing
 @testable import TestImpact
 
-@Test(arguments: ["recursive", "sharedScopes", "profile", "nested", "scope", "nonSendableScope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "guardedOpaque", "global", "opaque", "doubleRun", "conditionalRun", "escapedRun", "taskLocal", "arguments", "unknownArguments", "shadowArguments", "effectfulArguments", "eager", "referencePayload"])
+@Test(arguments: ["recursive", "sharedScopes", "profile", "nested", "scope", "nonSendableScope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "guardedOpaque", "global", "opaque", "doubleRun", "conditionalRun", "escapedRun", "taskLocal", "arguments", "unknownArguments", "shadowArguments", "effectfulArguments", "eager", "referencePayload", "mainActorRun", "mainActorGlobal", "mainActorOpaque", "mainActorReference"])
 func compiledTestingRuntimeCallbacks(scenario: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("testing-runtime-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -12,10 +12,10 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
     let compiler = try CommandRunner.run("xcrun", ["--find", "swiftc"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
     let plugins = URL(fileURLWithPath: compiler).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib/swift/host/plugins/testing")
     let identity = "try await run()"
-    let scoping = ["scope", "nonSendableScope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "guardedOpaque", "doubleRun", "conditionalRun", "escapedRun", "taskLocal"].contains(scenario)
+    let scoping = ["scope", "nonSendableScope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "guardedOpaque", "doubleRun", "conditionalRun", "escapedRun", "taskLocal", "mainActorRun", "mainActorGlobal", "mainActorOpaque", "mainActorReference"].contains(scenario)
     let callback: String
     switch scenario {
-    case "guardedRun", "guardedOpaque": callback = "guard testCase != nil else { try await run(); return }; try await forward(run)"
+    case "guardedRun", "guardedOpaque", "mainActorRun", "mainActorGlobal", "mainActorOpaque", "mainActorReference": callback = "guard testCase != nil else { try await run(); return }; try await forward(run)"
     case "deferRun": callback = "defer { hook() }; try await run()"
     case "doubleRun": callback = identity + "; " + identity
     case "conditionalRun": callback = "if testCase != nil { " + identity + " }"
@@ -35,13 +35,21 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
     case "opaque": prepare = "opaque()"
     default: prepare = "hook()"
     }
+    let forwardingBody: String
+    switch scenario {
+    case "mainActorGlobal": forwardingBody = "shared = true; try await run()"
+    case "mainActorOpaque": forwardingBody = "opaque(); try await run()"
+    case "mainActorReference": forwardingBody = "let token = Token(); defer { withExtendedLifetime(token) {} }; try await run()"
+    case "mainActorRun": forwardingBody = "defer { hook() }; try await run()"
+    default: forwardingBody = (scenario == "guardedOpaque" ? "opaque(); " : "") + "try await run()"
+    }
     let trait = """
     import Testing
     \(scenario == "taskLocal" ? "enum Context { @TaskLocal static var value = false }" : "")
     nonisolated(unsafe) var shared = false
     @_silgen_name("opaque_runtime") func opaque()
     func hook() {}
-    func forward(_ run: @Sendable () async throws -> Void) async throws { \(scenario == "guardedOpaque" ? "opaque(); " : "")try await run() }
+    \(scenario.hasPrefix("mainActor") ? "@MainActor " : "")func forward(_ run: @Sendable () async throws -> Void) async throws { \(forwardingBody) }
     final class Token { deinit { shared = true } }
     \(scenario == "otherProvider" ? provider : "")
     struct Marker: TestTrait, SuiteTrait\(scoping && scenario != "otherProvider" ? ", TestScoping" : "") {
@@ -74,7 +82,7 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
     // Link the opaque symbol for inventory capture without teaching the
     // analyzer a body for it. The independently captured SIL remains opaque.
     let link: [String]
-    if ["opaque", "guardedOpaque"].contains(scenario) {
+    if ["opaque", "guardedOpaque", "mainActorOpaque"].contains(scenario) {
         let c = root.appendingPathComponent("opaque.c"), object = root.appendingPathComponent("opaque.o")
         try Data("void opaque_runtime(void) {}".utf8).write(to: c)
         _ = try CommandRunner.run("xcrun", ["clang", "-c", c.path, "-o", object.path], at: root)
@@ -98,7 +106,7 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
     }
     // Profiling adds a linked initializer. Callback purity cannot close that
     // separate process-inventory gap even when every callback is modeled.
-    let supported = ["recursive", "sharedScopes", "nested", "scope", "nonSendableScope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "arguments"].contains(scenario)
+    let supported = ["recursive", "sharedScopes", "nested", "scope", "nonSendableScope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "arguments", "mainActorRun"].contains(scenario)
     if scenario == "profile" {
         #expect(graph.functions.values.contains { SwiftTestingRuntimeProof.traits($0, in: graph) })
     }
@@ -106,7 +114,7 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
     let audit = try SwiftTestingRuntimeAudit.inspect(head)
     #expect(audit.factories.values.contains { $0.traits } == supported || scenario == "profile" || scenario == "eager" || argumentScenario)
     if supported { #expect(audit.callbacks.values.allSatisfy { $0.supported }) }
-    if ["global", "opaque", "guardedOpaque", "taskLocal", "referencePayload"].contains(scenario) {
+    if ["global", "opaque", "guardedOpaque", "taskLocal", "referencePayload", "mainActorGlobal", "mainActorOpaque", "mainActorReference"].contains(scenario) {
         #expect(audit.callbacks.values.contains { !$0.supported && !$0.evidence.isEmpty })
     }
     if supported {
@@ -153,6 +161,21 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
                 changes: changes, baseRevision: "base", documentation: ["AGENTS.md", "Documentation/Guide.md"])
             #expect(unchangedReport.selectedTests.isEmpty, "\(scenario): \(unchangedReport.diagnostics.map(\.message))")
         }
+    }
+    if scenario == "mainActorRun" {
+        let actorOwners = graph.functions.values.filter { $0.swiftTestingRuntimeBody?.mainActorLifetimeVersion == 1 }
+        #expect(!actorOwners.isEmpty)
+        for node in actorOwners {
+            for version in [nil, 0, 2] as [Int?] {
+                var stale = head
+                stale.dependencies!.functions[node.id]?.swiftTestingRuntimeBody?.mainActorLifetimeVersion = version
+                #expect(report(try GraphArchive.decode(GraphArchive.encode(stale))).selectedTests == tests.sorted())
+            }
+        }
+        var shadowed = head
+        let sdk = SwiftTestingMainActorLifetime.getter
+        shadowed.dependencies!.functions[sdk] = .init(id: sdk, module: "UI", name: "shadow", regions: [.init(path: "Traits.swift", startLine: 1, endLine: 1)])
+        #expect(report(try GraphArchive.decode(GraphArchive.encode(shadowed))).selectedTests == tests.sorted())
     }
     if supported {
         // Preserve genuine callback consumers, even when the callback is pure.

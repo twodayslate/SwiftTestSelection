@@ -11,6 +11,9 @@ enum SwiftTestingRuntimeProof {
         /// nil: no callback input; "invoke": invoke the input once; otherwise
         /// the exact direct function receiving that same borrowed input.
         var scopeForwarding: String?
+        /// Only native executor-only SDK singleton lifetimes. Missing and
+        /// unknown versions cannot authorize a release or an SDK call.
+        var mainActorLifetimeVersion: Int? = nil
     }
 
     struct Traits: Codable, Equatable, Sendable {
@@ -142,6 +145,12 @@ enum SwiftTestingRuntimeProof {
         suiteScopeProvider,
     ]
 
+    static func hasMainActorLifetime(_ node: FunctionNode, in graph: DependencyGraph) -> Bool {
+        node.swiftTestingRuntimeBody?.mainActorLifetimeVersion == 1 &&
+            node.compilerReferences?.contains(SwiftTestingMainActorLifetime.getter) == true &&
+            graph.functions[SwiftTestingMainActorLifetime.getter]?.hasProjectRuntimeContext != true
+    }
+
     static func bounded(_ roots: Set<String>, in graph: DependencyGraph, scope: Bool = false) -> Bool {
         struct Context: Hashable {
             var symbol: String
@@ -159,25 +168,29 @@ enum SwiftTestingRuntimeProof {
                 guard visit(callback, scope: true) else { return false }
                 active.remove(context); complete.insert(context); return true
             }
+            let actorLifetime = hasMainActorLifetime(node, in: graph)
+            guard node.swiftTestingRuntimeBody?.mainActorLifetimeVersion == nil || actorLifetime else { return false }
             guard
                   let body = node.swiftTestingRuntimeBody, [1, 2, 3].contains(body.version),
                   (body.scopeForwarding != nil) == scope,
                   let refs = node.compilerReferences, node.stateAccesses == [],
-                  node.dynamicDeclarations.isEmpty, node.mayDestroyValue == false,
+                  node.dynamicDeclarations.isEmpty, node.mayDestroyValue != nil,
+                  node.mayDestroyValue == false || actorLifetime,
                   node.dependencies == refs,
                   node.uncertainties.subtracting(scope ? ["Indirect function invocation"] : []).isEmpty else { return false }
+            let ordinary = actorLifetime ? refs.subtracting([SwiftTestingMainActorLifetime.getter]) : refs
             if body.version == 2 {
                 guard scope, let flow = node.swiftTestingScopeFlow, flow.version == 1, flow.modeledOperations,
                       continuationBounded(id, in: graph),
                       flow.forwards.keys.allSatisfy({ visit($0, scope: true) }),
-                      refs.subtracting(flow.forwards.keys).allSatisfy({ visit($0, scope: false) }) else { return false }
+                      ordinary.subtracting(flow.forwards.keys).allSatisfy({ visit($0, scope: false) }) else { return false }
             } else if let forwarding = body.scopeForwarding, forwarding != "invoke" {
-                guard refs == [forwarding],
+                guard ordinary == [forwarding],
                       graph.functions[forwarding]?.swiftTestingRuntimeBody?.version != 2 ||
                         graph.functions[forwarding]?.swiftTestingScopeFlow?.parameter == 2,
                       visit(forwarding, scope: true) else { return false }
             } else {
-                guard refs.allSatisfy({ visit($0, scope: false) }) else { return false }
+                guard ordinary.allSatisfy({ visit($0, scope: false) }) else { return false }
             }
             active.remove(context); complete.insert(context)
             return true

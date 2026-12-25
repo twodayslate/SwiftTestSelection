@@ -1,0 +1,46 @@
+sil hidden @$s2UI4hookyyF : $@convention(thin) () -> () {
+bb0:
+  %0 = tuple (), loc "Scope.swift":2:14, scope 2 // user: %1
+  return %0, loc "Scope.swift":2:14, scope 2 // id: %1
+} // end sil function '$s2UI4hookyyF'
+
+sil hidden @$s2UI7forwardyyyyYaYbKXEYaKF : $@convention(thin) @async (@guaranteed @noescape @Sendable @async @callee_guaranteed () -> @error any Error) -> @error any Error {
+// %0 "run"                                       // users: %6, %1
+bb0(%0 : $@noescape @Sendable @async @callee_guaranteed () -> @error any Error):
+  debug_value %0, let, name "run", argno 1, loc "Scope.swift":3:27, scope 3 // id: %1
+  debug_value undef : $any Error, var, name "$error", argno 2, loc "Scope.swift":3:73, scope 3 // id: %2
+  %3 = metatype $@thick MainActor.Type, loc * "Scope.swift":3:17, scope 3 // user: %5
+  // function_ref static MainActor.shared.getter
+  %4 = function_ref @$sScM6sharedScMvgZ : $@convention(method) (@thick MainActor.Type) -> @owned MainActor, loc * "Scope.swift":3:17, scope 3 // user: %5
+  %5 = apply %4(%3) : $@convention(method) (@thick MainActor.Type) -> @owned MainActor, loc * "Scope.swift":3:17, scope 3 // users: %16, %9, %15, %8
+  try_apply %0() : $@noescape @Sendable @async @callee_guaranteed () -> @error any Error, normal bb1, error bb2, loc "Scope.swift":5:12, scope 4 // id: %6
+
+bb1(%7 : $()):                                    // Preds: bb0
+  hop_to_executor %5, loc * "Scope.swift":5:12, scope 4 // id: %8
+  strong_release %5, loc "Scope.swift":5:16, scope 4 // id: %9
+  // function_ref $defer #1 () in forward(_:)
+  %10 = function_ref @$s2UI7forwardyyyyYaYbKXEYaKF6$deferL_yyF : $@convention(thin) () -> (), loc "Scope.swift":4:2, scope 4 // user: %11
+  %11 = apply %10() : $@convention(thin) () -> (), loc "Scope.swift":4:2, scope 4
+  %12 = tuple (), loc "Scope.swift":6:1, scope 4 // user: %13
+  return %12, loc "Scope.swift":6:1, scope 4 // id: %13
+
+// %14                                            // user: %19
+bb2(%14 : $any Error):                            // Preds: bb0
+  hop_to_executor %5, loc * "Scope.swift":5:12, scope 4 // id: %15
+  strong_release %5, loc "Scope.swift":6:1, scope 4 // id: %16
+  // function_ref $defer #1 () in forward(_:)
+  %17 = function_ref @$s2UI7forwardyyyyYaYbKXEYaKF6$deferL_yyF : $@convention(thin) () -> (), loc "Scope.swift":4:2, scope 4 // user: %18
+  %18 = apply %17() : $@convention(thin) () -> (), loc "Scope.swift":4:2, scope 4
+  throw %14, loc "Scope.swift":5:16, scope 4 // id: %19
+} // end sil function '$s2UI7forwardyyyyYaYbKXEYaKF'
+
+sil [available 12.0.0] @$sScM6sharedScMvgZ : $@convention(method) (@thick MainActor.Type) -> @owned MainActor
+
+sil private @$s2UI7forwardyyyyYaYbKXEYaKF6$deferL_yyF : $@convention(thin) () -> () {
+bb0:
+  // function_ref hook()
+  %0 = function_ref @$s2UI4hookyyF : $@convention(thin) () -> (), loc "Scope.swift":4:10, scope 5 // user: %1
+  %1 = apply %0() : $@convention(thin) () -> (), loc "Scope.swift":4:10, scope 5
+  %2 = tuple (), loc "Scope.swift":4:17, scope 5 // user: %3
+  return %2, loc "Scope.swift":4:17, scope 5 // id: %3
+} // end sil function '$s2UI7forwardyyyyYaYbKXEYaKF6$deferL_yyF'
