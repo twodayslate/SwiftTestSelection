@@ -111,7 +111,9 @@ public struct SwiftTestingRuntimeAudit: Encodable, Sendable {
                 }
                 if node.stateAccesses == nil { reasons.append("Missing state-access evidence") }
                 else if node.stateAccesses?.isEmpty == false { reasons.append("Shared storage requires an ownership contract") }
-                if node.mayDestroyValue != false { reasons.append("Value destruction requires a lifetime/effect contract") }
+                if node.mayDestroyValue != false && !SwiftTestingRuntimeProof.hasMainActorLifetime(node, in: graph) {
+                    reasons.append("Value destruction requires a lifetime/effect contract")
+                }
                 if !node.dynamicDeclarations.isEmpty { reasons.append("Dynamic dispatch requires receiver/effect evidence") }
                 reasons += node.uncertainties.sorted()
                 if node.compilerReferences == nil { reasons.append("Missing direct-reference provenance") }
@@ -130,6 +132,7 @@ public struct SwiftTestingRuntimeAudit: Encodable, Sendable {
                     }
                 }
                 for ref in (node.compilerReferences ?? []).sorted() {
+                    if ref == SwiftTestingMainActorLifetime.getter, SwiftTestingRuntimeProof.hasMainActorLifetime(node, in: graph) { continue }
                     let next = Context(symbol: ref, scope: forwarded.contains(ref))
                     if !visited.contains(next) { pending.append((next, path + [ref])) }
                 }

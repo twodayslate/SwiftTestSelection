@@ -120,6 +120,23 @@ archive formats retain rejection of incomplete evidence. This adds continuation
 ownership support only. It does not close SnapshotTesting's configuration,
 counter, value-destruction or shared-state effect contracts.
 
+The native runtime proof separately authenticates executor-only `MainActor`
+singleton lifetimes. The exact SDK getter and metatype must acquire one owned
+value in the entry block. Every reachable normal/error exit must release it
+exactly once; uses are limited to executor hops and those releases. Aliases,
+captures, stores, other calls using the actor, loops and incomplete cleanup are
+refused. The ordinary instruction, callback-flow, dependency and shared-state
+checks still inspect the remaining body. Raw compiler dependencies and the
+`mayDestroyValue` flag remain unchanged. Missing or unknown evidence versions,
+shadowed SDK getters and old cache fragments cannot reuse this proof.
+
+The expanded native callback matrix passes 27 scenarios, including a pure
+MainActor callback and shared-write, opaque-call and reference-lifetime
+counterexamples. Combined scalar/UUID and captured-ABI controls pass four test
+functions / 46 cases. Both archive formats retain malformed cleanup and stale
+evidence rejection. This supplies SDK actor ownership, not application cleanup,
+fixture isolation, hosted startup or whole-app exactness.
+
 A complete runtime specification needs exact code owners, transitive callees,
 test consumers, fixture/resource and source-file readers, shared-state readers
 and writers, resets, lifecycle stages, callback escape and lifetime boundaries,
