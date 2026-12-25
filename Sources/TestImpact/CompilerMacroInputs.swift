@@ -9,7 +9,7 @@ import MachO
 /// Swift records the plugin binary used by each primary input in its make
 /// dependencies. This also covers macro declarations imported from binary modules.
 enum CompilerMacroInputs {
-    static func annotate(_ sources: inout [String: SwiftSourceSnapshot], invocations: [String: [String]], root: URL, freshDerived: URL? = nil) {
+    static func annotate(_ sources: inout [String: SwiftSourceSnapshot], invocations: [String: [String]], root: URL, freshDerived: URL? = nil, captured: CapturedSIL? = nil) {
         let candidates = sources.keys.filter { key in
             guard let file = sources[key] else { return false }
             return file.attachedAttributeInputs?.isEmpty == false || file.units.contains(where: \.hasFileBindingCandidates) || file.environmentInputSites?.isEmpty == false || file.launchOperationSites?.isEmpty == false
@@ -82,8 +82,13 @@ enum CompilerMacroInputs {
                 let usesPlugin = inputs.contains { input in
                     let binary = binaryInputs[input] ?? canLoadPlugin(input)
                     binaryInputs[input] = binary
-                    // The SDK Testing plugin's registration/traits have their own comparison.
-                    return binary && URL(fileURLWithPath: input).resolvingSymlinksInPath() != testing
+                    // SDK Testing has its own registration/trait comparison.
+                    // A sealed SDK SwiftMacros loader cannot shadow TestingMacros;
+                    // Swift macro names themselves still retain full-input comparison.
+                    let resolved = URL(fileURLWithPath: input).resolvingSymlinksInPath()
+                    let sdkLibrary = captured?.sdkMacroLibraries[module]?.contains(resolved.path) == true &&
+                        captured?.pluginBinaries[resolved.path].map { (try? ArtifactFiles.digest(resolved)) == $0 } == true
+                    return binary && resolved != testing && !sdkLibrary
                 }
                 sources[key]?.usesUnmodeledMacroPlugin = usesPlugin
                 if let store = freshStore, let snapshot = sources[key], snapshot.attachedAttributeInputs?["MainActor"] != nil,
