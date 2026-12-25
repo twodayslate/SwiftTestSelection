@@ -4,7 +4,7 @@ import Foundation
 import SwiftSyntax
 
 /// Names an input, never its value or its consumers. Values come from the
-/// compiler-bound launches in each test; absent/unknown overrides stay open.
+/// compiler-bound launches in each test; unmodified/unknown overrides stay open.
 public struct LaunchEnvironmentRule: Codable, Equatable, Sendable {
     public var target: String
     public var applicationTarget: String
@@ -29,6 +29,9 @@ public struct LaunchEnvironmentDecision: Codable, Equatable, Sendable {
     public var reason: String
     public var valuesByTest: [String: [String]]
     public var unprovenTests: [String: String]
+    /// A test may launch both with a literal and with the key explicitly removed.
+    /// Missing on older reports is not evidence of an absent environment input.
+    public var absentValueTests: [String]? = nil
 }
 
 extension UIFeatureMappings {
@@ -78,10 +81,15 @@ struct LaunchEnvironmentReview {
                 for test in tests {
                     do {
                         let values = try launches(test, rule: rule, files: files)
-                        decision.valuesByTest[test] = values.sorted()
+                        decision.valuesByTest[test] = values.compactMap { value in
+                            if case .text(let text) = value { return text }; return nil
+                        }.sorted()
+                        if values.contains(.absent) {
+                            decision.absentValueTests = (decision.absentValueTests ?? []) + [test]
+                        }
                         let contexts = try values.sorted().map { value in
-                            Context(constants: [addressor: .immutablePointer(.some(.text(value)))],
-                                key: String(decoding: try JSONEncoder().encode([addressor, value]), as: UTF8.self))
+                            Context(constants: [addressor: .immutablePointer(value.compilerValue)],
+                                key: String(decoding: try JSONEncoder().encode([addressor, value.key]), as: UTF8.self))
                         }
                         result.contexts[test] = contexts
                     } catch { decision.unprovenTests[test] = String(describing: error) }
@@ -148,7 +156,7 @@ struct LaunchEnvironmentReview {
             }
         }
         try current.mappings?.validate()
-        guard Set(current.modules.values).isDisjoint(with: ["Foundation", "DeveloperToolsSupport"]) else {
+        guard Set(current.modules.values).isDisjoint(with: ["Foundation", "DeveloperToolsSupport", "XCUIAutomation"]) else {
             throw ImpactError("Project module shadows generated launch-input SDK contracts")
         }
         _ = try files.pinned(rule.source, blob: rule.sourceBlob)
@@ -161,10 +169,17 @@ struct LaunchEnvironmentReview {
         }
         // A namesake Foundation class or alias cannot satisfy the SDK contract.
         guard current.sources.values.allSatisfy({ snapshot in
-            ["ProcessInfo", "Foundation", "DeveloperToolsSupport"].allSatisfy { name in
+            ["ProcessInfo", "Foundation", "DeveloperToolsSupport", "XCUIAutomation", "XCUIApplication"].allSatisfy { name in
                 snapshot.ownershipTypeBindings?[name] == nil && snapshot.typeAliases?.contains(name) == false
             }
         }) else { throw ImpactError("Unverified or shadowed launch-input SDK type identity") }
+        let runnerRevisions = [current.sources, source.base].map { sources in
+            sources.filter { runnerModules.contains(String($0.key.prefix { $0 != ":" })) }.map(\.value)
+        }
+        guard SDKTestHelperIsolation.overridesUnshadowed(revisions: runnerRevisions,
+            members: ["launch", "launchEnvironment"], sdkReceivers: ["XCUIApplication"]) else {
+            throw ImpactError("Unverified SDK application receiver override")
+        }
         // A let freezes the first lookup, not the inherited process environment
         // before initialization. Reject native access to its mutable C storage
         // anywhere in the captured application process, including helpers which
@@ -197,7 +212,7 @@ struct LaunchEnvironmentReview {
     private static let launch = "objc_method XCUIApplication.launch!foreign : (XCUIApplication) -> () -> ()"
     private static let environment = "objc_method XCUIApplication.launchEnvironment!"
 
-    private func launches(_ test: String, rule: LaunchEnvironmentRule, files: TestingReviewFiles) throws -> Set<String> {
+    private func launches(_ test: String, rule: LaunchEnvironmentRule, files: TestingReviewFiles) throws -> Set<LaunchEnvironmentValue> {
         let name = test.split(separator: "/").dropFirst().joined(separator: ".")
         guard let module = current.modules[rule.target], let entries = graph.swiftTestingEntryRoots?[test],
               let entry = entries.compactMap({ graph.functions[$0] }).first(where: { $0.module == module && $0.name == name }),

@@ -2,8 +2,23 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 import SwiftSyntax
 
+/// A compiler-bound SDK dictionary removal is distinct from an unobserved
+/// default or an unknown expression. The latter two never establish absence.
+enum LaunchEnvironmentValue: Hashable, Sendable, Comparable, ExpressibleByStringLiteral {
+    case text(String), absent
+
+    init(stringLiteral value: String) { self = .text(value) }
+    var key: String {
+        switch self { case .text(let value): return "text:" + value; case .absent: return "absent" }
+    }
+    var compilerValue: SILBranchReferences.Value {
+        switch self { case .text(let value): return .some(.text(value)); case .absent: return .none }
+    }
+    static func < (lhs: Self, rhs: Self) -> Bool { lhs.key < rhs.key }
+}
+
 /// Native source evidence, paired with the exact SDK operations by the review
-/// layer. An absent override is unknown: XCUIApplication inherits environment.
+/// layer. An unmodified key is unknown; an explicit SDK removal proves absence.
 enum LaunchEnvironmentSyntax {
     static func inputSites(in tree: SourceFileSyntax, locations: SourceLocationConverter) -> [UInt64: String] {
         var result: [UInt64: String] = [:]
@@ -55,7 +70,7 @@ enum LaunchEnvironmentSyntax {
     }
 
     struct Proof: Equatable, Sendable {
-        var launches: [String: String]
+        var launches: [String: LaunchEnvironmentValue]
         var environmentSites: Set<String>
     }
 
@@ -75,8 +90,8 @@ enum LaunchEnvironmentSyntax {
     /// different literal key is safe; a copied dictionary, interpolation,
     /// alias, method value or whole-dictionary write is unbounded here.
     static func environmentAccesses(_ node: Syntax, key: String, locations: SourceLocationConverter,
-                                    path: String) -> (sites: Set<String>, writes: [String: String?], compilerSites: [String: Set<String>])? {
-        var sites = Set<String>(), writes: [String: String?] = [:]
+                                    path: String) -> (sites: Set<String>, writes: [String: LaunchEnvironmentValue?], compilerSites: [String: Set<String>])? {
+        var sites = Set<String>(), writes: [String: LaunchEnvironmentValue?] = [:]
         var compilerSites: [String: Set<String>] = [:]
         for token in node.tokens(viewMode: .sourceAccurate) where token.identifier?.name == "launchEnvironment" {
             guard let reference = token.parent?.as(DeclReferenceExprSyntax.self),
@@ -97,9 +112,11 @@ enum LaunchEnvironmentSyntax {
                   sequence.elements.first?.id == subscriptCall.id,
                   sequence.elements.dropFirst().first?.is(AssignmentExprSyntax.self) == true,
                   let value = sequence.elements.last else { return nil }
-            // Dictionary's remove override (nil) does not prove the launched
-            // process lacks an inherited value for this key.
-            writes[point] = .some(literal(value))
+            // XCUIApplication exposes the environment Xcode passes to the app,
+            // rather than Process's inherited-environment override API. Its
+            // documented removal operation clears a configured key. The review
+            // must authenticate the SDK access before using this source fact.
+            writes[point] = .some(value.is(NilLiteralExprSyntax.self) ? .absent : literal(value).map(LaunchEnvironmentValue.text))
         }
         return (sites, writes, compilerSites)
     }
@@ -107,9 +124,9 @@ enum LaunchEnvironmentSyntax {
     static func inspect(_ body: CodeBlockSyntax, key: String, locations: SourceLocationConverter,
                         path: String) -> Proof? {
         guard let accesses = environmentAccesses(Syntax(body), key: key, locations: locations, path: path) else { return nil }
-        var values: [String: String] = [:], immutable = Set<String>()
+        var values: [String: LaunchEnvironmentValue] = [:], immutable = Set<String>()
         var applications = Set<String>()
-        var handledWrites = Set<String>(), handledLaunches = Set<String>(), launches: [String: String] = [:]
+        var handledWrites = Set<String>(), handledLaunches = Set<String>(), launches: [String: LaunchEnvironmentValue] = [:]
         // Every launch must appear as a direct statement whose preceding
         // assignments dominate it. Nested control flow cannot silently become
         // an unconditional launch or an unconditional override.
