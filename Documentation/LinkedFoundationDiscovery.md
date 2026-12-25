@@ -60,3 +60,21 @@ Both native link-driver variants pass the availability and counterexample matrix
 including dynamic child images, interposed SDK symbols and retained-input
 substitution. Eight Python capture tests check the link seals and selected SDK
 inputs. These checks do not close app-hosted startup or case-owned state effects.
+
+Inventory version 14 separately authenticates Swift 5.6 back-deployment lazy
+lookups. It selects the archive for the captured Xcode toolchain and SDK platform,
+checks its sealed bytes, extracts the native arm64 members, and verifies all six
+constant-name lookup wrappers, their relocation operands and their complete
+instruction bodies. Each surviving final caller must have the same SDK object
+owner, bounded map range, literal name, RTLD_DEFAULT argument and libSystem dlsym
+binding. Missing or ambiguous evidence retains fallback. Local linker labels are
+identified by address as well as spelling; alignment outside the authenticated
+function range cannot authorize an additional caller.
+
+The exception covers only these SDK lookup operations. It does not grant purity,
+callback ownership, case-storage isolation or an app-hosted startup contract.
+SDK imports and lookup names remain protected against project interposition in
+static inputs and every image in the resolved loader closure. Only definitions
+proved to come from that image's sealed SDK archive can satisfy its own runtime
+references. A second product image cannot substitute them with project code.
+Older inventories need a fresh capture to acquire this contract.
