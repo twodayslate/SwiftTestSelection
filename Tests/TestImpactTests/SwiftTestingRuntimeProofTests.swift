@@ -265,7 +265,7 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
     #expect(boundary.validationFailure(in: head) != nil)
 }
 
-@Test func swiftTestingScopeControlFlowRejectsLoopsAliasesAndSkippedErrors() {
+@Test func swiftTestingScopeControlFlowDistinguishesSetupFailureFromSkippedReturns() {
     let header = "sil @scope : $@convention(thin) @async (@guaranteed @noescape @Sendable @async @callee_guaranteed () -> @error any Error) -> @error any Error {"
     let entry = "bb0(%0 : $@noescape @Sendable @async @callee_guaranteed () -> @error any Error):"
     let body = [header, entry,
@@ -274,15 +274,27 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
     #expect(SwiftTestingRuntimeProof.scopeFlow(body)?.parameter == 0)
     #expect(SwiftTestingRuntimeProof.scopeFlow([header, entry, "br bb0"]) == nil)
     #expect(SwiftTestingRuntimeProof.scopeFlow([header, entry, "%1 = copy_value %0", "return %1"]) == nil)
-    // A preceding throwing call can exit before consuming the continuation.
-    // Keep this graph acyclic so rejection specifically checks the skipped exit.
+    // A preceding throwing setup may fail without invoking the continuation.
+    // Its successful path must still invoke it exactly once.
     let skippedError = [header, entry, "%9 = function_ref @check : $@convention(thin) () -> @error any Error",
         "try_apply %9() : $@convention(thin) () -> @error any Error, normal bb1, error bb2",
         "bb1(%1 : $()):",
         "try_apply %0() : $@noescape @Sendable @async @callee_guaranteed () -> @error any Error, normal bb3, error bb4",
         "bb2(%2 : $any Error):", "throw %2", "bb3(%3 : $()):", "%5 = tuple ()", "return %5",
         "bb4(%4 : $any Error):", "throw %4"]
-    #expect(SwiftTestingRuntimeProof.scopeFlow(skippedError) == nil)
+    let setup = SwiftTestingRuntimeProof.scopeFlow(skippedError)
+    #expect(setup?.version == 2)
+    #expect(setup?.parameter == 0)
+    #expect(setup?.modeledOperations == true)
+    let skippedReturn = skippedError.flatMap { $0 == "throw %2" ? ["%20 = tuple ()", "return %20"] : [$0] }
+    #expect(SwiftTestingRuntimeProof.scopeFlow(skippedReturn) == nil)
+    #expect(SwiftTestingRuntimeProof.scopeFlow([header, entry, "throw %8"]) == nil)
+    let repeated = [header, entry,
+        "try_apply %0() : $@noescape @Sendable @async @callee_guaranteed () -> @error any Error, normal bb1, error bb4",
+        "bb1(%1 : $()):",
+        "try_apply %0() : $@noescape @Sendable @async @callee_guaranteed () -> @error any Error, normal bb3, error bb4",
+        "bb3(%3 : $()):", "%5 = tuple ()", "return %5", "bb4(%4 : $any Error):", "throw %4"]
+    #expect(SwiftTestingRuntimeProof.scopeFlow(repeated) == nil)
 }
 
 @Test func borrowedScopeConversionPreservesLifetimeAndRejectsSignatureChanges() {
