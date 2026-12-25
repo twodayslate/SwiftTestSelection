@@ -84,6 +84,9 @@ uses `test-without-building`, and requires every selected native leaf to pass
 with no missing, extra or skipped methods. Without that flag, it only analyzes
 the captured products. An existing `--work` directory can reuse its captured
 head, subject to the same verification; native result bundles are never overwritten.
+Both modes authenticate the captured executable and the complete capture-helper
+identity and run `verify-build` before inspecting the audit. A replaced release
+symlink or a stale captured head fails instead of becoming current-version evidence.
 The complete consumer acceptance corpus remains necessary for app-wide exactness.
 
 The December 24 release-tool fixture captured one head, three modules and five
@@ -132,3 +135,22 @@ and absence-only entries and keeps the relaunch that previously used settings.
 Independent fallbacks still select every method. Six compiler-backed variants
 also cover a project subclass overriding the SDK environment property: even
 through a statically SDK-typed receiver, that implementation refuses narrowing.
+
+The fixture control checks the union of the independently expected feature
+consumers and every remaining fallback. It does not require a supported UI
+runner to retain an unrelated notes entry. Before accepting an excluded notes
+or absence-only entry, it also checks the public runtime audit for graph,
+per-test and linked-process failures. The hosted unit process retains its
+independent startup fallback. A smaller fixture set alone does not establish
+app-wide exactness or a CI timing improvement.
+
+The December 25 fixture was repeated with an immutable executable built from
+`038fd7c`. Its SHA-256 matches the captured completion manifest. One head build
+supplied all three modules with no base build or compiler replay. Five of seven
+entries were selected and executed successfully: settings, both settings
+relaunch journeys, unknown input, and the hosted unit fallback. Notes-only and
+absence-only journeys were excluded. The unchanged selection and retained
+products verified before and after execution. The compact provenance and
+executed-ID ledger is [LaunchEnvironmentPrecision20261225.json](LaunchEnvironmentPrecision20261225.json).
+This establishes precision for the supported fixture and preserves unknown
+launch/startup cases; it does not establish exact consumer selection or CI savings.
