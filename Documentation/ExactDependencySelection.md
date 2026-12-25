@@ -353,6 +353,12 @@ source and call-site hints when they are related callers. Classifying a getter
 body separately must not silently remove that caller from the evidence prompt;
 these syntax hints do not become authenticated compiler edges.
 
+The optional AI supplement also includes changed executable property bodies
+when constructing production/test pairs. Implicit and explicit getter edits
+must not silently skip inference after source classification changes. Controls
+exercise both getter forms and typed stored initializers, preserve baseline
+selection and retained-build binding, and skip comment-only edits for each form.
+
 Swift can fold a field initializer into a constructor without leaving a call to
 the standalone initializer function. Captures therefore retain exact SIL
 instruction lines separately from min/max declaration regions. Initializer
