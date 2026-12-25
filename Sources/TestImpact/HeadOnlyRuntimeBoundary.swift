@@ -157,8 +157,21 @@ extension TestRuntimeBoundary {
             current: current.mappings, historical: source.mappings, owned: owned)
         let confirmed = current.confirmedManifestSources(comparedWith: source.base)
         if let failure = evidence.validationFailure(ignoringDocumentation: documentation, confirmedSources: confirmed) { return prefix + failure }
-        guard source.diagnostics.isEmpty, source.unownedBaseSources.isEmpty else {
-            return prefix + "missing or unowned historical Swift sources"
+        guard source.diagnostics.isEmpty else {
+            return prefix + "missing historical Swift sources"
+        }
+        // Tracked manifests and maintenance scripts need not be compiler
+        // inputs. Authenticate their unchanged regular Git bytes rather than
+        // inventing a module owner or treating their presence as a new reader.
+        // The full comparison still rejects edits, deletions and type changes,
+        // even when a selection query omits the script from its own scope.
+        for (path, snapshot) in source.unownedBaseSources.sorted(by: { $0.key < $1.key }) {
+            guard snapshot.parserVersion == SwiftSourceSnapshot.currentParserVersion,
+                  snapshot.diagnostics.isEmpty, !evidence.changedPaths.contains(path),
+                  evidence.regularSourcePaths.contains(path), let blob = evidence.sourceBlobIDs[path],
+                  snapshot.sourceBlobIDs?.contains(blob) == true else {
+                return prefix + "changed or unauthenticated uncompiled historical source: " + path
+            }
         }
         // Byte-identical closed modules retain their imports, lifecycle, macros,
         // callbacks and storage. A changed source elsewhere may change bodies,

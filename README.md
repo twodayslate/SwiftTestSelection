@@ -563,7 +563,7 @@ Head-only mode also supports a narrower hostless proof. It requires the complete
 resolved Git comparison, matching captured compiler/dependency/build audits,
 byte-identical sources inside the declared modules, unchanged build/resource/policy
 inputs, and unchanged source membership and declaration structure. Historical
-unverified macro expansions, generated boundary sources, unowned files, hosted tests, or
+unverified macro expansions, generated boundary sources, changed or unauthenticated uncompiled files, hosted tests, or
 changes inside the boundary retain uncertainty. These checks use the full diff
 even for a filtered selection scope. Unchanged Git bytes may reuse head syntax;
 no base compiler graph is manufactured. The runtime contract's guarantees about

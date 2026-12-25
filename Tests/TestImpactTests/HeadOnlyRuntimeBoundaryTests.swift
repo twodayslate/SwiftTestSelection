@@ -58,6 +58,9 @@ private func captureBoundaryFixture(root: URL, storedInitializer: Bool, scopedTe
         files["CoreTests"] = files["CoreTests"]?.replacingOccurrences(of: scopedTesting ? "@Suite" : "final class CoreCase", with: scopedTesting ? "@MainActor\n@Suite" : "@MainActor final class CoreCase")
     }
     for (module, text) in files { try Data(text.utf8).write(to: root.appendingPathComponent(module + ".swift")) }
+    // A tracked, uncompiled Swift script is not a test-process dependency. Its
+    // bytes must remain independently authenticated across the full review.
+    try Data("let maintenanceVersion = 1\n".utf8).write(to: root.appendingPathComponent("Maintenance.swift"))
     var policy = UIFeatureMappings(features: [])
     policy.ignoredDocumentation = ["**.md"]
     policy.testRuntimeBoundaries = [.init(target: "CoreTests", modules: ["CoreTests", "Core"], rationale: "Hostless Core and test-owned fixtures only; no app loading, IPC, callbacks into App, or app-owned shared state.")]
@@ -161,7 +164,8 @@ private func captureBoundaryFixture(root: URL, storedInitializer: Bool, scopedTe
     let sourceCache = try XcodeBaseSourceCache(root: root, base: base)
     let source = try XcodeHeadOnlySources.read(current: current, changes: changes, base: base, root: root, mappingPath: ".swift-test-selection.json", cache: sourceCache)
     #expect(sourceCache.counts.headSyntaxReuse == 3)
-    #expect(sourceCache.counts.parses == 1)
+    #expect(sourceCache.counts.parses == 2)
+    #expect(Set(source.unownedBaseSources.keys) == ["Maintenance.swift"])
     return .init(root: root, files: files, base: base, head: head, platform: platform,
                  current: current, changes: changes, source: source)
 }
@@ -181,6 +185,7 @@ private func verifyCompiledBoundaryFixture(_ fixture: CompiledBoundaryFixture, s
     #expect(narrowed.selectedTests == [current.tests[1]], "\(narrowed.diagnostics)")
     #expect(narrowed.runtimeBoundaryDecisions?.first?.status == "validated")
     #expect(narrowed.runtimeBoundaryDecisions?.first?.boundedUncertaintyTests == [current.tests[0]])
+    try verifyUncompiledBoundaryCounterexamples(fixture)
     if actorIsolated {
         try verifyActorBoundaryCounterexamples(current: current, source: source, changes: changes,
             base: base, scopedTesting: scopedTesting)
@@ -298,7 +303,7 @@ private func verifyCompiledBoundaryFixture(_ fixture: CompiledBoundaryFixture, s
         #expect(report.selectedTests == narrowed.selectedTests, "\(report.diagnostics)")
         #expect(report.runtimeBoundaryDecisions?.first?.status == "validated")
     }
-    for failure in ["build", "inputs", "base", "source", "byte-identity", "contract", "host", "edge", "imports", "unowned", "lifecycle", "macro", "body", "generated"] {
+    for failure in ["build", "inputs", "base", "source", "byte-identity", "contract", "host", "edge", "imports", "unowned", "unowned-bytes", "unowned-syntax", "unowned-parser", "lifecycle", "macro", "body", "generated"] {
         var candidate = current, old = source
         switch failure {
         case "build": candidate.buildArtifact?.headOnlyBuildEvidence = nil
@@ -315,6 +320,9 @@ private func verifyCompiledBoundaryFixture(_ fixture: CompiledBoundaryFixture, s
             candidate.dependencies?.functions[caller]?.compilerReferences = [app.id]
         case "imports": candidate.runtimeInventory?.imports["Core"] = ["App"]
         case "unowned": old.unownedBaseSources["Deleted.swift"] = .parse("func hidden() {}", path: "Deleted.swift", module: "")
+        case "unowned-bytes": old.unownedBaseSources["Maintenance.swift"]?.sourceBlobIDs = nil
+        case "unowned-syntax": old.unownedBaseSources["Maintenance.swift"] = .parse("func {", path: "Maintenance.swift", module: "")
+        case "unowned-parser": old.unownedBaseSources["Maintenance.swift"]?.parserVersion = -1
         case "lifecycle": candidate.dependencies?.testDiagnostics[current.tests[0]] = ["Missing inherited setup"]
         case "macro": candidate.sources["Core:Core.swift"]?.helperDeclarationsComplete = false
         case "body": candidate.sources["Core:Core.swift"]?.units[1].fingerprint += "changed body"
@@ -337,6 +345,38 @@ private func verifyCompiledBoundaryFixture(_ fixture: CompiledBoundaryFixture, s
     let scoped = select(current, scopedSource)
     #expect(scoped.selectedTests.contains(current.tests[0]))
     #expect(scoped.runtimeBoundaryDecisions?.first?.failures?.first?.contains("Config.xcconfig") == true)
+}
+
+private func verifyUncompiledBoundaryCounterexamples(_ fixture: CompiledBoundaryFixture) throws {
+    let root = fixture.root, script = root.appendingPathComponent("Maintenance.swift")
+    func git(_ args: [String]) throws -> String {
+        try CommandRunner.run("git", args, at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    for mutation in ["body", "comment", "delete", "move", "symlink"] {
+        defer { _ = try? git(["reset", "--hard", fixture.head]) }
+        switch mutation {
+        case "body": try Data("let maintenanceVersion = 2\n".utf8).write(to: script)
+        case "comment": try Data("let maintenanceVersion = 1 // changed raw input\n".utf8).write(to: script)
+        case "delete": try FileManager.default.removeItem(at: script)
+        case "move": try FileManager.default.moveItem(at: script, to: root.appendingPathComponent("Moved.swift"))
+        default:
+            try FileManager.default.removeItem(at: script)
+            try FileManager.default.createSymbolicLink(atPath: script.path, withDestinationPath: "Core.swift")
+        }
+        _ = try git(["add", "-A", "--", "Maintenance.swift"])
+        if mutation == "move" { _ = try git(["add", "--", "Moved.swift"]) }
+        _ = try git(["-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-qm", mutation])
+        var candidate = fixture.current
+        candidate.buildArtifact?.revision = try git(["rev-parse", "HEAD"])
+        // Deliberately query only the App edit. The independently read complete
+        // Git comparison must still expose the uncompiled-input change.
+        let source = try XcodeHeadOnlySources.read(current: candidate, changes: fixture.changes,
+            base: fixture.base, root: root, mappingPath: ".swift-test-selection.json")
+        let report = XcodeHeadOnlySelector.select(current: candidate, source: source,
+            changes: fixture.changes, baseRevision: fixture.base)
+        #expect(report.selectedTests.contains(candidate.tests[0]), "\(mutation): \(report.diagnostics)")
+        #expect(report.runtimeBoundaryDecisions?.first?.status == "unproven", "\(mutation)")
+    }
 }
 
 @Test func runtimeBoundaryGitEvidenceDoesNotAuthenticateSymlinkContents() throws {
