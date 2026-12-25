@@ -32,7 +32,12 @@ enum SwiftTestingRuntimeProof {
         var kind: String
         var providers: [String]
         var typesAuthenticated: Bool? = nil
+        var conformanceInventoryComplete: Bool? = nil
+        var elementTypes: [String: String]? = nil
         var metadataCleanup: Bool
+        /// Complete compiler declaration/conformance inventory for a payload-free
+        /// enum. Scalar/String providers need no enum record.
+        var enumElements: [String: SwiftTestingArgumentEnums.Element]? = nil
     }
 
     /// Native arrays of compiler-authenticated Swift scalars and literal strings
@@ -40,10 +45,17 @@ enum SwiftTestingRuntimeProof {
     /// independently; a native result type alone does not establish locality.
     static func arguments(_ node: FunctionNode, in graph: DependencyGraph) -> Bool {
         if node.swiftTestingDeferredProviderCount == 0 { return true }
-        guard let proof = node.swiftTestingRuntimeArguments, proof.version == 1,
+        guard let proof = node.swiftTestingRuntimeArguments, proof.version == 2,
+              proof.conformanceInventoryComplete == true,
+              let types = proof.elementTypes, Set(types.keys) == Set(proof.providers),
               proof.typesAuthenticated == true, !proof.providers.isEmpty,
               node.swiftTestingDeferredProviderCount == proof.providers.count else { return false }
+        if let elements = proof.enumElements, !Set(elements.keys).isSubset(of: Set(proof.providers)) { return false }
         return proof.providers.allSatisfy { id in
+            if let element = proof.enumElements?[id] {
+                return types[id] == element.type && SwiftTestingArgumentEnums.provider(id, element: element, in: graph)
+            }
+            guard let type = types[id], nativeArgumentScalars.contains(type) else { return false }
             guard let provider = graph.functions[id], let refs = provider.compilerReferences else { return false }
             return provider.hasModeledDiscoveryInstructions == true && provider.mayDestroyValue == false &&
                 provider.stateAccesses == [] && provider.dynamicDeclarations.isEmpty &&
@@ -52,6 +64,10 @@ enum SwiftTestingRuntimeProof {
                 refs.allSatisfy { graph.functions[$0]?.hasProjectRuntimeContext != true }
         }
     }
+
+    static let nativeArgumentScalars: Set<String> = Set(
+        ["Bool", "Int", "UInt", "Int8", "UInt8", "Int16", "UInt16", "Int32", "UInt32", "Int64", "UInt64", "Float", "Double", "String"]
+            .map { "Swift." + $0 })
 
     private static let ref = try! NSRegularExpression(pattern: #"^(%\d+) = function_ref @([^ ]+) : "#)
     private static let input = try! NSRegularExpression(pattern: #"(%\d+) : \$@noescape @Sendable @async @callee_guaranteed \(\) -> @error any Error"#)

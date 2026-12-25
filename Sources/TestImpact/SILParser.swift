@@ -9,6 +9,9 @@ public struct SILModule: Codable, Sendable {
     static let scopeProviderPrefix = "@testing-scope-provider:"
     static let scopeConformancePrefix = "@testing-scope-conformance:"
     static let testingRecordPrefix = "@testing-record:"
+    static let argumentEnumPrefix = "@testing-argument-enum:"
+    static let argumentConformancePrefix = "@testing-argument-conformance:"
+    static let argumentInventoryPrefix = "@testing-argument-inventory:"
     static let testVTablePrefix = "@xctest-vtable:"
     /// Bodies imported from another module; source locations alone cannot prove
     /// definition ownership when multiple modules compile the same file.
@@ -134,7 +137,7 @@ public enum SILParser {
         static let method = try! NSRegularExpression(pattern: #"\b(class_method|super_method|witness_method|objc_method|objc_super_method)\b.*#([^\s:]+)"#)
         static let witnessType = try! NSRegularExpression(pattern: #"\bwitness_method \$([\w.]+),"#)
         static let classTable = try! NSRegularExpression(pattern: #"^sil_vtable(?: \[[^\]]+\])* ([\w.]+) \{"#)
-        static let witnessTable = try! NSRegularExpression(pattern: #"^sil_witness_table(?: [\w]+)* ([\w.]+): ([\w.]+) module ([\w]+) \{"#)
+        static let witnessTable = try! NSRegularExpression(pattern: #"^sil_witness_table(?: [\w]+| \[[^\]]+\])* ([\w.]+): ([\w.]+) module ([\w]+) \{"#)
         static let baseProtocol = try! NSRegularExpression(pattern: #"^base_protocol ([\w.]+): ([\w.]+): \1 module (\w+)$"#)
         static let associatedScope = try! NSRegularExpression(pattern: #"^associated_conformance \(TestScopeProvider: TestScoping\): ([\w.]+): TestScoping module ([\w]+)$"#)
         static let externalWitness = try! NSRegularExpression(pattern: #"^sil_witness_table(?: [\w]+| \[[^\]]+\])* ([\w.]+): ([\w.]+) module ([\w]+)$"#)
@@ -184,11 +187,18 @@ public enum SILParser {
                     }
                 }
             }
+            tables[SILModule.argumentInventoryPrefix + module] = [unparsedValueConformance ? "unparsed" : "version:1"]
             conformances.bind(module: module, into: &tables)
+            SwiftTestingArgumentEnums.declarations(declarationPrefix.joined(separator: "\n"), module: module, into: &tables)
             return SILModule(importedSymbols: importedSymbols, sharedSymbols: sharedSymbols, functions: bound,
                              dispatchTargets: tables, externalWitnesses: externalWitnesses)
         }
 
+
+        private var declarationPrefix: [String] = []
+        private var collectingDeclarations = true
+        private var declarationBytes = 0
+        private var unparsedValueConformance = false
 
         var importedSymbols = Set<String>()
         var sharedSymbols = Set<String>()
@@ -263,6 +273,16 @@ public enum SILParser {
         func consume(_ raw: String) {
             let line = raw.trimmingSILWhitespace()
             guard !line.isEmpty else { return }
+            if collectingDeclarations {
+                if line.hasPrefix("sil ") || line.hasPrefix("sil_global ") || line.hasPrefix("sil_scope ") ||
+                    line.hasPrefix("sil_vtable ") || line.hasPrefix("sil_witness_table ") {
+                    collectingDeclarations = false
+                } else if !line.hasPrefix("sil_stage ") && !line.hasPrefix("//") {
+                    declarationBytes += line.utf8.count
+                    if declarationBytes <= 2_000_000 { declarationPrefix.append(line) }
+                    else { declarationPrefix.removeAll(); collectingDeclarations = false }
+                }
+            }
             if current == nil {
                 if let record = testingRecord {
                     if line == "}" { testingRecord = nil }
@@ -291,6 +311,14 @@ public enum SILParser {
                 if line.hasPrefix("sil_witness_table") {
                     classTable = nil
                     let table = Pattern.groups(Expressions.witnessTable, in: line)
+                    // Generic receivers cannot be a native scalar or one of the
+                    // nongeneric enums admitted by the element contract. Unknown
+                    // monomorphic headers must not look like an empty inventory.
+                    let externalTable = Pattern.groups(Expressions.externalWitness, in: line)
+                    if table == nil && externalTable == nil && !line.contains("<") { unparsedValueConformance = true }
+                    if let table {
+                        tables[SILModule.argumentConformancePrefix + table[2] + ":" + table[0], default: []].insert(table[1])
+                    }
                     witnessType = table?.first
                     witnessProtocol = table.flatMap { $0[2] == module ? $0[1] : nil }
                     if let witnessType, let witnessProtocol {
@@ -298,7 +326,8 @@ public enum SILParser {
                     }
                     scopeConformance = table.flatMap { $0[1] == "TestScoping" ? SILModule.scopeConformancePrefix + $0[2] + ":" + $0[0] : nil }
                     associatedScope = nil
-                    if let fields = Pattern.groups(Expressions.externalWitness, in: line) {
+                    if let fields = externalTable {
+                        tables[SILModule.argumentConformancePrefix + fields[2] + ":" + fields[0], default: []].insert(fields[1])
                         externalWitnesses[module + ":" + fields[1] + "@witness:" + fields[0], default: []].insert(fields[2])
                     }
                 } else if let witnessType, let witnessProtocol, line.hasPrefix("base_protocol "),

@@ -225,7 +225,7 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
         // Preserve genuine callback consumers, even when the callback is pure.
         let hook = try #require(graph.functions.values.first { $0.name == "hook()" })
         #expect(graph.dependencyPath(from: graph.tests[scoped] ?? [], to: [hook.id]) != nil)
-        for missing in ["body", "slots", "witness", "oneWitness", "version", "shadowSDK"] + (boundedArguments ? ["arguments", "argumentType", "argumentVersion"] : []) + (["guardedRun", "deferRun"].contains(scenario) ? ["flow", "flowVersion", "flowPosition"] : []) {
+        for missing in ["body", "slots", "witness", "oneWitness", "version", "shadowSDK"] + (boundedArguments ? ["arguments", "argumentType", "argumentVersion", "argumentLegacyVersion", "argumentElementTypes", "argumentConformances"] : []) + (["guardedRun", "deferRun"].contains(scenario) ? ["flow", "flowVersion", "flowPosition"] : []) {
             var legacy = head
             for id in legacy.dependencies!.functions.keys {
                 switch missing {
@@ -233,6 +233,9 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
                 case "arguments": legacy.dependencies!.functions[id]?.swiftTestingRuntimeArguments = nil
                 case "argumentType": legacy.dependencies!.functions[id]?.swiftTestingRuntimeArguments?.typesAuthenticated = nil
                 case "argumentVersion": legacy.dependencies!.functions[id]?.swiftTestingRuntimeArguments?.version = 0
+                case "argumentLegacyVersion": legacy.dependencies!.functions[id]?.swiftTestingRuntimeArguments?.version = 1
+                case "argumentElementTypes": legacy.dependencies!.functions[id]?.swiftTestingRuntimeArguments?.elementTypes = nil
+                case "argumentConformances": legacy.dependencies!.functions[id]?.swiftTestingRuntimeArguments?.conformanceInventoryComplete = nil
                 case "flow": legacy.dependencies!.functions[id]?.swiftTestingScopeFlow = nil
                 case "flowVersion": legacy.dependencies!.functions[id]?.swiftTestingScopeFlow?.version = 0
                 case "flowPosition": legacy.dependencies!.functions[id]?.swiftTestingScopeFlow?.parameter = 100

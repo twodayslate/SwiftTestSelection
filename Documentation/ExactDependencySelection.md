@@ -423,7 +423,7 @@ type alone does not authorize an effectful provider. Only the existing closed
 SDK metadata/literal constructors are permitted. Shadow types, shared arrays,
 interpolation and effectful helper calls retain fallback. Native user enums and
 custom collections require their own witness/effect evidence and are not
-authorized by this addition.
+authorized by this addition. The later enum contract below is separate.
 
 The native callback matrix now passes 34 cases, including ASCII, Unicode and
 empty strings and four new negative providers. Both archive formats preserve
@@ -433,3 +433,45 @@ a project replacement of Swift's literal constructor are rejected. Four
 compiled/captured functions covering 53 cases pass in 17.768 seconds. These are
 bounded tool controls, not consumer exactness or timing savings. The module and
 analysis cache fingerprints require regenerated evidence.
+
+## Native enum argument arrays and metadata callbacks
+
+Argument proofs now require a complete, captured conformance inventory and an
+authenticated element type for every provider. This includes each provider in
+a Cartesian-product test. Version-1 argument proofs cannot authorize precision;
+the module and analysis cache fingerprints require fresh capture.
+
+The compiler's payload-free, nongeneric enum declarations may supply native
+Array elements. Nested enums, separate declaration files, literal arrays and
+`CaseIterable.allCases` are supported. The all-cases getter must have the exact
+compiler-demangled owner and array return type, and its complete body must pass
+the same instruction, reference, state, dispatch and lifetime checks as the
+provider. Associated values, raw values, generic owners, unsupported attributes,
+unknown conformances and unparsed witness inventories retain uncertainty.
+
+Only the closed `CaseIterable`, `Equatable`, `Hashable` and `Sendable` enum
+conformances are admitted. Formatting, reflection, encoding and identity can
+invoke user code while Testing describes or identifies arguments, so those
+conformances require separate effect evidence. A direct selected-SDK test also
+checks that metadata construction does not call an enum's unrelated `Hashable`
+or `Equatable` witness; no fictitious dependency edge is added for either.
+
+The conformance inventory closes a missed-dependency counterexample in the
+earlier scalar/string proof: a project can give `Swift.String` or `Swift.Bool` a
+retroactive `CustomTestArgumentEncodable` implementation. Editing that witness
+previously selected no tests even though Testing dynamically invokes it for the
+parameterized consumer. Both native counterexamples now retain that consumer.
+Project scalar conformances currently retain conservative uncertainty; this is
+not a claim that arbitrary encoders have exact, case-local effects.
+
+Native controls exercise independent method edits, enum edits, custom metadata
+callbacks, mixed enum/Boolean providers and both archive formats. Missing type
+maps, incomplete inventories, unknown versions, mismatched getters and altered
+effects cannot reuse the proof. These bounded package controls do not establish
+whole-app exactness; the consumer's independently reviewed gates and fresh
+captured products remain required.
+
+The focused native/parser matrix passes 11 functions / 73 cases in 54.990
+seconds. A separate enum/scalar/UUID/captured-actor run passes seven functions /
+48 cases in 40.662 seconds, including the selected-SDK equality/hash check.
+These overlapping runs are correctness controls, not CI speed benchmarks.
