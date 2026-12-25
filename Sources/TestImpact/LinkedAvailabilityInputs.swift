@@ -146,6 +146,7 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
         let platform = sdk.range(of: ".platform/").map { String(sdk[..<$0.upperBound]) } ?? sdk + "/"
         let platformImages: Set<String> = [platform + "Developer/Library/Frameworks/Testing.framework/Testing",
             platform + "Developer/Library/Frameworks/XCTest.framework/XCTest", platform + "Developer/usr/lib/libXCTestSwiftSupport.dylib",
+            platform + "Developer/Library/Frameworks/XCUIAutomation.framework/XCUIAutomation",
             platform + "Developer/Library/PrivateFrameworks/XCTestCore.framework/XCTestCore"]
         try verifyPlatformResolutions()
         func resolvedObject(_ value: String) -> String {

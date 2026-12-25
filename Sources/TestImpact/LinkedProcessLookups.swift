@@ -59,7 +59,10 @@ struct LinkedProcessLookups {
               call.address == first.address + 8,
               !incoming.contains(second.address), !incoming.contains(call.address),
               ["mov x0, #0x0", "mov w0, #0x0", "mov x0, xzr", "mov w0, wzr"].contains(first.text),
-              ["mov w1, #0x1", "mov w1, #0x2", "mov x1, #0x1", "mov x1, #0x2"].contains(second.text) else { return false }
+              ["mov w1, #0x0", "mov x1, #0x0", "mov w1, wzr", "mov x1, xzr",
+               "mov w1, #0x1", "mov w1, #0x2", "mov x1, #0x1", "mov x1, #0x2"].contains(second.text) else { return false }
+        // Darwin defaults to RTLD_LAZY when neither binding flag is set.
+        // This still requires the independently proven nil image operand.
         // A direct branch into the flags or call would bypass the nil operand.
         // Unknown/control-flow lowering remains conservative.
         for instruction in code {

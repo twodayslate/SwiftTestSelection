@@ -42,9 +42,11 @@ func availabilityRuntimeRequiresSealedObjectsAndActualCallers(driver: String) th
         _ = try query(["clang", "-target", "arm64-apple-ios26.0-simulator", "-isysroot", sdk, "-c", definition.path, "-o", definitionObject.path])
     }
     func build(version: Int, loader: Bool = false, definition: Bool = false, activity: Bool = false,
-               dynamicChild: String? = nil, definitionName: String = "CFRelease", entitlements: Bool = false) throws -> LinkedAvailabilityInputs {
+               dynamicChild: String? = nil, definitionName: String = "CFRelease", entitlements: Bool = false,
+               automation: Bool = false) throws -> LinkedAvailabilityInputs {
         let text = "import Darwin\npublic func version() -> Int { if #available(iOS \(version).0, *) { return 1 } else { return 0 } }\n" +
             (activity ? "import XCTest\npublic func activityType() -> Any.Type { XCTContext.self }\n" : "") +
+            (automation ? "import XCUIAutomation\npublic func applicationType() -> Any.Type { XCUIApplication.self }\n" : "") +
             (loader ? "public func lookup() { _ = dlsym(UnsafeMutableRawPointer(bitPattern: -2), \"projectHook\") }" : "")
         try Data(text.utf8).write(to: source)
         _ = try query(["--sdk", "iphonesimulator", "swiftc", "-target", target, "-swift-version", "6", "-F", frameworks.path, "-Onone", "-c", source.path, "-o", object.path])
@@ -66,6 +68,7 @@ func availabilityRuntimeRequiresSealedObjectsAndActualCallers(driver: String) th
             isSwift ? "-sdk" : "-isysroot", sdk, "-F", frameworks.path, "-framework", "Testing"] +
             (isSwift ? ["@" + list.path] : objects) + sectionArguments + [
             "-Xlinker", "-install_name", "-Xlinker", "@rpath/Version.framework/Version", "-Xlinker", "-map", "-Xlinker", map.path, "-o", image.path] + (activity ? ["-framework", "XCTest"] : []) +
+            (automation ? ["-framework", "XCUIAutomation"] : []) +
             (dynamicChild == nil ? [] : ["-F", packages.path, "-framework", "Nested", "-Xlinker", "-rpath", "-Xlinker", packages.path])
         _ = try CommandRunner.run(selectedDriver, Array(args.dropFirst()), at: root)
         let textMap = try String(contentsOf: map, encoding: .utf8)
@@ -209,6 +212,17 @@ func availabilityRuntimeRequiresSealedObjectsAndActualCallers(driver: String) th
     let savedActivity = try JSONDecoder().decode(LinkedAvailabilityInputs.self, from: JSONSerialization.data(withJSONObject:
         ["map": activity.map, "arguments": activity.arguments, "files": activity.files, "resolutions": activity.resolutions ?? [:]]))
     #expect(savedActivity.failure(image: image) == nil)
+    let automation = try build(version: 27, automation: true)
+    #expect(automation.failure(image: image) == nil, "\(automation.failure(image: image) ?? "")")
+    #expect(inventory(automation) != nil)
+    let automationImage = frameworks.appendingPathComponent("XCUIAutomation.framework/XCUIAutomation").path
+    try #require(automation.files[automationImage] != nil)
+    var missingAutomation = automation
+    missingAutomation.files.removeValue(forKey: automationImage)
+    #expect(missingAutomation.failure(image: image)?.contains(automationImage) == true)
+    let mixedAutomation = try build(version: 27, loader: true, automation: true)
+    #expect(mixedAutomation.failure(image: image)?.contains("Version.o") == true)
+    #expect(inventory(mixedAutomation) == nil)
     var redirected = activity
     redirected.resolutions = ["/lookalike/XCTest.framework/../../PrivateFrameworks//XCTestCore.framework/XCTestCore": "/lookalike/XCTestCore"]
     #expect(redirected.failure(image: image)?.contains("resolution") == true)

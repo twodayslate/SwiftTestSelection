@@ -4,7 +4,7 @@ import Foundation
 import Testing
 @testable import TestImpact
 
-@Test(arguments: ["lazy", "now", "handleOnly", "partialObject", "backdeploy", "availability", "namedImage", "parameter", "flags", "address", "extraNamedCaller", "symbolAddress"])
+@Test(arguments: ["lazy", "now", "defaultFlags", "defaultFlagsPartialObject", "handleOnly", "partialObject", "backdeploy", "availability", "namedImage", "parameter", "flags", "address", "extraNamedCaller", "symbolAddress"])
 func processLookupInventoryRequiresNilHandlesAndSealedNativeCallers(scenario: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("process-lookup-" + UUID().uuidString).resolvingSymlinksInPath()
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -27,6 +27,7 @@ func processLookupInventoryRequiresNilHandlesAndSealedNativeCallers(scenario: St
     let text: String
     switch scenario {
     case "now": text = baseline.replacingOccurrences(of: "RTLD_LAZY", with: "RTLD_NOW")
+    case "defaultFlags", "defaultFlagsPartialObject": text = baseline.replacingOccurrences(of: "RTLD_LAZY", with: "0")
     case "handleOnly": text = "import Darwin\npublic func handle() -> UnsafeMutableRawPointer? { dlopen(nil, RTLD_NOW) }"
     case "namedImage": text = baseline.replacingOccurrences(of: "dlopen(nil,", with: "dlopen(\"Plugin.dylib\",")
     case "parameter": text = "import Darwin\npublic func handle(_ path: UnsafePointer<CChar>?) -> UnsafeMutableRawPointer? { dlopen(path, RTLD_LAZY) }"
@@ -38,9 +39,10 @@ func processLookupInventoryRequiresNilHandlesAndSealedNativeCallers(scenario: St
     default: text = baseline
     }
     try Data(text.utf8).write(to: source)
-    let leaf = scenario == "partialObject" ? root.appendingPathComponent("Leaf.o") : object
+    let partialObject = ["partialObject", "defaultFlagsPartialObject"].contains(scenario)
+    let leaf = partialObject ? root.appendingPathComponent("Leaf.o") : object
     _ = try query(["swiftc", "-parse-as-library", "-module-name", "Lookup", "-sdk", sdk, "-target", target, "-Onone", "-g", "-c", source.path, "-o", leaf.path])
-    if scenario == "partialObject" {
+    if partialObject {
         // Xcode combines each Swift package module into a relocatable object
         // before linking its product framework. Audit the actual combined input.
         _ = try query(["clang", "-target", target, "-isysroot", sdk, "-r", "-nostdlib", leaf.path, "-o", object.path])
@@ -62,7 +64,7 @@ func processLookupInventoryRequiresNilHandlesAndSealedNativeCallers(scenario: St
     var diagnostics: [String] = []
     let inventory = LinkedTestingImageClosure(productsPath: products.path, searchDirectories: [], plainCases: [],
         availabilityInputs: [image.path: inputs], diagnostic: { diagnostics.append($0) }).records(image)
-    let supported = ["lazy", "now", "handleOnly", "partialObject", "backdeploy", "availability"].contains(scenario)
+    let supported = ["lazy", "now", "defaultFlags", "defaultFlagsPartialObject", "handleOnly", "partialObject", "backdeploy", "availability"].contains(scenario)
     #expect((inventory != nil) == supported, "\(scenario): \(diagnostics)")
     #expect(LinkedTestingImageClosure(productsPath: products.path, searchDirectories: [], plainCases: []).records(image) == nil)
     if supported {
