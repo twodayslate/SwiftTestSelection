@@ -134,14 +134,20 @@ struct TestFileInputReview {
               files.evidence.archiveFailure == nil, files.evidence.archiveBuildInputs?.isEmpty == true else {
             throw ImpactError("Mismatched Git revisions or unverified export inputs")
         }
-        guard source.diagnostics.isEmpty, source.unownedBaseSources.isEmpty, current.diagnostics.isEmpty,
-              current.modules.values.allSatisfy({ !current.hasUninspectedSwiftInputs(in: $0) }),
-              current.unresolvedProductRoles?.isEmpty != false,
-              let graph = current.dependencies, graph.diagnostics.isEmpty,
+        guard source.diagnostics.isEmpty, current.diagnostics.isEmpty else {
+            throw ImpactError("Source or extraction diagnostics prevent complete reference ownership")
+        }
+        guard current.unsupportedSourceInputs?.values.allSatisfy(\.isEmpty) != false else {
+            throw ImpactError("Uninspected Swift compiler inputs prevent complete reference ownership")
+        }
+        guard current.unresolvedProductRoles?.isEmpty != false else {
+            throw ImpactError("Unresolved product roles prevent complete reference ownership")
+        }
+        guard let graph = current.dependencies, graph.diagnostics.isEmpty,
               Set(current.tests).count == current.tests.count, current.tests.allSatisfy(graph.hasCompleteTestRoots),
               graph.testDiagnostics.keys.allSatisfy({ current.tests.contains($0) }),
               graph.testDiagnostics.values.allSatisfy({ Set($0).isSubset(of: SwiftTestingDiscoveryRoots.runtimeDiagnostics.union([SwiftTestingDiscoveryRoots.unresolvedEffects])) }) else {
-            throw ImpactError("Missing compiler ownership, complete roots or known runtime-diagnostic inventory")
+            throw ImpactError("Missing complete compiler roots or known runtime-diagnostic inventory")
         }
         try head.validate(); try base.validate()
         let raw = try FileInputConditionContext.verified(current: current, source: source, baseRevision: baseRevision, changes: [], buildFailure: buildFailure)
@@ -171,6 +177,25 @@ struct TestFileInputReview {
                   let id = file.sourceIdentity(storedAs: key), file.diagnostics.isEmpty,
                   let blob = before.regularBlobs[id.path], after.regularBlobs[id.path] == blob,
                   file.sourceBlobIDs?.contains(blob) == true else { throw ImpactError("Changed or unauthenticated compiled source " + key) }
+        }
+        // Package manifests and maintenance scripts can be tracked Swift without
+        // belonging to a compiled target. Their mere presence is not a reader
+        // of a case-only reference. Require identical regular Git blobs; a scope
+        // cannot hide an edited, removed or newly compiled historical source.
+        for (path, file) in source.unownedBaseSources {
+            guard file.parserVersion == SwiftSourceSnapshot.currentParserVersion,
+                  file.diagnostics.isEmpty, let blob = before.regularBlobs[path],
+                  after.regularBlobs[path] == blob, file.sourceBlobIDs?.contains(blob) == true else {
+                throw ImpactError("Changed or unauthenticated uncompiled source " + path)
+            }
+        }
+        for (module, boundaries) in current.generatedSourceBoundaries ?? [:] {
+            for boundary in boundaries {
+                guard boundary.module == module, current.modules.values.contains(module) else {
+                    throw ImpactError("Generated reference input has no matching module: " + boundary.logicalPath)
+                }
+                try GeneratedReferenceInputs.validate(boundary, artifact: artifact)
+            }
         }
         return files
     }
