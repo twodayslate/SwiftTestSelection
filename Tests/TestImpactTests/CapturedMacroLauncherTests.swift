@@ -4,7 +4,8 @@ import Foundation
 import Testing
 @testable import TestImpact
 
-@Test func capturedMacroLauncherBindsOriginalPluginClosedSourceAndEncoding() throws {
+@Test(arguments: [false, true])
+func capturedMacroLauncherBindsOriginalPluginClosedSourceAndEncoding(disableActivity: Bool) throws {
     let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("macro-launcher-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
     let resolved = try #require(realpath(temporary.path, nil)); defer { free(resolved) }
@@ -17,16 +18,17 @@ import Testing
     let binary = products.appendingPathComponent("Plugin space café"), source = folder.appendingPathComponent("launcher.c")
     let executable = folder.appendingPathComponent("launcher"), receipt = folder.appendingPathComponent("receipt.json")
     let encoding = "0x1f5:0x0:0x0"
+    let activity = disableActivity ? "disable" : nil
     try Data("original plugin".utf8).write(to: binary)
-    try Data(CapturedMacroLauncher.source(binary: binary.path, encoding: encoding).utf8).write(to: source)
+    try Data(CapturedMacroLauncher.source(binary: binary.path, encoding: encoding, activity: activity).utf8).write(to: source)
     try Data("native bootstrap".utf8).write(to: executable)
     try Data("receipt".utf8).write(to: receipt)
-    let record = try CapturedMacroLauncher(version: 1, binary: binary.path, binarySHA256: ArtifactFiles.digest(binary),
+    let record = try CapturedMacroLauncher(version: disableActivity ? 2 : 1, binary: binary.path, binarySHA256: ArtifactFiles.digest(binary),
         launcher: executable.path, launcherSHA256: ArtifactFiles.digest(executable),
-        source: source.path, sourceSHA256: ArtifactFiles.digest(source), textEncoding: encoding)
+        source: source.path, sourceSHA256: ArtifactFiles.digest(source), textEncoding: encoding, activityMode: activity)
     let manifest = try ArtifactFiles.manifest(at: products)
-    func verify(_ value: CapturedMacroLauncher, encoding: String? = encoding) throws -> [String: String] {
-        try value.verifiedFiles(receipt: receipt, session: session, encoding: encoding, products: products, productManifest: manifest)
+    func verify(_ value: CapturedMacroLauncher, encoding: String? = encoding, activity: String? = activity) throws -> [String: String] {
+        try value.verifiedFiles(receipt: receipt, session: session, encoding: encoding, activity: activity, products: products, productManifest: manifest)
     }
     #expect(try verify(record).count == 3)
     for path in [binary, source, executable] {
@@ -37,6 +39,8 @@ import Testing
     }
     #expect(throws: (any Error).self) { try verify(record, encoding: nil) }
     #expect(throws: (any Error).self) { try verify(record, encoding: "0x1f5:0x1:0x0") }
+    #expect(throws: (any Error).self) { try verify(record, activity: disableActivity ? nil : "disable") }
+    #expect(throws: (any Error).self) { try verify(record, activity: "arbitrary") }
     var altered = record
     altered.textEncoding = "0x1f5:0x0:0x0\n"
     #expect(throws: (any Error).self) { try verify(altered, encoding: altered.textEncoding) }

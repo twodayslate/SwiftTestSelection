@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
-from macro_launcher import digest, encoding_policy, prepare, receipts
+from macro_launcher import digest, encoding_policy, activity_policy, prepare, receipts
 
 
 class MacroLauncherTests(unittest.TestCase):
@@ -24,7 +24,8 @@ class MacroLauncherTests(unittest.TestCase):
         self.compiler = str(Path(clang).resolve().with_name('swiftc'))
         source = self.root / 'plugin.c'
         source.write_text('#include <stdio.h>\n#include <stdlib.h>\nint main(int argc, char **argv) { '
-                          'puts(getenv("__CF_USER_TEXT_ENCODING")); for(int i=1;i<argc;i++) puts(argv[i]); return 0; }\n')
+                          'puts(getenv("__CF_USER_TEXT_ENCODING")); const char *activity=getenv("OS_ACTIVITY_MODE"); '
+                          'if(activity) puts(activity); for(int i=1;i<argc;i++) puts(argv[i]); return 0; }\n')
         self.binary = self.root / 'plugin space café'
         subprocess.run([clang, str(source), '-o', str(self.binary)], check=True)
 
@@ -55,6 +56,33 @@ class MacroLauncherTests(unittest.TestCase):
         self.assertEqual(record['binarySHA256'], digest(self.binary))
         for name in ['binary', 'source', 'launcher']:
             self.assertEqual(record[name + 'SHA256'], digest(record[name]))
+
+    def test_activity_opt_in_is_closed_scoped_and_sealed(self):
+        environment = {'IMPACT_CAPTURE_MACRO_TEXT_ENCODING': self.encoding,
+                       'IMPACT_CAPTURE_MACRO_ACTIVITY_MODE': 'disable'}
+        self.assertIsNone(activity_policy({}))
+        self.assertEqual(activity_policy(environment), 'disable')
+        for value in ['', 'inherit', 'default', 'disable\n', 'PATH=arbitrary']:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                activity_policy(dict(environment, IMPACT_CAPTURE_MACRO_ACTIVITY_MODE=value))
+        with self.assertRaises(ValueError): activity_policy({'IMPACT_CAPTURE_MACRO_ACTIVITY_MODE': 'disable'})
+        with self.assertRaises(ValueError): prepare([], self.root, self.capture, self.compiler, None, 'disable')
+        with self.assertRaises(ValueError): prepare([], self.root, self.capture, self.compiler, self.encoding, 'arbitrary')
+        original = dict(os.environ)
+        arguments = ['-load-plugin-executable', str(self.binary) + '#Plugin']
+        changed = prepare(arguments, self.root, self.capture, self.compiler, self.encoding, 'disable')
+        launcher = changed[1].rsplit('#', 1)[0]
+        self.assertEqual(subprocess.check_output([launcher, 'argument'], env={}, text=True).splitlines(),
+                         [self.encoding, 'disable', 'argument'])
+        self.assertEqual(dict(os.environ), original)
+        self.assertNotIn('-disable-sandbox', changed)
+        record_path = Path(next(iter(receipts(self.capture, self.encoding, 'disable'))))
+        record = json.loads(record_path.read_text())
+        self.assertEqual((record['version'], record['activityMode']), (2, 'disable'))
+        with self.assertRaises(ValueError): receipts(self.capture, self.encoding)
+        with self.assertRaises(ValueError): receipts(self.capture, self.encoding, 'arbitrary')
+        record['activityMode'] = None; record_path.write_text(json.dumps(record))
+        with self.assertRaises(ValueError): receipts(self.capture, self.encoding, 'disable')
 
     def test_parallel_jobs_share_only_an_identical_complete_launcher(self):
         args = ['-load-plugin-executable', str(self.binary) + '#Plugin']

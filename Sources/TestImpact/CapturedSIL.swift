@@ -48,7 +48,7 @@ struct CapturedSIL: Sendable {
     }
 
     struct Seal: Decodable {
-        struct Identity: Decodable { var context: String?; var helper: String?; var xcodebuildArguments: [String]?; var macroTextEncoding: String? }
+        struct Identity: Decodable { var context: String?; var helper: String?; var xcodebuildArguments: [String]?; var macroTextEncoding: String?; var macroActivityMode: String? }
         var inputIdentity: Identity?
         var schemaVersion: Int
         var root: String
@@ -167,6 +167,7 @@ struct CapturedSIL: Sendable {
             guard try ArtifactFiles.digest(receipt) == hash else { throw ImpactError("Captured macro launcher receipt changed") }
             let launcher = try JSONDecoder().decode(CapturedMacroLauncher.self, from: Data(contentsOf: receipt))
             let files = try launcher.verifiedFiles(receipt: receipt, session: directory, encoding: seal.inputIdentity?.macroTextEncoding,
+                activity: seal.inputIdentity?.macroActivityMode,
                 products: inputs.derivedData.appendingPathComponent("Build/Products"), productManifest: products)
             try record(path, hash)
             launcherFiles[path] = hash
