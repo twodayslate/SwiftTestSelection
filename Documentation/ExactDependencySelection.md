@@ -4,6 +4,49 @@ For compiler-bound per-test fixture dispatch, see
 [verified launch inputs](LaunchEnvironmentSelection.md). This removes supported
 unreachable indirect feature edges without waiving unrelated runtime evidence.
 
+## Sealed loader inputs and compiler compatibility
+
+The December 25 consumer runner audit at tool `750e8a1` completed all twenty
+independent controls. Fifteen passed; the five code controls still overselected,
+with no missing IDs in that finite corpus. Its public runtime audit identified
+two concrete native-loader gaps: ConcurrencyExtras uses `dlopen(nil, 0)`, and
+the UI bundle explicitly links the selected SDK's XCUIAutomation framework.
+
+The process-handle proof now accepts a literal zero binding flag as Darwin's
+default lazy mode. It still authenticates a nil image operand, every object
+relocation, final caller and branch entry, sealed inputs and symbol bindings.
+It does not authorize a named image, arbitrary flags, function-address escapes
+or effects performed through the resulting pointer. Direct and combined-object
+native zero-flag controls reproduce the earlier rejection.
+
+The loader also recognizes the exact selected platform's sealed XCUIAutomation
+link input. An rpath load must resolve to the installed, Apple-signed framework
+with matching platform and install name. Product search-directory shadowing,
+missing seals and mixed project loader calls remain rejected. The native matrix
+checks both link drivers and back-deployment. These changes require native
+inventory 20 and Testing-record cache 62; module-fragment 92 is unchanged.
+
+The branch interpreter supports the legacy `unchecked_take_enum_data_addr`
+spelling only for Optional's single payload case. This follows
+[Swift's nondestructive-projection contract](https://github.com/swiftlang/swift/blob/main/docs/SIL/Instructions.md#unchecked_inplace_enum_data_addr).
+Unknown inputs, another enum nominal and a shadowed String comparison retain
+both branches. The older SDK's absent CustomTestReflectable protocol is not
+replaced with a project lookalike; its native control remains enabled on the SDK
+that supplies the protocol. CI runs the compiler compatibility controls before
+the full suite and retains their SIL on failure so a toolchain difference is
+reviewable without another complete run.
+
+The preceding `518e281` candidate passed all 997 test functions in 1,456.757
+seconds. That full-suite result is distinct from validation of these newer
+loader and compatibility changes. None of these finite controls demonstrates
+whole-app exactness or CI savings. The current native matrix passes seven test
+functions and 42 cases in 74.397 seconds, including the sealed zero-flag and
+XCUIAutomation controls and the conservative negative cases. All twelve
+Python/CLI checks pass against an immutable matching executable. The consumer
+must capture a fresh matching
+head, rerun its unchanged exact sets, verify retained products and execute the
+selected native cases before adoption.
+
 ## SDK loader and selector-registration precision
 
 The captured SDK `SwiftMacros` library has a separate loader-identity proof.
@@ -46,7 +89,8 @@ test functions and fifteen cases in 4.098 seconds.
 
 This closes native class registration only. It does not authorize application
 startup, app-hosted test isolation, shared storage or live callbacks. Fresh
-captures require native inventory 19 and Testing-record cache 61; the
+AVPlayer controls introduced native inventory 19 and Testing-record cache 61;
+the subsequent loader changes above require 20 and 62 respectively. The
 module-fragment format remains 92.
 
 ## Compiler-generated conformance receiver names

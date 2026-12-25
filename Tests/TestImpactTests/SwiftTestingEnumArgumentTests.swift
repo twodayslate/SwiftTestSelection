@@ -36,7 +36,17 @@ private func nativeTestingEnumMetadataDoesNotInvokeComparisonOrHash(_ value: Nat
     #expect(enumEqualityObservations.read() == 0)
 }
 
-@Test(arguments: ["literal", "allCases", "nested", "mainActorNested", "separateFile", "cartesian", "cartesianLiteral", "description", "extensionDescription", "debugDescription", "mirror", "testMirror", "testDescription", "encoding", "testEncoding", "identity", "raw", "payload", "sharedGetter", "effectfulProvider"])
+// CustomTestReflectable is absent from the Testing SDK shipped with Swift
+// 6.3.3. Keep its native control on the SDK that provides the protocol; do not
+// replace that native SDK witness with a project-defined lookalike.
+#if compiler(>=6.4)
+private let sdkTestReflectionScenarios = ["testMirror"]
+#else
+private let sdkTestReflectionScenarios: [String] = []
+#endif
+private let enumArgumentScenarios = ["literal", "allCases", "nested", "mainActorNested", "separateFile", "cartesian", "cartesianLiteral", "description", "extensionDescription", "debugDescription", "mirror", "testDescription", "encoding", "testEncoding", "identity", "raw", "payload", "sharedGetter", "effectfulProvider"] + sdkTestReflectionScenarios
+
+@Test(arguments: enumArgumentScenarios)
 func compiledEnumTestingArgumentProviders(scenario: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("testing-enum-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

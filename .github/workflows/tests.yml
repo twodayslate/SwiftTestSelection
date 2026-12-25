@@ -34,9 +34,21 @@ jobs:
           swift --version
           python3 --version
       - name: Swift unit tests
+        id: swift-tests
         # Several tests launch compiler processes; keep memory bounded on the
         # standard hosted runner while still running the entire test suite.
-        run: swift test --jobs 3 --no-parallel
+        env:
+          IMPACT_COMPILER_FIXTURE_DIRECTORY: ${{ runner.temp }}/compiler-fixtures
+        run: |
+          swift test --jobs 3 --no-parallel --filter 'compiledUnrelatedEnumSwitchPreservesAllPayloadPaths|compiledOptionalStringGuardRetainsExactlyReachableReferences|compiledStaticEnvironmentAddressorBindsItsExactInput|optionalSinglePayloadProjectionPreservesBranchPrecision|compiledEnumTestingArgumentProviders'
+          swift test --jobs 3 --no-parallel --skip-build
+      - name: Preserve compiler compatibility fixtures
+        if: always() && steps.swift-tests.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: compiler-compatibility-fixtures
+          path: ${{ runner.temp }}/compiler-fixtures
+          if-no-files-found: warn
       - name: Python unit tests
         run: |
           python3 Scripts/capture_build_test.py

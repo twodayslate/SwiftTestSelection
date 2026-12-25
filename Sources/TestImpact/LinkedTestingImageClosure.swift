@@ -228,10 +228,10 @@ final class LinkedTestingImageClosure {
         for load in loads {
             guard !load.split(separator: "/").contains("..") else { return fail("Unsupported load " + load + " in " + image.path) }
             if load.hasPrefix("/System/Library/") || load.hasPrefix("/usr/lib/") || LinkedTestingRecords.testingLibraries.contains(load) { continue }
-            if load.hasPrefix("@rpath/_Testing_") {
+            if load.hasPrefix("@rpath/_Testing_") || load.hasPrefix("@rpath/XCUIAutomation.framework/") {
                 let verified = platformTestingLibraries[load] ?? LinkedTestingPlatformLibrary.verified(load, platform: platform, at: directory)
                 platformTestingLibraries[load] = verified
-                guard verified else { return fail("Unverified platform Testing overlay " + load + " in " + image.path) }
+                guard verified else { return fail("Unverified platform Testing overlay or automation library " + load + " in " + image.path) }
                 continue
             }
             guard load.hasPrefix("@rpath/") else { return fail("Unsupported load " + load + " in " + image.path) }

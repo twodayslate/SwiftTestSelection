@@ -4,6 +4,13 @@ import Foundation
 import Testing
 @testable import TestImpact
 
+private func retainBranchCompilerFixture(_ file: URL, name: String) throws {
+    guard let path = ProcessInfo.processInfo.environment["IMPACT_COMPILER_FIXTURE_DIRECTORY"] else { return }
+    let directory = URL(fileURLWithPath: path)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try Data(contentsOf: file).write(to: directory.appendingPathComponent(name + ".sil"))
+}
+
 @Test func compiledUnrelatedEnumSwitchPreservesAllPayloadPaths() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("enum-reference-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -23,6 +30,7 @@ import Testing
     }
     """.write(to: source, atomically: true, encoding: .utf8)
     _ = try CommandRunner.run("xcrun", ["swiftc", "-emit-sil", "-Onone", "-g", "-module-name", "EnumFixture", source.path, "-o", sil.path], at: root)
+    try retainBranchCompilerFixture(sil, name: "enum-switch")
     let parsed = try SILParser.parse(file: sil, module: "EnumFixture", sourceRoot: root)
     let entry = try #require(parsed.functions.values.first { $0.name == "install(_:)" })
     let body = try #require(entry.branchReferences)
@@ -84,6 +92,7 @@ import Testing
     """.write(to: source, atomically: true, encoding: .utf8)
     let sil = root.appendingPathComponent("Fixture.sil")
     _ = try CommandRunner.run("xcrun", ["swiftc", "-emit-sil", "-Onone", "-g", "-module-name", "GuardFixture", source.path, "-o", sil.path], at: root)
+    try retainBranchCompilerFixture(sil, name: "optional-string-guard")
     let module = try SILParser.parse(file: sil, module: "GuardFixture", sourceRoot: root)
     let entry = try #require(module.functions.values.first { $0.name == "install()" })
     let body = try #require(entry.branchReferences)
@@ -206,6 +215,7 @@ import Testing
     try text.write(to: source, atomically: true, encoding: .utf8)
     let sil = root.appendingPathComponent("Fixture.sil")
     _ = try CommandRunner.run("xcrun", ["swiftc", "-emit-sil", "-Onone", "-g", "-module-name", "EnvironmentFixture", source.path, "-o", sil.path], at: root)
+    try retainBranchCompilerFixture(sil, name: "environment-addressor")
     let module = try SILParser.parse(file: sil, module: "EnvironmentFixture", sourceRoot: root)
     let graph = DependencyGraph(functions: module.functions)
     let bindings = SILProcessEnvironment.addressors(key: "MODE", module: "EnvironmentFixture", source: "Fixture.swift", graph: graph)

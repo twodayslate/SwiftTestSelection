@@ -287,7 +287,10 @@ enum SILBranchReferences {
                case .address(let base) = state.values[fields[0]] {
                 assign(.address(base + "." + fields[1])); return true
             }
-            if let fields = Pattern.groups(#"^(?:unchecked_inplace_enum_data_addr|unchecked_enum_data_addr) (%[0-9]+), #Optional.some!enumelt$"#, in: rhs) {
+            // Optional has a single payload case. SIL guarantees that its
+            // legacy take projection is nondestructive, like the newer in-place
+            // spelling. Do not generalize that rule to multi-payload enums.
+            if let fields = Pattern.groups(#"^(?:unchecked_inplace_enum_data_addr|unchecked_take_enum_data_addr|unchecked_enum_data_addr) (%[0-9]+), #Optional.some!enumelt$"#, in: rhs) {
                 if case .address(let key) = state.values[fields[0]] { assign(.address(key + ".some")) }
                 else { assign(.unknown) }
                 return true

@@ -7,9 +7,9 @@ import Foundation
 /// Unknown dylibs, image layouts and stripped registration symbols leave
 /// discovery open. A source import list cannot establish these facts.
 enum LinkedTestingRecords {
-    // Version 18 inventories passive UIKit view subclasses without granting
-    // their initializers, methods or application hosts a runtime exemption.
-    static let inventoryVersion = 19
+    // Version 20 authenticates nil/default-flag process lookups and the selected
+    // SDK automation library without granting callback or hosted isolation.
+    static let inventoryVersion = 20
 
     struct Assertion: Hashable {
         let thunk: String

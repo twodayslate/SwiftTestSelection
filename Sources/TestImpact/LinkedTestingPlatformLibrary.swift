@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 import Foundation
 
-/// Swift Testing's SDK overlays are platform code, like Testing itself. A
+/// Swift Testing's SDK overlays and XCUIAutomation are platform code. A
 /// name prefix or a framework copied into products does not establish that
 /// ownership. Resolve and authenticate the selected platform's installed SDK.
 enum LinkedTestingPlatformLibrary {
     static func verified(_ load: String, platform: String, at directory: URL) -> Bool {
-        guard let parts = Pattern.groups(#"^@rpath/(_Testing_[A-Za-z0-9_]+)\.framework/(?:Versions/A/)?(_Testing_[A-Za-z0-9_]+)$"#, in: load),
+        guard let parts = Pattern.groups(#"^@rpath/(_Testing_[A-Za-z0-9_]+|XCUIAutomation)\.framework/(?:Versions/A/)?(_Testing_[A-Za-z0-9_]+|XCUIAutomation)$"#, in: load),
               parts[0] == parts[1],
               let sdk = ["1": "macosx", "7": "iphonesimulator", "8": "appletvsimulator",
                          "9": "watchsimulator", "12": "xrsimulator"][platform] else { return false }
