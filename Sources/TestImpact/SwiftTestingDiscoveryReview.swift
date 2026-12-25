@@ -18,15 +18,30 @@ public struct SwiftTestingProcessAudit: Encodable, Sendable {
         processModules = current.runtimeInventory?.processModules(for: target).map {
             Dictionary(uniqueKeysWithValues: $0.map { ($0.key.rawValue, $0.value.sorted()) })
         }
-        if current.targets.first(where: { $0.name == target })?.isUITest == true {
-            failure = "Unverified UI runner/application startup inventory for " + target
-            return
-        }
         guard current.runtimeInventory?.diagnostics.isEmpty == true,
               current.runtimeInventory?.unavailableTargets?[target] == nil,
-              let module = current.modules[target], let modules, hosts == [module],
-              current.targets.first(where: { $0.name == target })?.isUITest == false else {
+              let module = current.modules[target], let owner = current.targets.first(where: { $0.name == target }) else {
             failure = "Missing verified hostless startup inventory for " + target
+            return
+        }
+        if owner.isUITest {
+            // The application is a separate process. Its startup does not
+            // register tests in the SDK agent. Its execution dependencies and
+            // all trait/callback effects remain independently modeled.
+            guard graph.swiftTestingSDKRunnerTargets?.contains(target) == true,
+                  let roles = current.runtimeInventory?.processModules(for: target),
+                  Set(roles.keys) == [.uiRunner, .applicationUnderTest],
+                  let runner = roles[.uiRunner], runner.contains(module) else {
+                failure = "Unverified UI runner/application startup inventory for " + target
+                return
+            }
+            modules = runner.sorted()
+        } else if hosts != [module] {
+            failure = "Missing verified hostless startup inventory for " + target
+            return
+        }
+        guard let modules else {
+            failure = "Missing linked process modules for " + target
             return
         }
         let root = SwiftTestingDiscoveryRoots.processRoot(target)

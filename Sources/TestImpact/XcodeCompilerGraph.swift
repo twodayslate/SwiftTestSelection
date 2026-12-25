@@ -251,7 +251,11 @@ enum XcodeCompilerGraph {
                 verified[target] = Set(image.records.compactMap { inventory.byRecord[$0] })
             }
             graph.swiftTestingFactoriesByTarget = verified
-        } else { graph.swiftTestingFactoriesByTarget = nil }
+            graph.swiftTestingSDKRunnerTargets = Set(records.keys.filter { records[$0]?.sdkUIRunner == true && verified[$0] != nil })
+        } else {
+            graph.swiftTestingFactoriesByTarget = nil
+            graph.swiftTestingSDKRunnerTargets = nil
+        }
         graph.swiftTestingCasesByTarget = linkedTestingRecords?.filter { graph.swiftTestingFactoriesByTarget?[$0.key] != nil }.mapValues(\.cases)
         SwiftTestingDiscoveryRoots.bindTraitWitnesses(graph: &graph, tables: tables, compiler: compiler)
         let localModules = projectModules ?? Set(graph.functions.values.filter { !$0.regions.isEmpty }.map(\.module))

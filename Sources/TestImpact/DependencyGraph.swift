@@ -235,6 +235,9 @@ public struct DependencyGraph: Codable, Sendable {
     /// Version of the startup checks used to establish per-target process inventories.
     var swiftTestingProcessInventoryVersion: Int? = nil
     var swiftTestingProcessFailures: [String: String]? = nil
+    /// Only SDK UI agents whose native code, metadata and product layout were
+    /// authenticated at capture. Absence never implies a verified UI process.
+    var swiftTestingSDKRunnerTargets: Set<String>? = nil
     /// Factories reached from registrations in a platform-agent bundle, keyed by the
     /// Xcode target identifier. An absent key has incomplete linkage evidence.
     public var swiftTestingFactoriesByTarget: [String: Set<String>]? = nil

@@ -146,6 +146,24 @@ bare-library overrides, rpath shadowing, unknown overlay names and mismatched
 platforms remain refused. This classifies those specific SDK loads; it does not
 authorize app-hosted or UI-runner startup, other linked images or trait effects.
 
+The iOS Simulator UI registration agent has a separate native contract. The
+selected SDK's Apple-signed `XCTRunner` must match every retained architecture.
+Only the signature size and its enclosing, checked `__LINKEDIT` file/VM sizes
+are normalized. All code, other load commands, constants, symbols and record
+sections must agree. Bundle metadata must match the SDK template except Xcode's
+three bundle identity substitutions. The retained bundle signature, ordinary
+product layout and single declared test plug-in must verify; symlinked inputs,
+additional plug-ins and conflicting process roles remain refused.
+
+This evidence is versioned and preserved in both graph formats. Registration
+review uses the authenticated agent's compiler import closure, while publishing
+the application-under-test closure separately. Existing eager-factory, package
+loader, trait, continuation, state and lifetime checks remain mandatory. No
+application execution edge is removed, and neither application startup effects
+nor test-case isolation follow from the SDK agent contract. Old or missing
+agent evidence retains the UI startup fallback. This supports native registration
+classification, not whole-app exactness or a performance claim.
+
 A complete runtime specification needs exact code owners, transitive callees,
 test consumers, fixture/resource and source-file readers, shared-state readers
 and writers, resets, lifecycle stages, callback escape and lifetime boundaries,
