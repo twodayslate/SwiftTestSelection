@@ -32,17 +32,20 @@ jobs:
         uses: twodayslate/apple-ci/actions/setup-xcode@566359a02b1abce893cae9c779804dd3c75fd6d7 # v1.0.0
         with:
           version: '26.6'
-      - name: Swift unit tests
-        id: swift-tests
+      - name: Compiler compatibility controls
+        id: compiler-compatibility
         # Several tests launch compiler processes; keep memory bounded on the
         # standard hosted runner while still running the entire test suite.
         env:
           IMPACT_COMPILER_FIXTURE_DIRECTORY: ${{ runner.temp }}/compiler-fixtures
-        run: |
-          swift test --jobs 3 --no-parallel --filter 'compiledUnrelatedEnumSwitchPreservesAllPayloadPaths|compiledOptionalStringGuardRetainsExactlyReachableReferences|compiledStaticEnvironmentAddressorBindsItsExactInput|optionalSinglePayloadProjectionPreservesBranchPrecision|compiledEnumTestingArgumentProviders'
-          swift test --jobs 3 --no-parallel --skip-build
+        run: swift test --jobs 3 --no-parallel --filter 'compiledUnrelatedEnumSwitchPreservesAllPayloadPaths|compiledOptionalStringGuardRetainsExactlyReachableReferences|compiledStaticEnvironmentAddressorBindsItsExactInput|optionalSinglePayloadProjectionPreservesBranchPrecision|compiledEnumTestingArgumentProviders'
+      - name: Swift unit tests
+        id: swift-tests
+        env:
+          IMPACT_COMPILER_FIXTURE_DIRECTORY: ${{ runner.temp }}/compiler-fixtures
+        run: swift test --jobs 3 --no-parallel --skip-build
       - name: Preserve compiler compatibility fixtures
-        if: always() && steps.swift-tests.outcome == 'failure'
+        if: always() && (steps.compiler-compatibility.outcome == 'failure' || steps.swift-tests.outcome == 'failure')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: compiler-compatibility-fixtures

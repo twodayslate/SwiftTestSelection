@@ -18,6 +18,17 @@ private func assetSource() -> String {
     """)
 }
 
+@Test(arguments: ["ProcessInfo", "Bundle", "URL", "Foundation", "DeveloperToolsSupport", "XCUIAutomation", "XCUIApplication"])
+func generatedLaunchInputsRejectProjectSDKTypeIdentity(name: String) {
+    let sdk = SwiftSourceSnapshot.parse("import Foundation\n", path: "Input.swift", module: "App")
+    #expect(GeneratedLaunchInputs.unshadowedSDKTypes(in: [sdk]))
+    for declaration in ["struct \(name) {}", "typealias \(name) = Int"] {
+        let replacement = SwiftSourceSnapshot.parse(declaration, path: "Other.swift", module: "Support")
+        #expect(!GeneratedLaunchInputs.unshadowedSDKTypes(in: [sdk, replacement]))
+        #expect(!GeneratedLaunchInputs.unshadowedSDKTypes(in: [replacement, sdk]))
+    }
+}
+
 @Test func generatedLaunchInputsRequireTheCompleteClosedAssetSyntax() {
     #expect(GeneratedLaunchInputs.supports(GeneratedLaunchInputs.scaffolding))
     let source = assetSource()
@@ -41,6 +52,19 @@ private func assetSource() -> String {
     ]
     for (index, changed) in changes.enumerated() {
         #expect(!GeneratedLaunchInputs.supports(changed), "Unmodeled generated syntax \(index)")
+    }
+}
+
+@Test func generatedLaunchInputsRejectMissingSDKTypeInventory() {
+    let complete = SwiftSourceSnapshot.parse("import Foundation\n", path: "Input.swift", module: "App")
+    #expect(GeneratedLaunchInputs.unshadowedSDKTypes(in: [complete]))
+    var missingBindings = complete
+    missingBindings.ownershipTypeBindings = nil
+    var missingAliases = complete
+    missingAliases.typeAliases = nil
+    for incomplete in [missingBindings, missingAliases] {
+        #expect(!GeneratedLaunchInputs.unshadowedSDKTypes(in: [complete, incomplete]))
+        #expect(!GeneratedLaunchInputs.unshadowedSDKTypes(in: [incomplete, complete]))
     }
 }
 

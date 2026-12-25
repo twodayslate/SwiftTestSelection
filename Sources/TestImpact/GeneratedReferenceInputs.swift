@@ -15,6 +15,13 @@ enum GeneratedReferenceInputs {
             try GeneratedLaunchInputs.validate(boundary, artifact: artifact)
             return
         }
+        try validatePackageAccessor(boundary, artifact: artifact)
+    }
+
+    /// The accessor's exact producer and bytes establish a read-only bundle
+    /// lookup shape, not purity or isolation. Launch-input and reference-input
+    /// reviews share this proof without discarding any compiler dependencies.
+    static func validatePackageAccessor(_ boundary: GeneratedSourceBoundary, artifact: XcodeBuildArtifact) throws {
         let text = try GeneratedLaunchInputs.verifiedText(boundary, artifact: artifact) { $0 == "xcode-auxiliary-file-v1" }
         guard boundary.logicalPath.hasSuffix("/DerivedSources/resource_bundle_accessor.swift"),
               let inputs = boundary.generatorInputs,
