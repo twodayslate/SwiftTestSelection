@@ -7,9 +7,9 @@ import Foundation
 /// Unknown dylibs, image layouts and stripped registration symbols leave
 /// discovery open. A source import list cannot establish these facts.
 enum LinkedTestingRecords {
-    // Version 11 distinguishes passive Foundation instance implementations
-    // from metaclass/discovery hooks. Fresh linked-image capture is required.
-    static let inventoryVersion = 11
+    // Version 12 also binds URLProtocol's request-only class callbacks to the
+    // actual linked selectors. Fresh linked-image capture is required.
+    static let inventoryVersion = 12
 
     struct Assertion: Hashable {
         let thunk: String
@@ -254,7 +254,9 @@ enum LinkedTestingRecords {
         if classCount > 0 {
             problem = "Unverified Objective-C discovery classes or hooks"
             guard let metadata = try? CommandRunner.run("xcrun", ["otool", "-ov", image.path], at: directory).text else { return nil }
-            let review = verifiedClasses(in: metadata, count: classCount, plainCases: plainCases, inventory: &inventory)
+            lazy var selectors = LinkedObjectiveCSelectors(image: image, layout: layout)
+            let review = verifiedClasses(in: metadata, count: classCount, plainCases: plainCases,
+                selectors: { selectors }, inventory: &inventory)
             guard review.valid else {
                 problem += ": " + review.failures.prefix(32).joined(separator: "; ")
                 if review.failures.count > 32 { problem += "; \(review.failures.count - 32) further class failures omitted" }
@@ -284,7 +286,8 @@ enum LinkedTestingRecords {
 
     // XCTest calls class hooks and constructs case instances while discovering suites.
     // Inspect every linked class, including archive members without project sources.
-    private static func verifiedClasses(in metadata: String, count: UInt64, plainCases: [XCTestDiscoveryCase], inventory: inout Inventory)
+    private static func verifiedClasses(in metadata: String, count: UInt64, plainCases: [XCTestDiscoveryCase],
+                                        selectors: () -> LinkedObjectiveCSelectors?, inventory: inout Inventory)
         -> (valid: Bool, failures: [String]) {
         let sections = metadata.components(separatedBy: "\nContents of ").filter {
             $0.prefix(while: { $0 != "\n" }).hasSuffix(",__objc_classlist) section")
@@ -313,6 +316,10 @@ enum LinkedTestingRecords {
             defer { if !valid { failures.append(identity + ": " + reason) } }
             let sides = record.split(separator: "Meta Class")
             guard sides.count == 2 else { return false }
+            let instance = sides[0].map { $0.split(whereSeparator: \.isWhitespace) }
+            reason = "Missing or unresolved superclass identity"
+            guard let parent = instance.first(where: { $0.first == "superclass" }),
+                  parent.count == 3, parent[1] == "0x0" else { return false }
             let metaclass = sides[1].map { $0.split(whereSeparator: \.isWhitespace) }
             reason = "Unverified metaclass methods"
             if let methods = metaclass.firstIndex(where: { $0.first == "baseMethods" }) {
@@ -324,12 +331,11 @@ enum LinkedTestingRecords {
                 }
                 if !hooks.isEmpty { reason += " (" + hooks.joined(separator: ", ") + ")" }
             }
-            guard metaclass.filter({ $0.first == "baseMethods" }) == [["baseMethods", "0x0"]] else { return false }
-
-            let instance = sides[0].map { $0.split(whereSeparator: \.isWhitespace) }
-            reason = "Missing or unresolved superclass identity"
-            guard let parent = instance.first(where: { $0.first == "superclass" }),
-                  parent.count == 3, parent[1] == "0x0" else { return false }
+            let noClassMethods = metaclass.filter({ $0.first == "baseMethods" }) == [["baseMethods", "0x0"]]
+            if !noClassMethods {
+                guard parent[2] == "_OBJC_CLASS_$_NSURLProtocol",
+                      selectors()?.urlProtocolMethods(metaclass, identity: identity, names: names) == true else { return false }
+            }
             switch parent[2] {
             case "_OBJC_CLASS_$_NSObject", "_OBJC_CLASS_$__TtCs12_SwiftObject":
                 valid = true
@@ -345,6 +351,14 @@ enum LinkedTestingRecords {
                 // constructors are refused before reviewing any class record.
                 // Test bundles with extension/principal-class entry points are
                 // excluded by executableWithoutPrincipalClass as well.
+                valid = true
+                return true
+            case "_OBJC_CLASS_$_NSURLProtocol":
+                // Foundation invokes canInit/canonicalRequest for a request,
+                // not by enumerating test classes. Their linked selectors and
+                // implementations were checked above. This closes registration
+                // only: global registration, live session callbacks, startup
+                // networking and their dependencies still need effect evidence.
                 valid = true
                 return true
             case "_OBJC_CLASS_$_XCTestCase":
