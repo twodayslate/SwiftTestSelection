@@ -7,9 +7,9 @@ import Foundation
 /// Unknown dylibs, image layouts and stripped registration symbols leave
 /// discovery open. A source import list cannot establish these facts.
 enum LinkedTestingRecords {
-    // Version 13 authenticates Swift-driver availability links, including
-    // sealed object response files. Fresh linked-image capture is required.
-    static let inventoryVersion = 14
+    // Version 15 authenticates selected-SDK Testing overlay loads. Product
+    // overrides remain refused. Fresh linked-image capture is required.
+    static let inventoryVersion = 15
 
     struct Assertion: Hashable {
         let thunk: String

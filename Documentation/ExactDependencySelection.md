@@ -137,6 +137,15 @@ functions / 46 cases. Both archive formats retain malformed cleanup and stale
 evidence rejection. This supplies SDK actor ownership, not application cleanup,
 fixture isolation, hosted startup or whole-app exactness.
 
+Linked Swift Testing SDK overlay frameworks are authenticated against the
+selected SDK's installed platform image. The load name, native platform command,
+Apple signature and stable file digest must agree. The platform framework
+inventory follows `xcrun`'s selected SDK, including `DEVELOPER_DIR`, rather than
+mixing it with the global `xcode-select` setting. Product framework overrides,
+bare-library overrides, rpath shadowing, unknown overlay names and mismatched
+platforms remain refused. This classifies those specific SDK loads; it does not
+authorize app-hosted or UI-runner startup, other linked images or trait effects.
+
 A complete runtime specification needs exact code owners, transitive callees,
 test consumers, fixture/resource and source-file readers, shared-state readers
 and writers, resets, lifecycle stages, callback escape and lifetime boundaries,
