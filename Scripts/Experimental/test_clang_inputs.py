@@ -115,6 +115,13 @@ class ClangInputsTests(unittest.TestCase):
             alias = str(framework) + '/../../PrivateFrameworks//XCTestCore.framework/XCTestCore'
             words = ['-isysroot', str(sdk)]
             self.assertEqual(platform_link_resolution(alias, str(compiler), words), str(target))
+            swift = compiler.with_name('swiftc')
+            swift.write_bytes(b'swift frontend')
+            self.assertEqual(platform_link_resolution(alias, str(swift), ['-sdk', str(sdk)]), str(target))
+            for executable, flags in [(swift, words), (compiler, ['-sdk', str(sdk)]),
+                                      (swift, ['-sdk', str(sdk), '-isysroot', str(sdk)])]:
+                with self.assertRaisesRegex(ValueError, 'Missing selected platform'):
+                    platform_link_resolution(alias, str(executable), flags)
             image, linkmap = root / 'Image', root / 'Image.map'
             image.write_bytes(b'image')
             linkmap.write_text(f'# Path: {image}\n# Object files:\n[ 0] {alias}\n# Sections:\n')
@@ -131,6 +138,28 @@ class ClangInputsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Redirected'):
                 platform_link_resolution(alias, str(compiler), words)
             self.assertIn('Redirected', linked_input_snapshot(log, root)[str(image)]['failure'])
+
+    def test_swift_link_response_files_seal_every_object_and_reject_hidden_options(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            image, obj, unused, frontend, linkmap, response = [root / x for x in
+                ['Image', 'Input.o', 'DeadStripped.o', 'swift-frontend', 'Image.map', 'Image.LinkFileList']]
+            for path in [image, obj, unused, frontend]: path.write_bytes(path.name.encode())
+            compiler = root / 'swiftc'
+            compiler.symlink_to(frontend.name)
+            response.write_text(f'{obj}\n{unused}\n')
+            linkmap.write_text(f'# Path: {image}\n# Object files:\n[ 0] linker synthesized\n[ 1] {obj}\n# Sections:\n')
+            log = f'Ld {image} normal\n cd {root}\n {compiler} @{response} -Xlinker -map -Xlinker {linkmap} -o {image}\n'
+            proof = linked_input_snapshot(log, root)[str(image)]
+            self.assertEqual(set(proof['files']), set(map(str, [image, obj, unused, frontend, linkmap, response])))
+            response.write_text(f'{obj}\n-alias _project _dlsym\n')
+            self.assertIn('response operand', linked_input_snapshot(log, root)[str(image)]['failure'])
+            response.write_text('')
+            self.assertIn('Empty Swift link response', linked_input_snapshot(log, root)[str(image)]['failure'])
+            response.write_text(f'@{root / "Nested.LinkFileList"}\n')
+            self.assertIn('response operand', linked_input_snapshot(log, root)[str(image)]['failure'])
+            response.unlink()
+            self.assertIn(str(response), linked_input_snapshot(log, root)[str(image)]['failure'])
 
     def test_system_map_snapshot_retains_selected_build_bytes(self):
         with tempfile.TemporaryDirectory() as folder:

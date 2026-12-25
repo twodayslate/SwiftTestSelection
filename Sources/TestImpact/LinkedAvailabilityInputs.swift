@@ -12,6 +12,22 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
     var resolutions: [String: String]? = nil
     var failure: String? = nil
 
+    private func driverContext() throws -> (toolchain: String, sdkFlag: String) {
+        guard let compiler = arguments.first,
+              let driver = ["clang", "swiftc"].first(where: {
+                  compiler.hasSuffix("/Toolchains/XcodeDefault.xctoolchain/usr/bin/" + $0)
+              }), let end = compiler.range(of: "/usr/bin/" + driver, options: .backwards) else {
+            throw ImpactError("Availability runtime proof: unsupported selected link driver")
+        }
+        let file = URL(fileURLWithPath: compiler).resolvingSymlinksInPath()
+        let directory = URL(fileURLWithPath: compiler).deletingLastPathComponent().resolvingSymlinksInPath()
+        guard file.deletingLastPathComponent() == directory, PackageClangInputs.regular(file.path),
+              let digest = files[file.path], try ArtifactFiles.digest(file) == digest else {
+            throw ImpactError("Availability runtime proof: missing or substituted selected link driver")
+        }
+        return (String(compiler[..<end.lowerBound]), driver == "swiftc" ? "-sdk" : "-isysroot")
+    }
+
     func failure(image: URL) -> String? {
         do { _ = try protectedSymbols(image: image); return nil }
         catch { return String(describing: error) }
@@ -21,9 +37,9 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
     func verifyPlatformResolutions() throws {
         guard let resolutions, !resolutions.isEmpty else { return }
         guard let compiler = arguments.first, compiler.hasPrefix("/"),
-              compiler.hasSuffix("/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang"),
-              arguments.filter({ $0 == "-isysroot" }).count == 1,
-              let index = arguments.firstIndex(of: "-isysroot"), index + 1 < arguments.count,
+              let driver = ["clang", "swiftc"].first(where: { compiler.hasSuffix("/Toolchains/XcodeDefault.xctoolchain/usr/bin/" + $0) }),
+              arguments.filter({ $0 == "-isysroot" || $0 == "-sdk" }).count == 1,
+              let index = arguments.firstIndex(of: driver == "swiftc" ? "-sdk" : "-isysroot"), index + 1 < arguments.count,
               let developerEnd = compiler.range(of: "/Toolchains/") else {
             throw ImpactError("Availability runtime proof: missing selected platform for link resolution")
         }
@@ -61,13 +77,12 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
     func protectedSymbols(image: URL, linkedImages: Set<String> = []) throws -> Set<String> {
         func reject(_ reason: String) -> ImpactError { ImpactError("Availability runtime proof: " + reason) }
         if let failure { throw reject("capture omitted image: " + failure) }
-        guard arguments.first?.hasSuffix("/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang") == true,
-              let compiler = arguments.first, let end = compiler.range(of: "/usr/bin/clang", options: .backwards),
-              files[map] != nil, files.keys.contains(where: { XcodeResourceInputs.path($0, relativeTo: "") == XcodeResourceInputs.path(image.path, relativeTo: "") }),
+        let driver = try driverContext()
+        guard files[map] != nil, files.keys.contains(where: { XcodeResourceInputs.path($0, relativeTo: "") == XcodeResourceInputs.path(image.path, relativeTo: "") }),
               !arguments.contains(where: { ["-alias", "-interposable", "-interposable_list", "-reexport_library", "-reexport-l", "-dylib_file", "-flat_namespace", "-undefined", "-U"].contains($0) || $0.hasPrefix("-Wl,-alias") }) else {
             throw reject("missing or unsupported sealed link invocation for " + image.path)
         }
-        let toolchain = String(compiler[..<end.lowerBound])
+        let toolchain = driver.toolchain
         var words: [String] = [], cursor = 0
         while cursor < arguments.count {
             let word = arguments[cursor]
@@ -80,8 +95,8 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
             cursor += 1
         }
         guard !words.contains(where: { $0.hasPrefix("-alias") || $0.hasPrefix("-interpos") || $0.hasPrefix("-reexport") }),
-              words.filter({ $0 == "-isysroot" }).count == 1,
-              let sdkIndex = words.firstIndex(of: "-isysroot"), sdkIndex + 1 < words.count else { throw reject("unsupported linker transformations or SDK") }
+              words.filter({ $0 == "-isysroot" || $0 == "-sdk" }).count == 1,
+              let sdkIndex = words.firstIndex(of: driver.sdkFlag), sdkIndex + 1 < words.count else { throw reject("unsupported linker transformations or SDK") }
         let sdk = words[sdkIndex + 1]
         let developer = toolchain.components(separatedBy: "/Toolchains/")[0]
         guard sdk.hasPrefix(developer + "/Platforms/"),
@@ -89,6 +104,19 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
             throw reject("SDK differs from selected Xcode platform")
         }
         let lists = Set(files.keys.filter { $0.hasSuffix(".LinkFileList") })
+        // swiftc's @file is a general response file. Accept only the sealed
+        // Xcode object-list form, never options hidden behind its suffix.
+        for argument in arguments.dropFirst() where argument.hasPrefix("@/") {
+            let path = String(argument.dropFirst())
+            guard lists.contains(path), PackageClangInputs.regular(path),
+                  let digest = files[path], try ArtifactFiles.digest(URL(fileURLWithPath: path)) == digest else {
+                throw reject("missing or substituted Swift link response file " + path)
+            }
+            let objects = try XcodeSourceFileList.parse(String(contentsOfFile: path, encoding: .utf8))
+            guard !objects.isEmpty, objects.allSatisfy({
+                $0.hasPrefix("/") && ($0.hasSuffix(".o") || $0.hasSuffix(".a")) && files[$0] != nil
+            }) else { throw reject("unsupported Swift link response operands in " + path) }
+        }
         let commandData = try JSONSerialization.data(withJSONObject: ["tool": "shell", "args": arguments,
             "inputs": Array(lists), "outputs": [image.path, map]])
         let command = try JSONDecoder().decode(XcodeBuildEvidence.Command.self, from: commandData)

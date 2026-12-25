@@ -4,12 +4,14 @@ import Foundation
 import Testing
 @testable import TestImpact
 
-@Test func availabilityRuntimeRequiresSealedObjectsAndActualCallers() throws {
+@Test(arguments: ["clang", "swiftc"])
+func availabilityRuntimeRequiresSealedObjectsAndActualCallers(driver: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     func query(_ args: [String]) throws -> String { try CommandRunner.run("xcrun", args, at: root).text.trimmingCharacters(in: .whitespacesAndNewlines) }
     let sdk = try query(["--sdk", "iphonesimulator", "--show-sdk-path"]), clang = try query(["--find", "clang"])
+    let selectedDriver = driver == "swiftc" ? try query(["--find", "swiftc"]) : clang
     let frameworks = URL(fileURLWithPath: sdk).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Library/Frameworks")
     let source = root.appendingPathComponent("Version.swift"), object = root.appendingPathComponent("Version.o")
     let products = root.appendingPathComponent("Build/Products")
@@ -44,12 +46,19 @@ import Testing
         _ = try query(["--sdk", "iphonesimulator", "swiftc", "-target", "arm64-apple-ios26.0-simulator", "-swift-version", "6", "-F", frameworks.path, "-Onone", "-c", source.path, "-o", object.path])
         if definition { try compileDefinition("CFRelease") }
         if let dynamicChild { try compileChild(dynamicChild) }
-        let args = [clang, "-dynamiclib", "-target", "arm64-apple-ios26.0-simulator", "-isysroot", sdk, "-F", frameworks.path, "-framework", "Testing", object.path,
-            "-Xlinker", "-install_name", "-Xlinker", "@rpath/Version.framework/Version", "-Xlinker", "-map", "-Xlinker", map.path, "-o", image.path] + (definition ? [definitionObject.path] : []) + (activity ? ["-framework", "XCTest"] : []) +
+        let list = root.appendingPathComponent("Version.LinkFileList")
+        let objects = [object.path] + (definition ? [definitionObject.path] : [])
+        if driver == "swiftc" { try Data((objects.joined(separator: "\n") + "\n").utf8).write(to: list) }
+        let args = [selectedDriver, driver == "swiftc" ? "-emit-library" : "-dynamiclib", "-target", "arm64-apple-ios26.0-simulator",
+            driver == "swiftc" ? "-sdk" : "-isysroot", sdk, "-F", frameworks.path, "-framework", "Testing"] +
+            (driver == "swiftc" ? ["@" + list.path] : objects) + [
+            "-Xlinker", "-install_name", "-Xlinker", "@rpath/Version.framework/Version", "-Xlinker", "-map", "-Xlinker", map.path, "-o", image.path] + (activity ? ["-framework", "XCTest"] : []) +
             (dynamicChild == nil ? [] : ["-F", packages.path, "-framework", "Nested", "-Xlinker", "-rpath", "-Xlinker", packages.path])
-        _ = try CommandRunner.run(clang, Array(args.dropFirst()), at: root)
+        _ = try CommandRunner.run(selectedDriver, Array(args.dropFirst()), at: root)
         let textMap = try String(contentsOf: map, encoding: .utf8)
-        var files = [map.path: try ArtifactFiles.digest(map), image.path: try ArtifactFiles.digest(image), clang: try ArtifactFiles.digest(URL(fileURLWithPath: clang)), object.path: try ArtifactFiles.digest(object)]
+        let executable = URL(fileURLWithPath: selectedDriver).resolvingSymlinksInPath()
+        var files = [map.path: try ArtifactFiles.digest(map), image.path: try ArtifactFiles.digest(image), executable.path: try ArtifactFiles.digest(executable), object.path: try ArtifactFiles.digest(object)]
+        if driver == "swiftc" { files[list.path] = try ArtifactFiles.digest(list) }
         if definition { files[definitionObject.path] = try ArtifactFiles.digest(definitionObject) }
         if dynamicChild != nil {
             #expect(textMap.contains(child.path))
@@ -57,7 +66,7 @@ import Testing
         }
         let testing = frameworks.appendingPathComponent("Testing.framework/Testing")
         files[testing.path] = try ArtifactFiles.digest(testing)
-        for line in textMap.components(separatedBy: "\n") where line.contains("libclang_rt.") && line.contains(".a(") {
+        for line in textMap.components(separatedBy: "\n") where line.hasPrefix("[") && line.contains(".a(") {
             let value = line.split(separator: "]", maxSplits: 1)[1].trimmingCharacters(in: .whitespaces)
             let path = String(value.prefix(upTo: value.range(of: ".a(")!.lowerBound)) + ".a"
             files[path] = try ArtifactFiles.digest(URL(fileURLWithPath: path))
@@ -86,9 +95,25 @@ import Testing
     var mismatch = availability
     mismatch.arguments += ["-alias", "_userLookup", "_dlsym"]
     #expect(mismatch.failure(image: image) != nil)
+    if driver == "swiftc" {
+        let list = root.appendingPathComponent("Version.LinkFileList")
+        mismatch = availability
+        mismatch.files.removeValue(forKey: list.path)
+        #expect(mismatch.failure(image: image)?.contains("response file") == true)
+        let original = try Data(contentsOf: list)
+        try Data((object.path + "\n-alias _projectHook _dlsym\n").utf8).write(to: list)
+        mismatch = availability
+        mismatch.files[list.path] = try ArtifactFiles.digest(list)
+        #expect(mismatch.failure(image: image)?.contains("response operands") == true)
+        try original.write(to: list)
+        mismatch = availability
+        mismatch.files.removeValue(forKey: URL(fileURLWithPath: selectedDriver).resolvingSymlinksInPath().path)
+        #expect(mismatch.failure(image: image)?.contains("selected link driver") == true)
+    }
     mismatch = availability
     mismatch.files.removeValue(forKey: object.path)
-    #expect(mismatch.failure(image: image)?.contains("unsealed link object") == true)
+    let missingObjectReason = driver == "swiftc" ? "response operands" : "unsealed link object"
+    #expect(mismatch.failure(image: image)?.contains(missingObjectReason) == true)
     try Data("substituted object".utf8).write(to: object)
     #expect(availability.failure(image: image)?.contains(object.path) == true)
     let activity = try build(version: 27, activity: true)
