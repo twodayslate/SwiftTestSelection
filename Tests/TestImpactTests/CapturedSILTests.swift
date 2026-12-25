@@ -234,6 +234,38 @@ import Testing
     let quietMacro = try load()
     #expect(quietMacro.macroLauncherFiles.count == 4)
     try quietMacro.validateFiles()
+    // Logging is an independent, explicit host input. Version 2 and a missing
+    // policy cannot authorize a version-3 launcher, even with matching hashes.
+    seal["inputIdentity"] = ["macroTextEncoding": encoding, "macroActivityMode": "disable", "macroLogMode": "disable"]
+    #expect(throws: ImpactError.self) { try load() }
+    let activitySource = try Data(contentsOf: launcherSource)
+    let activityReceipt = try Data(contentsOf: receipt)
+    try Data(CapturedMacroLauncher.source(binary: binaryPath, encoding: encoding, activity: "disable", log: "disable").utf8).write(to: launcherSource)
+    var logRecord = activityRecord
+    logRecord["version"] = 3
+    logRecord["logMode"] = "disable"
+    logRecord["sourceSHA256"] = try ArtifactFiles.digest(launcherSource)
+    try JSONSerialization.data(withJSONObject: logRecord).write(to: receipt)
+    seal["macroLaunchers"] = [receipt.path: try ArtifactFiles.digest(receipt)]
+    let quietLogging = try load()
+    try quietLogging.validateFiles()
+    #expect(quietLogging.macroLauncherFiles.count == 4)
+    for identity in [["macroTextEncoding": encoding, "macroActivityMode": "disable"],
+                     ["macroTextEncoding": encoding, "macroActivityMode": "disable", "macroLogMode": "YES"],
+                     ["macroTextEncoding": encoding, "macroLogMode": "disable"]] {
+        seal["inputIdentity"] = identity
+        #expect(throws: ImpactError.self) { try load() }
+    }
+    try Data(CapturedMacroLauncher.source(binary: binaryPath, encoding: encoding, log: "disable").utf8).write(to: launcherSource)
+    logRecord.removeValue(forKey: "activityMode")
+    logRecord["sourceSHA256"] = try ArtifactFiles.digest(launcherSource)
+    try JSONSerialization.data(withJSONObject: logRecord).write(to: receipt)
+    seal["macroLaunchers"] = [receipt.path: try ArtifactFiles.digest(receipt)]
+    seal["inputIdentity"] = ["macroTextEncoding": encoding, "macroLogMode": "disable"]
+    try load().validateFiles()
+    try activitySource.write(to: launcherSource)
+    try activityReceipt.write(to: receipt)
+    seal["macroLaunchers"] = [receipt.path: try ArtifactFiles.digest(receipt)]
     seal["inputIdentity"] = ["macroTextEncoding": encoding]
     #expect(throws: ImpactError.self) { try load() }
     try originalLauncherSource.write(to: launcherSource)
