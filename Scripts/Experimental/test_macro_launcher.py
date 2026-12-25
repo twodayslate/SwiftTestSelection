@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
-from macro_launcher import digest, encoding_policy, activity_policy, prepare, receipts
+from macro_launcher import digest, encoding_policy, activity_policy, log_bootstrap_policy, prepare, receipts
 
 
 class MacroLauncherTests(unittest.TestCase):
@@ -90,6 +90,39 @@ class MacroLauncherTests(unittest.TestCase):
             results = list(pool.map(lambda _: prepare(args, self.root, self.capture, self.compiler, self.encoding), range(4)))
         self.assertTrue(all(value == results[0] for value in results))
         self.assertEqual(len(receipts(self.capture, self.encoding)), 1)
+
+    def test_swift_logging_bootstrap_is_explicit_closed_and_sealed(self):
+        environment = {'IMPACT_CAPTURE_MACRO_TEXT_ENCODING': self.encoding,
+                       'IMPACT_CAPTURE_MACRO_ACTIVITY_MODE': 'disable',
+                       'IMPACT_CAPTURE_MACRO_LOG_BOOTSTRAP': 'swift'}
+        self.assertIsNone(log_bootstrap_policy({}))
+        self.assertEqual(log_bootstrap_policy(environment), 'swift')
+        for value in ['', 'inherit', 'arbitrary', 'swift\n', 'PATH=arbitrary']:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                log_bootstrap_policy(dict(environment, IMPACT_CAPTURE_MACRO_LOG_BOOTSTRAP=value))
+        for missing in ['IMPACT_CAPTURE_MACRO_TEXT_ENCODING', 'IMPACT_CAPTURE_MACRO_ACTIVITY_MODE']:
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                log_bootstrap_policy({k: v for k, v in environment.items() if k != missing})
+        for encoding, activity, bootstrap in [(None, 'disable', 'swift'), (self.encoding, None, 'swift'),
+                                               (self.encoding, 'disable', 'arbitrary')]:
+            with self.assertRaises(ValueError):
+                prepare([], self.root, self.capture, self.compiler, encoding, activity, bootstrap)
+        original = dict(os.environ)
+        arguments = ['-load-plugin-executable', str(self.binary) + '#Plugin']
+        changed = prepare(arguments, self.root, self.capture, self.compiler, self.encoding, 'disable', 'swift')
+        self.assertNotIn('-disable-sandbox', changed)
+        launcher = changed[1].rsplit('#', 1)[0]
+        self.assertEqual(subprocess.check_output([launcher, 'argument'], env={}, text=True).splitlines(),
+                         [self.encoding, 'disable', 'argument'])
+        self.assertEqual(dict(os.environ), original)
+        record_path = Path(next(iter(receipts(self.capture, self.encoding, 'disable', 'swift'))))
+        record = json.loads(record_path.read_text())
+        self.assertEqual((record['version'], record['logBootstrap']), (3, 'swift'))
+        self.assertIn('os_log_create("com.apple.swift", "SectionScan")', Path(record['source']).read_text())
+        for activity, bootstrap in [('disable', None), (None, 'swift'), ('disable', 'arbitrary')]:
+            with self.assertRaises(ValueError): receipts(self.capture, self.encoding, activity, bootstrap)
+        record['logBootstrap'] = None; record_path.write_text(json.dumps(record))
+        with self.assertRaises(ValueError): receipts(self.capture, self.encoding, 'disable', 'swift')
 
     def test_changed_launcher_source_binary_and_encoding_are_rejected(self):
         prepare(['-load-plugin-executable', str(self.binary) + '#Plugin'], self.root, self.capture, self.compiler, self.encoding)

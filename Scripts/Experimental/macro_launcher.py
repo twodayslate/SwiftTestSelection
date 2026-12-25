@@ -40,21 +40,34 @@ def activity_policy(environment):
     return value
 
 
-def launcher_source(binary, encoding, activity=None):
+def log_bootstrap_policy(environment):
+    value = environment.get('IMPACT_CAPTURE_MACRO_LOG_BOOTSTRAP')
+    if value is None:
+        return None
+    if value != 'swift' or activity_policy(environment) != 'disable':
+        raise ValueError('Macro logging bootstrap requires swift, disabled activity and explicit encoding')
+    return value
+
+
+def launcher_source(binary, encoding, activity=None, log_bootstrap=None):
     # Encode every path byte, including Unicode, without C escape ambiguity.
     # The native launcher links only libSystem, before Foundation loads.
     binary_literal = '"' + ''.join('\\x%02x' % byte for byte in str(binary).encode('utf-8')) + '"'
-    return ('#include <stdlib.h>\n#include <unistd.h>\n'
+    return (('#include <os/log.h>\n' if log_bootstrap == 'swift' else '') +
+            '#include <stdlib.h>\n#include <unistd.h>\n'
             'int main(int argc, char **argv) {\n'
             '  if (setenv("__CF_USER_TEXT_ENCODING", ' + json.dumps(encoding) + ', 1)) return 126;\n'
             + ('  if (setenv("OS_ACTIVITY_MODE", "disable", 1)) return 126;\n' if activity == 'disable' else '') +
+            ('  (void)os_log_create("com.apple.swift", "SectionScan");\n' if log_bootstrap == 'swift' else '') +
             '  argv[0] = ' + binary_literal + ';\n'
             '  execv(argv[0], argv);\n  return 127;\n}\n')
 
 
-def prepare(arguments, directory, capture, compiler, encoding, activity=None):
+def prepare(arguments, directory, capture, compiler, encoding, activity=None, log_bootstrap=None):
     if activity not in [None, 'disable'] or (activity is not None and encoding is None):
         raise ValueError('Unsupported macro activity bootstrap')
+    if log_bootstrap not in [None, 'swift'] or (log_bootstrap is not None and (encoding is None or activity != 'disable')):
+        raise ValueError('Unsupported macro logging bootstrap')
     if encoding is None:
         return list(arguments)
     result = list(arguments)
@@ -86,13 +99,13 @@ def prepare(arguments, directory, capture, compiler, encoding, activity=None):
             raise ValueError('Missing executable macro module')
         binary = (Path(directory) / binary).resolve(strict=True)
         binary_hash = digest(binary)
-        key = hashlib.sha256(json.dumps([str(binary), binary_hash, encoding, activity]).encode()).hexdigest()
+        key = hashlib.sha256(json.dumps([str(binary), binary_hash, encoding, activity, log_bootstrap]).encode()).hexdigest()
         folder = Path(capture).parent / 'macro-launchers' / key
         folder.mkdir(parents=True, exist_ok=True)
         with (folder / 'lock').open('w') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             source, launcher, receipt = folder / 'launcher.c', folder / 'launcher', folder / 'receipt.json'
-            text = launcher_source(binary, encoding, activity)
+            text = launcher_source(binary, encoding, activity, log_bootstrap)
             if receipt.exists():
                 record = json.loads(receipt.read_text())
                 if (source.read_text() != text or record['binarySHA256'] != binary_hash
@@ -107,9 +120,9 @@ def prepare(arguments, directory, capture, compiler, encoding, activity=None):
                 # a host program even when the compiled source targets iOS.
                 subprocess.run([str(Path(compiler).parent / 'clang'), '-target', platform.machine() + '-apple-macosx13.0',
                                 '-isysroot', sdk, str(source), '-o', str(launcher)], check=True)
-                record = dict(version=2 if activity is not None else 1, binary=str(binary), binarySHA256=binary_hash,
+                record = dict(version=3 if log_bootstrap is not None else 2 if activity is not None else 1, binary=str(binary), binarySHA256=binary_hash,
                               launcher=str(launcher), launcherSHA256=digest(launcher),
-                              source=str(source), sourceSHA256=digest(source), textEncoding=encoding, activityMode=activity)
+                              source=str(source), sourceSHA256=digest(source), textEncoding=encoding, activityMode=activity, logBootstrap=log_bootstrap)
                 receipt.write_text(json.dumps(record, indent=2) + '\n')
         replacement = ('#' if resolved else '') + str(launcher) + '#' + module
         if equal:
@@ -119,15 +132,16 @@ def prepare(arguments, directory, capture, compiler, encoding, activity=None):
     return result
 
 
-def receipts(capture, encoding, activity=None):
+def receipts(capture, encoding, activity=None, log_bootstrap=None):
     result = {}
     for path in sorted((Path(capture).parent / 'macro-launchers').glob('*/receipt.json')):
         record = json.loads(path.read_text())
-        version = 2 if activity is not None else 1
+        version = 3 if log_bootstrap is not None else 2 if activity is not None else 1
         if (activity not in [None, 'disable'] or record['version'] != version or encoding is None
-                or record['textEncoding'] != encoding or record.get('activityMode') != activity):
+                or log_bootstrap not in [None, 'swift'] or (log_bootstrap is not None and activity != 'disable')
+                or record['textEncoding'] != encoding or record.get('activityMode') != activity or record.get('logBootstrap') != log_bootstrap):
             raise ValueError('Macro launcher encoding differs from the captured build policy')
-        if Path(record['source']).read_text() != launcher_source(record['binary'], encoding, activity):
+        if Path(record['source']).read_text() != launcher_source(record['binary'], encoding, activity, log_bootstrap):
             raise ValueError('Macro launcher source differs from the closed bootstrap')
         for key in ['binary', 'source', 'launcher']:
             file = Path(record[key])
