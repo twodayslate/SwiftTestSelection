@@ -1,0 +1,105 @@
+{
+  "analyzerExecutable": "7e1f70bae0e89fcfd7209c1a1ed4a99708cdf497ff1b8f615ff2d41fab911cf6",
+  "artifact": "C1A9561D-7544-4417-B01C-F5F71BE9C01E",
+  "base": "acb3ea5c4a6c2e8761f990cfde6030c0da38809f",
+  "baseBuilds": 0,
+  "beforeFix": {
+    "analyzerExecutable": "c5d724241c62c03a860a7c54bec8b7d867bec9acaae4ae3d3d96a57844d3b08c",
+    "artifact": "A22F1EEC-0E74-4EAF-A210-6A2387C868E1",
+    "base": "bf13dd390aea4e7c7632ab54926a7f908b124a13",
+    "graphDigest": "61bbd5a3803e3ea2a04af8d2bcb9c2748fd13cb2ec0aaef29c6119bb9c693305",
+    "head": "0249508a20bbc1414017617eb67bbba874a68fea",
+    "launchDecision": {
+      "key": "MODE",
+      "reason": "Launch environment binding has uninspected Swift input in ResourceSupport: <DerivedData>/Build/Intermediates.noindex/ResourceSupport.build/Debug-iphonesimulator/ResourceSupport-t.build/DerivedSources/resource_bundle_accessor.swift: Missing captured generated-source provenance",
+      "status": "unproven",
+      "target": "CheckoutUITests",
+      "unprovenTests": {},
+      "valuesByTest": {}
+    },
+    "nativeExecutionAttempted": false,
+    "toolSourceRevision": "b6e4ed3f854445706c3585f10ddef2f012bfcb00"
+  },
+  "captureHelper": "30c0488fefbd35920a2837e3d53d74f6d22f15d13aafcaf817ecf76041ddce54",
+  "capturedModules": [
+    "ResourceSupport",
+    "ImpactDemo",
+    "UnitTests",
+    "CheckoutUITests"
+  ],
+  "compilerReplays": 0,
+  "exactSelectionProven": false,
+  "excluded": [
+    "CheckoutUITests/Journeys/notes()",
+    "CheckoutUITests/Journeys/removed()"
+  ],
+  "featureCandidates": [
+    "CheckoutUITests/Journeys/relaunch()",
+    "CheckoutUITests/Journeys/removeAfterRelaunch()",
+    "CheckoutUITests/Journeys/settings()",
+    "CheckoutUITests/Journeys/unknown()"
+  ],
+  "fixtureTestCount": 7,
+  "graphDigest": "0a3c72f1c1e208da33b3d65263622d38bb0c995e0136db09063e54cfe49185bf",
+  "head": "7ac46cd77cddd6a8d97a994d2994e7516dff840e",
+  "headBuilds": 1,
+  "independentFallbacks": [
+    "UnitTests/independent()"
+  ],
+  "launchDecision": {
+    "absentValueTests": [
+      "CheckoutUITests/Journeys/removeAfterRelaunch()",
+      "CheckoutUITests/Journeys/removed()"
+    ],
+    "key": "MODE",
+    "reason": "Literal overrides and explicit removals are compiler-bound; unmodified keys stay unknown.",
+    "status": "validated",
+    "target": "CheckoutUITests",
+    "unprovenTests": {
+      "CheckoutUITests/Journeys/unknown()": "Not every launch has a dominating explicit environment override"
+    },
+    "valuesByTest": {
+      "CheckoutUITests/Journeys/notes()": [
+        "notes"
+      ],
+      "CheckoutUITests/Journeys/relaunch()": [
+        "notes",
+        "settings"
+      ],
+      "CheckoutUITests/Journeys/removeAfterRelaunch()": [
+        "settings"
+      ],
+      "CheckoutUITests/Journeys/removed()": [],
+      "CheckoutUITests/Journeys/settings()": [
+        "settings"
+      ]
+    }
+  },
+  "nativeExecution": {
+    "executed": [
+      "CheckoutUITests/Journeys/relaunch()",
+      "CheckoutUITests/Journeys/removeAfterRelaunch()",
+      "CheckoutUITests/Journeys/settings()",
+      "CheckoutUITests/Journeys/unknown()",
+      "UnitTests/independent()"
+    ],
+    "result": "verified-native.xcresult",
+    "verifiedBeforeAndAfter": true
+  },
+  "nativePackageResourceAccessor": {
+    "contentDigest": "6ec73c3ff956772c00cb062b7e8828af3f771422dbcc941d273dc0eca61ca031",
+    "generatorIdentity": "6c6e92494f11983de72ae604ffe31fd5c0c9f7b89e6366c01bb0eee2180b66a5",
+    "logicalPath": "<DerivedData>/Build/Intermediates.noindex/ResourceSupport.build/Debug-iphonesimulator/ResourceSupport-t.build/DerivedSources/resource_bundle_accessor.swift",
+    "module": "ResourceSupport"
+  },
+  "retainedProductsVerified": true,
+  "scope": "Finite native package-resource launch fixture; whole-consumer exactness and CI savings are not established.",
+  "selected": [
+    "CheckoutUITests/Journeys/relaunch()",
+    "CheckoutUITests/Journeys/removeAfterRelaunch()",
+    "CheckoutUITests/Journeys/settings()",
+    "CheckoutUITests/Journeys/unknown()",
+    "UnitTests/independent()"
+  ],
+  "toolSourceRevision": "86389d4299f34768a100d3ea0dddc5cdfdc24593"
+}
