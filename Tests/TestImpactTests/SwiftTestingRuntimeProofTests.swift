@@ -283,12 +283,16 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
         "bb2(%2 : $any Error):", "throw %2", "bb3(%3 : $()):", "%5 = tuple ()", "return %5",
         "bb4(%4 : $any Error):", "throw %4"]
     let setup = SwiftTestingRuntimeProof.scopeFlow(skippedError)
-    #expect(setup?.version == 2)
+    #expect(setup?.version == 3)
     #expect(setup?.parameter == 0)
     #expect(setup?.modeledOperations == true)
     let skippedReturn = skippedError.flatMap { $0 == "throw %2" ? ["%20 = tuple ()", "return %20"] : [$0] }
     #expect(SwiftTestingRuntimeProof.scopeFlow(skippedReturn) == nil)
     #expect(SwiftTestingRuntimeProof.scopeFlow([header, entry, "throw %8"]) == nil)
+    #expect(SwiftTestingRuntimeProof.scopeFlow([header, entry, "unreachable"]) == nil)
+    let trappedSetup = skippedError.map { $0 == "throw %2" ? "unreachable" : $0 }
+    #expect(SwiftTestingRuntimeProof.scopeFlow(trappedSetup)?.parameter == 0)
+    #expect(SwiftTestingRuntimeProof.scopeFlow(trappedSetup)?.modeledOperations == false)
     let repeated = [header, entry,
         "try_apply %0() : $@noescape @Sendable @async @callee_guaranteed () -> @error any Error, normal bb1, error bb4",
         "bb1(%1 : $()):",
