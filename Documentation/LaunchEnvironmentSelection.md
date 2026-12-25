@@ -117,6 +117,24 @@ callers, compiler/ownership diagnostics, captured build seal, process roles,
 generated/unsupported input path or SDK identity. Per-entry refusal reasons and
 all independent runtime fallbacks remain visible.
 
+Xcode's package-resource accessor uses a separate closed contract shared with
+reference-input review. It requires the native auxiliary-file producer seal,
+resource-accessor build settings, one verified bundle name, retained physical
+bytes and the complete supported `Foundation.Bundle.module` syntax. Both
+`PACKAGE_RESOURCE_BUNDLE_PATH` and `PACKAGE_RESOURCE_BUNDLE_URL` reads and all
+bundle-lookup dependencies remain in the graph. An added environment write,
+different initializer, stale output, unknown generator or redirected path
+refuses the contract. This permits launch-input inspection; it does not declare
+the accessor pure or close any startup, callback, storage or resource fallback.
+SDK type and alias inventories must be complete and unshadowed at both review
+revisions, including `Bundle` and `URL` used by this template.
+
+Add `--package-resources` to the fixture command to capture a real local Swift
+package with a processed resource. The native app executes `Bundle.module`
+and checks the resolved bundle name before presenting each fixture. The ledger
+records the generated accessor's module, logical path, byte digest and producer
+identity. A resource-less fixture alone does not exercise this boundary.
+
 The modern asset-bearing Xcode fixture also passed: one captured head, three
 modules, no base build or compiler replay, and all five selected native methods
 executed. Retained verification passed before and after execution. The notes-only

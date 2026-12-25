@@ -49,6 +49,14 @@ selected native cases before adoption.
 
 ## SDK loader and selector-registration precision
 
+The same consumer audit also exposed a separate launch-input refusal for the
+captured native package-resource accessor. Launch review now shares the exact
+producer/settings/byte/template proof already used by reference review. It
+preserves the resource-override reads and bundle dependencies and grants no
+general runtime exemption. A fresh resource-bearing Xcode fixture checks this
+boundary independently of the consumer's still-required exact-set gates; see
+[the generated input contract](LaunchEnvironmentSelection.md).
+
 The captured SDK `SwiftMacros` library has a separate loader-identity proof.
 It requires the selected Xcode compiler and SDK, the exact supported platform's
 `libSwiftMacros.dylib#swift-plugin-server#SwiftMacros` binding, and both sealed

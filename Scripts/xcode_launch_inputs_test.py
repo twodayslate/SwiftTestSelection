@@ -21,7 +21,7 @@ FIXTURE = ROOT / 'Fixtures/LaunchEnvironment'
 PREFIX = 'CheckoutUITests/Journeys/'
 
 
-def prepare(app):
+def prepare(app, package_resources=False):
     shutil.copytree(ROOT / 'Fixtures/XcodeUITests', app)
     source = app / 'App/App.swift'
     app_source = source.read_text().replace('"Hello, checkout"', 'fixtureText()')
@@ -68,6 +68,36 @@ def prepare(app):
     settings['IPHONEOS_DEPLOYMENT_TARGET'] = '17.0'
     settings['MACOSX_DEPLOYMENT_TARGET'] = '14.0'
     settings['ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS'] = 'NO'
+    if package_resources:
+        package = app / 'ResourceSupport'
+        sources = package / 'Sources/ResourceSupport'
+        resources = sources / 'Resources'
+        resources.mkdir(parents=True)
+        (resources / 'value.txt').write_text('native resource fixture\n')
+        (package / 'Package.swift').write_text('''// swift-tools-version: 6.0
+import PackageDescription
+let package = Package(name: "ResourceSupport", platforms: [.iOS(.v17), .macOS(.v14)],
+    products: [.library(name: "ResourceSupport", targets: ["ResourceSupport"])],
+    targets: [.target(name: "ResourceSupport", resources: [.process("Resources")])])
+''')
+        (sources / 'ResourceSupport.swift').write_text('''import Foundation
+public func resourceBundleName() -> String { Bundle.module.bundleURL.lastPathComponent }
+''')
+        # Execute the generated accessor in the native app as well as sealing
+        # its producer. The fixture's visible labels and dependency oracle stay
+        # unchanged; merely declaring an unused package would miss this path.
+        app_source = 'import ResourceSupport\n' + source.read_text()
+        app_source = app_source.replace('        let label = ',
+            '        precondition(resourceBundleName() == "ResourceSupport_ResourceSupport.bundle")\n        let label = ')
+        source.write_text(app_source)
+        reference, product, build = ['F0000000000000000000000' + str(i) for i in [3, 4, 5]]
+        assert not {reference, product, build}.intersection(objects)
+        objects[reference] = dict(isa='XCLocalSwiftPackageReference', relativePath='ResourceSupport')
+        objects[product] = dict(isa='XCSwiftPackageProductDependency', package=reference, productName='ResourceSupport')
+        objects[build] = dict(isa='PBXBuildFile', productRef=product)
+        objects['000000000000000000000020']['packageReferences'] = [reference]
+        objects['00000000000000000000000D']['packageProductDependencies'] = [product]
+        objects['00000000000000000000000B']['files'].append(build)
     project.write_bytes(plistlib.dumps(data, sort_keys=False))
 
 
@@ -79,6 +109,8 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--execute', action='store_true',
                         help='Verify retained products, run them without rebuilding and check every native leaf.')
+    parser.add_argument('--package-resources', action='store_true',
+                        help='Include and execute a native Xcode-generated Swift package resource accessor.')
     args = parser.parse_args()
     tool = args.tool.resolve(strict=True)
     executable_digest = hashlib.sha256(tool.read_bytes()).hexdigest()
@@ -107,7 +139,7 @@ def main():
                '--test-plan', 'AllTests', '--configuration', 'Debug', '--destination', args.destination,
                '--strict-mappings', '--xcodebuild-arg=-enableCodeCoverage', '--xcodebuild-arg=NO']
     if not graph.exists():
-        prepare(app)
+        prepare(app, package_resources=args.package_resources)
         run('git', 'init', '-q')
         mapping = dict(version=3, runtimeDependencyPolicy='declared',
                        sourceLocationPolicy='diagnosticLineColumn', features=[
@@ -156,6 +188,11 @@ def main():
     assert len(generated) == 1, generated
     assert generated[0]['logicalPath'].endswith('/GeneratedAssetSymbols.swift'), generated
     assert generated[0]['generatorInputs']['generator'].startswith('xcode-actool-symbols-v1\n'), generated
+    if args.package_resources:
+        package = audit.get('generatedSourceBoundaries', {}).get('ResourceSupport', [])
+        assert len(package) == 1, package
+        assert package[0]['logicalPath'].endswith('/DerivedSources/resource_bundle_accessor.swift'), package
+        assert package[0]['generatorInputs']['generator'] == 'xcode-auxiliary-file-v1', package
     decisions = capture.get('launchEnvironmentDecisions', [])
     assert len(decisions) == 1 and decisions[0]['status'] == 'validated', decisions
     decision = decisions[0]
@@ -191,6 +228,10 @@ def main():
                   graphDigest=complete['graphDigest'], retainedProductsVerified=True,
                   launchDecision=decision, featureCandidates=feature, independentFallbacks=fallback,
                   selected=capture['selectedTests'], exactSelectionProven=False)
+    if args.package_resources:
+        ledger['nativePackageResourceAccessor'] = dict(module='ResourceSupport',
+            logicalPath=package[0]['logicalPath'], contentDigest=package[0]['contentDigest'],
+            generatorIdentity=package[0]['generatorIdentity'])
     if args.execute:
         result = work / 'verified-native.xcresult'
         with (work / 'verified-native.log').open('w') as log:

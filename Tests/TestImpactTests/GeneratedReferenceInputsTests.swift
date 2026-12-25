@@ -27,6 +27,9 @@ import Testing
         buildLogDigest: "log", buildSettingsDigest: "settings", productsDirectory: root.appendingPathComponent("DerivedData/Build/Products").path,
         xctestrun: "Tests.xctestrun", products: [:])
     try GeneratedReferenceInputs.validate(boundary, artifact: artifact)
+    // The same native accessor only reads its environment overrides. It must
+    // not block immutable launch-input analysis or receive a purity exemption.
+    try GeneratedLaunchInputs.validate(boundary, artifact: artifact)
     #expect(GeneratedReferenceInputs.supports(code, bundleName: "Fixture_Fixture"))
     #expect(!GeneratedReferenceInputs.supports(code, bundleName: "Other"))
     let mutations = [
@@ -38,6 +41,7 @@ import Testing
         code.replacingOccurrences(of: "static nonisolated let module", with: "static var module"),
         code.replacingOccurrences(of: "import class Foundation.ProcessInfo", with: "import Other"),
         code.replacingOccurrences(of: "bundlePath.flatMap(Bundle.init(url:))", with: "readReference(bundlePath)"),
+        code.replacingOccurrences(of: "let bundleName =", with: "setenv(\"MODE\", \"other\", 1); let bundleName ="),
     ]
     for changed in mutations {
         #expect(!GeneratedReferenceInputs.supports(changed, bundleName: "Fixture_Fixture"))
@@ -45,6 +49,7 @@ import Testing
         var candidate = boundary
         candidate.contentDigest = XcodeGraphCache.digest(Data(changed.utf8))
         #expect(throws: (any Error).self) { try GeneratedReferenceInputs.validate(candidate, artifact: artifact) }
+        #expect(throws: (any Error).self) { try GeneratedLaunchInputs.validate(candidate, artifact: artifact) }
     }
     try data.write(to: file)
     for failure in ["generator", "settings", "conflicting-settings", "type", "path", "digest", "repository", "physical", "legacy"] {
@@ -64,11 +69,14 @@ import Testing
         // seal; the negative control does not rely solely on stale hashing.
         if let inputs = candidate.generatorInputs { candidate.generatorIdentity = try XcodeGraphCache.key(inputs) }
         #expect(throws: (any Error).self) { try GeneratedReferenceInputs.validate(candidate, artifact: artifact) }
+        #expect(throws: (any Error).self) { try GeneratedLaunchInputs.validate(candidate, artifact: artifact) }
     }
     try FileManager.default.removeItem(at: file)
     #expect(throws: (any Error).self) { try GeneratedReferenceInputs.validate(boundary, artifact: artifact) }
+    #expect(throws: (any Error).self) { try GeneratedLaunchInputs.validate(boundary, artifact: artifact) }
     try FileManager.default.createSymbolicLink(at: file, withDestinationURL: fixture)
     #expect(throws: (any Error).self) { try GeneratedReferenceInputs.validate(boundary, artifact: artifact) }
+    #expect(throws: (any Error).self) { try GeneratedLaunchInputs.validate(boundary, artifact: artifact) }
 
     // Compile and execute the independent native Xcode-output fixture, not the
     // validator's expected syntax. Its bundle lookup must actually work.

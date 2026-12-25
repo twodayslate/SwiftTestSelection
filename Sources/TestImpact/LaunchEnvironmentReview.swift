@@ -168,11 +168,9 @@ struct LaunchEnvironmentReview {
             throw ImpactError("Input is not the reviewed immutable ProcessInfo environment lookup")
         }
         // A namesake Foundation class or alias cannot satisfy the SDK contract.
-        guard current.sources.values.allSatisfy({ snapshot in
-            ["ProcessInfo", "Foundation", "DeveloperToolsSupport", "XCUIAutomation", "XCUIApplication"].allSatisfy { name in
-                snapshot.ownershipTypeBindings?[name] == nil && snapshot.typeAliases?.contains(name) == false
-            }
-        }) else { throw ImpactError("Unverified or shadowed launch-input SDK type identity") }
+        guard GeneratedLaunchInputs.unshadowedSDKTypes(in: Array(current.sources.values) + Array(source.base.values)) else {
+            throw ImpactError("Unverified or shadowed launch-input SDK type identity")
+        }
         let runnerRevisions = [current.sources, source.base].map { sources in
             sources.filter { runnerModules.contains(String($0.key.prefix { $0 != ":" })) }.map(\.value)
         }

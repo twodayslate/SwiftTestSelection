@@ -4,12 +4,28 @@ import Foundation
 import SwiftParser
 import SwiftSyntax
 
-/// An actool provenance seal alone says nothing about generated Swift effects.
-/// This closed contract admits only Apple's resource-bundle scaffolding and
+/// A native producer seal alone says nothing about generated Swift effects.
+/// This closed contract admits only Apple's package resource accessor and
 /// literal asset declarations when reviewing a process-environment input. It
 /// grants no startup, resource-reader, callback or cross-test isolation proof.
 enum GeneratedLaunchInputs {
+    static func unshadowedSDKTypes(in sources: [SwiftSourceSnapshot]) -> Bool {
+        sources.allSatisfy { snapshot in
+            guard let bindings = snapshot.ownershipTypeBindings, let aliases = snapshot.typeAliases else { return false }
+            return ["ProcessInfo", "Bundle", "URL", "Foundation", "DeveloperToolsSupport", "XCUIAutomation", "XCUIApplication"].allSatisfy { name in
+                bindings[name] == nil && !aliases.contains(name)
+            }
+        }
+    }
+
     static func validate(_ boundary: GeneratedSourceBoundary, artifact: XcodeBuildArtifact) throws {
+        if boundary.generatorInputs?["generator"] == "xcode-auxiliary-file-v1" {
+            // This complete native template reads two resource-lookup overrides;
+            // it does not write the process environment. Preserve its bundle and
+            // environment dependencies and every independent runtime fallback.
+            try GeneratedReferenceInputs.validatePackageAccessor(boundary, artifact: artifact)
+            return
+        }
         let text = try verifiedText(boundary, artifact: artifact) { $0.hasPrefix("xcode-actool-symbols-v1\n") }
         guard supports(text) else { throw ImpactError("Generated actool bytes contain unmodeled declarations") }
     }
