@@ -9,7 +9,7 @@ import Foundation
 enum LinkedTestingRecords {
     // Version 16 separates authenticated SDK UI agents from the application
     // under test. A fresh linked-image capture is required.
-    static let inventoryVersion = 16
+    static let inventoryVersion = 17
 
     struct Assertion: Hashable {
         let thunk: String
