@@ -193,7 +193,6 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
                 if name.range(of: #"^[A-Za-z_][A-Za-z_0-9]*$"#, options: .regularExpression) != nil { protected.insert("_" + name) }
             }
         }
-        guard !protected.isEmpty, runtimeID != nil || !compatibility.sites.isEmpty else { throw reject("missing authenticated SDK runtime lookup inventory in " + map) }
         // Inspect every static input, including all members of a named archive.
         // A package object using dlsym remains a blocker even alongside availability.
         var checked = Set<String>(), runtimeLookup = false
@@ -220,13 +219,28 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
                     protected.insert(String(name))
                 }
             }
-            for line in symbols.components(separatedBy: "\n") where line.split(whereSeparator: \.isWhitespace).last == "_dlsym" {
-                guard (path == runtimePath && line.contains(":os_version_check.c.o:") && line.contains("(undefined)")) ||
-                      compatibility.acceptsReference(line, from: path) else { throw reject("unverified _dlsym reference in object " + line) }
-                runtimeLookup = true
+        }
+        let process = try LinkedProcessLookups.inspect(image: image, objects: objects, map: text, files: files,
+            disassembly: disassembly, symbolInventories: Dictionary(uniqueKeysWithValues: objectSymbols))
+        protected.formUnion(process.protected)
+        guard !protected.isEmpty, runtimeID != nil || !compatibility.sites.isEmpty || !process.openSites.isEmpty else {
+            throw reject("missing authenticated runtime lookup inventory in " + map)
+        }
+        for (path, symbols) in objectSymbols {
+            for line in symbols.components(separatedBy: "\n") {
+                guard let symbol = line.split(whereSeparator: \.isWhitespace).last else { continue }
+                if symbol == "_dlsym" {
+                    guard (path == runtimePath && line.contains(":os_version_check.c.o:") && line.contains("(undefined)")) ||
+                          compatibility.acceptsReference(line, from: path) || process.acceptsReference(line, from: path) else {
+                        throw reject("unverified _dlsym reference in object " + line)
+                    }
+                    runtimeLookup = true
+                } else if symbol == "_dlopen", !process.acceptsReference(line, from: path) {
+                    throw reject("unverified _dlopen reference in object " + line)
+                }
             }
         }
-        guard runtimeLookup else { throw reject("missing authenticated SDK runtime relocation import in " + image.path) }
+        guard runtimeLookup || !process.openSites.isEmpty else { throw reject("missing authenticated runtime relocation import in " + image.path) }
         for (path, symbols) in objectSymbols {
             for line in symbols.components(separatedBy: "\n") where !line.contains("(undefined)") {
                 if let name = line.split(whereSeparator: \.isWhitespace).last, protected.contains(String(name)),
@@ -237,9 +251,17 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
         }
         let bindings = try CommandRunner.run("xcrun", ["llvm-objdump", "--macho", "--bind", "--lazy-bind", "--weak-bind", image.path], at: image.deletingLastPathComponent()).text
         let lookupBindings = bindings.components(separatedBy: "\n").filter { $0.split(whereSeparator: \.isWhitespace).last == "_dlsym" }
-        guard lookupBindings.count == 1, let binding = lookupBindings.first,
-              binding.split(whereSeparator: \.isWhitespace).prefix(2) == ["__DATA_CONST", "__got"],
-              binding.contains(" 0 libSystem ") else { throw reject("unaccounted final _dlsym pointer binding in " + image.path) }
+        if runtimeLookup {
+            guard lookupBindings.count == 1, let binding = lookupBindings.first,
+                  binding.split(whereSeparator: \.isWhitespace).prefix(2) == ["__DATA_CONST", "__got"],
+                  binding.contains(" 0 libSystem ") else { throw reject("unaccounted final _dlsym pointer binding in " + image.path) }
+        } else if !lookupBindings.isEmpty { throw reject("unaccounted final _dlsym binding") }
+        if !process.openSites.isEmpty {
+            let bindings = bindings.components(separatedBy: "\n").filter { $0.split(whereSeparator: \.isWhitespace).last == "_dlopen" }
+            guard bindings.count == 1, let binding = bindings.first,
+                  binding.split(whereSeparator: \.isWhitespace).prefix(2) == ["__DATA_CONST", "__got"],
+                  binding.contains(" 0 libSystem ") else { throw reject("unaccounted final _dlopen pointer binding in " + image.path) }
+        }
         // Bind the final call addresses to the runtime's symbol range in the map.
         let symbolPattern = try NSRegularExpression(pattern: #"^(0x[0-9A-Fa-f]+)\s+(0x[0-9A-Fa-f]+)\s+\[\s*([0-9]+)\]\s+(__initializeAvailabilityCheck)\s*$"#, options: .anchorsMatchLines)
         let matches = symbolPattern.matches(in: text, range: NSRange(text.startIndex..., in: text))
@@ -257,12 +279,20 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
             let fields = line.split(whereSeparator: \.isWhitespace)
             guard fields.count >= 2, fields[0].hasSuffix(":"), let site = UInt64(fields[0].dropLast(), radix: 16),
                   fields[1] == "bl", line.hasSuffix("symbol stub for: _dlsym"),
-                  availabilityRange?.contains(site) == true || compatibility.sites.contains(site) else {
+                  availabilityRange?.contains(site) == true || compatibility.sites.contains(site) || process.symbolSites.contains(site) else {
                 throw reject("unaccounted final _dlsym caller/object: " + line.trimmingCharacters(in: .whitespaces))
             }
             calls += 1
         }
-        guard calls > 0 else { throw reject("missing actual runtime _dlsym callers in " + image.path) }
+        guard calls > 0 || !process.openSites.isEmpty else { throw reject("missing actual runtime lookup callers in " + image.path) }
+        var opens = Set<UInt64>()
+        for line in disassembly.components(separatedBy: "\n") where line.contains("_dlopen") {
+            let fields = line.split(whereSeparator: \.isWhitespace)
+            guard fields.count >= 2, fields[0].hasSuffix(":"), let site = UInt64(fields[0].dropLast(), radix: 16),
+                  fields[1] == "bl", line.hasSuffix("symbol stub for: _dlopen"), process.openSites.contains(site),
+                  opens.insert(site).inserted else { throw reject("unaccounted final _dlopen caller/object: " + line.trimmingCharacters(in: .whitespaces)) }
+        }
+        guard opens == process.openSites else { throw reject("missing final process-handle lookup callers") }
         for (path, digest) in files.sorted(by: { $0.key < $1.key }) where (try? ArtifactFiles.digest(URL(fileURLWithPath: path))) != digest { throw reject("input changed during inspection: " + path) }
         return .init(symbols: protected, sdkDefinitions: compatibility.definitions)
     }

@@ -277,12 +277,14 @@ final class LinkedTestingImageClosure {
             return fail("Missing imported-symbol inventory: " + image.path)
         }
         let loaders = Set(["_dlopen", "_dlsym", "_NSCreateObjectFileImageFromFile", "_NSLinkModule", "_CFBundleLoadExecutable", "_CFBundleLoadExecutableAndReturnError"])
+        var lookupProtection: LinkedAvailabilityInputs.LookupProtection?
         for loader in undefined.split(separator: "\n").map({ $0.trimmingCharacters(in: .whitespaces) }).filter(loaders.contains).sorted() {
             let proofs = availabilityInputs.filter { XcodeResourceInputs.path($0.key, relativeTo: "") == XcodeResourceInputs.path(image.path, relativeTo: "") }
-            if loader == "_dlsym", proofs.count == 1, let inputs = proofs.first?.value {
+            if ["_dlsym", "_dlopen"].contains(loader), proofs.count == 1, let inputs = proofs.first?.value {
                 do {
                     let linked = Set(children.compactMap { XcodeResourceInputs.path($0.0.path, relativeTo: "") })
-                    let protection = try inputs.lookupProtection(image: image, linkedImages: linked)
+                    let protection = try lookupProtection ?? inputs.lookupProtection(image: image, linkedImages: linked)
+                    lookupProtection = protection
                     availabilitySymbols.formUnion(protection.symbols)
                     sdkRuntimeDefinitions[image] = protection.sdkDefinitions
                     for (path, digest) in inputs.files.sorted(by: { $0.key < $1.key }) {
@@ -293,7 +295,7 @@ final class LinkedTestingImageClosure {
                         sealedDynamicInputs[logical] = digest
                     }
                 }
-                catch { return fail("Unverified dynamic loading _dlsym in " + image.path + ": " + String(describing: error)) }
+                catch { return fail("Unverified dynamic loading " + loader + " in " + image.path + ": " + String(describing: error)) }
             } else {
                 return fail("Unverified dynamic loading " + loader + " in " + image.path + "; missing sealed caller/object proof")
             }

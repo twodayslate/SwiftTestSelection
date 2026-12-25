@@ -62,7 +62,7 @@ final class XcodeModuleCache {
         self.cache = cache
         var context = identity
         context.removeValue(forKey: "revision")
-        context["schema"] = "xcode-module-fragment-84"
+        context["schema"] = "xcode-module-fragment-85"
         self.context = context
         self.source = source
         self.derived = derived

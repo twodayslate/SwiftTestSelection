@@ -510,6 +510,28 @@ retain their observers.
 Argument proof versions 1 and 2 cannot authorize this contract. Version 3 requires
 one authenticated scalar or enum element record for every provider, with no
 overlap, missing entries or contradictory authentication failure. Source parser
-version 87, module fragment version 84 and Testing-record cache version 52 require
+version 87, module fragment version 85 and Testing-record cache version 53 require
 regenerated evidence. Fresh consumer capture, independent exact-set controls and
 retained test execution remain necessary before claiming application accuracy.
+
+## Current-process handles in linked package objects
+
+`dlopen(nil, RTLD_LAZY)` and `dlopen(nil, RTLD_NOW)` obtain a process handle
+without adding an image. The linked-image inventory can authenticate this narrow
+case using the sealed driver, invocation, object lists, complete input bytes,
+native object relocations, link-map ownership and final arm64 instructions.
+Every loader relocation must be a direct call. Nil and supported flag operands
+must immediately precede each call in both the object and final image; a branch
+from any inspected function into those operands or the call rejects the proof.
+Final imports must bind to libSystem, and product definitions cannot interpose
+the protected lookup symbols. Swift address-taking thunks, variable or named
+loads, indirect transfers and unaccounted references retain conservative fallback.
+An Xcode-style relocatable package object uses the same complete native proof.
+Availability and Swift back-deployment lookup proofs compose independently.
+
+This closes only image enumeration. It does not declare `dlsym`'s result or an
+eventual invocation pure, supply missing compiler dependencies, or exempt eager
+callbacks, application startup, traits, shared state or persistence. Linked
+inventory version 17 requires recapture; prior saved process inventories cannot
+authorize the new case. Native positive and negative controls establish only the
+bounded loader shapes, not exact dependency selection for an entire app.
