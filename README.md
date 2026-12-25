@@ -26,6 +26,12 @@ Unsupported traits and argument iteration retain
 fallback. A plain test on a top-level value type can rule out an unrelated suite's
 traits when the SDK factory metatypes and the compiler's test-method owner agree.
 Switching test frameworks does not reveal cross-process app dependencies.
+
+[Complete test reference inputs](Documentation/TestFileInputs.md) can declare all
+case-only readers of an existing reference file. Head-only selection verifies
+unchanged sources, exact compiled consumers and build-input exclusion before
+narrowing a resource edit; additive `fileChanged` conditions alone do not grant
+that contract.
 See [current support and runner-validation limits](Documentation/OpenIssuesFollowup.md).
 
 Optional coverage-assisted UI mapping authoring is available through

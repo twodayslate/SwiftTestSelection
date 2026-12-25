@@ -177,28 +177,31 @@ extension TestRuntimeBoundary {
             }
             if modules.contains(module), snapshot.helperDeclarationsComplete != true || old.helperDeclarationsComplete != true {
                 // SDK Testing synthesis has a captured origin inventory and
-                // native registration audit. Unchanged sites/imports inside a
+                // native registration audit; Swift.MainActor also requires the
+                // primary-file native index. Unchanged sites/imports inside a
                 // closed module cannot acquire a new historical macro binding
                 // from an unrelated body edit. Foreign plugins, namesakes and
                 // all other attributes retain the explicit failure below.
-                let testing = macroInventory?.authenticatesTestingDeclarations(module: module, source: snapshot) == true &&
+                let declarations = macroInventory?.authenticatesClosedDeclarations(module: module, source: snapshot) == true &&
                     old.helperDeclarationIssues == snapshot.helperDeclarationIssues &&
                     old.attachedAttributeInputs == snapshot.attachedAttributeInputs &&
                     old.ordinaryMacroImports == snapshot.ordinaryMacroImports
-                if !testing {
+                if !declarations {
                     let issues = (old.helperDeclarationIssues ?? []) + (snapshot.helperDeclarationIssues ?? [])
                     let detail = issues.first.map { ":\($0.line):\($0.column) \($0.spelling) (\($0.kind)); \($0.requiredEvidence)" }
                         ?? "; refresh the missing declaration inventory"
                     return prefix + "historical macro/attribute expansion is not authenticated: " + key + detail
                 }
-                guard let processes = current.runtimeInventory?.processModules(for: target),
-                      Set(processes.keys) == [.hostless],
-                      processes[.hostless] == current.runtimeInventory?.requiredModules(for: target),
-                      let graph = current.dependencies else {
-                    return prefix + "missing hostless native process-role evidence for Testing synthesis"
+                if snapshot.hasTestingMacroSites {
+                    guard let processes = current.runtimeInventory?.processModules(for: target),
+                          Set(processes.keys) == [.hostless],
+                          processes[.hostless] == current.runtimeInventory?.requiredModules(for: target),
+                          let graph = current.dependencies else {
+                        return prefix + "missing hostless native process-role evidence for Testing synthesis"
+                    }
+                    if testingStartup == nil { testingStartup = SwiftTestingProcessAudit(target: target, current: current, graph: graph) }
+                    if let failure = testingStartup?.failure { return prefix + "unverified Testing synthesis startup: " + failure }
                 }
-                if testingStartup == nil { testingStartup = SwiftTestingProcessAudit(target: target, current: current, graph: graph) }
-                if let failure = testingStartup?.failure { return prefix + "unverified Testing synthesis startup: " + failure }
             }
             if modules.contains(module), current.hasUninspectedSwiftInputs(in: module) || current.unresolvedProductRoles?[module] != nil {
                 return prefix + "generated inputs or module ownership require historical build evidence: " + module

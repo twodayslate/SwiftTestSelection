@@ -252,6 +252,10 @@ enum SwiftTestingFactoryProof {
             guard parts.count >= 2, let definition = definitions[String(parts[1])] else { return false }
             let id = String(parts[1])
             if literalString(id) { return true }
+            if let (symbol, args) = applied(definition), symbol == SwiftTestingDiscoveryEffects.mainActorSharedGetter,
+               args.count == 1, definitions[args[0]] == "metatype $@thick MainActor.Type",
+               let users = uses[id], users.count == 2,
+               Set(users) == ["hop_to_executor " + id, "strong_release " + id] { return true }
             let someString = "enum $Optional<String>, #Optional.some!enumelt, "
             if definition.hasPrefix(someString), literalString(String(definition.dropFirst(someString.count))) { return true }
             if definition == "enum $Optional<String>, #Optional.none!enumelt" { return true }

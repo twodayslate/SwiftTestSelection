@@ -4,12 +4,30 @@ import Foundation
 import Testing
 @testable import TestImpact
 
-@Test(arguments: [false, true], [false, true])
-func compiledHeadOnlyRuntimeBoundaryRequiresFullHistoricalEvidence(storedInitializer: Bool, scopedTesting: Bool) throws {
+@Test(arguments: [(false, false), (false, true), (true, false), (true, true)], [false, true])
+func compiledHeadOnlyRuntimeBoundaryRequiresFullHistoricalEvidence(variant: (Bool, Bool), actorIsolated: Bool) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
-    let files = [
+    let fixture = try captureBoundaryFixture(root: root, storedInitializer: variant.0,
+                                             scopedTesting: variant.1, actorIsolated: actorIsolated)
+    try verifyCompiledBoundaryFixture(fixture, scopedTesting: variant.1, actorIsolated: actorIsolated)
+}
+
+private struct CompiledBoundaryFixture {
+    let root: URL
+    let files: [String: String]
+    let base: String
+    let head: String
+    let platform: String
+    let current: XcodeTestGraph
+    let changes: [FileChange]
+    let source: XcodeHeadOnlySources
+}
+
+private func captureBoundaryFixture(root: URL, storedInitializer: Bool, scopedTesting: Bool,
+                                    actorIsolated: Bool) throws -> CompiledBoundaryFixture {
+    var files = [
         "Core": "import Foundation\npublic func evaluate(_ body: () -> String) -> String { body() }\npublic func identifier() -> String { evaluate { UUID().uuidString } }",
         "App": storedInitializer
             ? "private final class Label { let value: String = \"before\" }\npublic func label() -> String { Label().value }"
@@ -36,6 +54,9 @@ func compiledHeadOnlyRuntimeBoundaryRequiresFullHistoricalEvidence(storedInitial
             """ : "import XCTest\nimport Core\nfinal class CoreCase: XCTestCase { func testID() { XCTAssertFalse(identifier().isEmpty) } }",
         "Hosted": "import XCTest\nimport App\nfinal class AppCase: XCTestCase { func testLabel() { XCTAssertFalse(label().isEmpty) } }"
     ]
+    if actorIsolated {
+        files["CoreTests"] = files["CoreTests"]?.replacingOccurrences(of: scopedTesting ? "@Suite" : "final class CoreCase", with: scopedTesting ? "@MainActor\n@Suite" : "@MainActor final class CoreCase")
+    }
     for (module, text) in files { try Data(text.utf8).write(to: root.appendingPathComponent(module + ".swift")) }
     var policy = UIFeatureMappings(features: [])
     policy.ignoredDocumentation = ["**.md"]
@@ -116,14 +137,24 @@ func compiledHeadOnlyRuntimeBoundaryRequiresFullHistoricalEvidence(storedInitial
     artifact.headOnlyBuildEvidence = .init(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [])
     artifact.helperFormattingBuild = .init(fingerprint: "effective", buildLogDigest: "log", buildSettingsDigest: "settings")
     artifact.helperBindingBuild = .init(sourceInputs: "sources", inputFiles: ["SDK": "bytes"], importedModules: ["Core": ["Foundation"]], buildLogDigest: "log", buildSettingsDigest: "settings", productsDigest: try XcodeGraphCache.key(artifact.products))
-    if scopedTesting {
+    if scopedTesting || actorIsolated {
         // Test doubles for the captured origin seal, not a spelling allowlist.
         // CompilerMacroDeclarationTests exercises its actual native producer.
         current.sources["CoreTests:CoreTests.swift"]?.usesUnmodeledMacroPlugin = false
         artifact.helperBindingInputs = artifact.helperBindingBuild?.fingerprint
+        let names: Set<String> = scopedTesting ? ["Suite", "Test", "expect"] : []
         artifact.macroDeclarations = .init(buildInputs: try #require(artifact.helperBindingInputs),
-            namesByModule: ["CoreTests": ["Suite", "Test", "expect"]],
-            testingOnly: ["CoreTests": ["Suite", "Test", "expect"]])
+            namesByModule: ["CoreTests": names], testingOnly: scopedTesting ? ["CoreTests": names] : nil)
+        if actorIsolated {
+            let object = root.appendingPathComponent("ActorCoreTests.o"), store = root.appendingPathComponent("ActorIndex")
+            _ = try CommandRunner.run(compiler, ["-module-name", "CoreTests", "-plugin-path", plugins, "-I", root.path,
+                "-F", platform + "/Developer/Library/Frameworks", "-I", platform + "/Developer/usr/lib", "-parse-as-library",
+                "-index-store-path", store.path, "-c", root.appendingPathComponent("CoreTests.swift").path, "-o", object.path], at: root)
+            let snapshot = try #require(current.sources["CoreTests:CoreTests.swift"])
+            let proof: IndexedActorLocations = try #require(IndexedActorLocations.capture(file: root.appendingPathComponent("CoreTests.swift"),
+                path: "CoreTests.swift", module: "CoreTests", snapshot: snapshot, compiler: URL(fileURLWithPath: compiler), store: store.path, output: object.path))
+            current.sources["CoreTests:CoreTests.swift"]?.indexedActor = proof
+        }
     }
     current.buildArtifact = artifact
     let changes = try GitChanges.readComparison(base: base, head: head, at: root)
@@ -131,6 +162,18 @@ func compiledHeadOnlyRuntimeBoundaryRequiresFullHistoricalEvidence(storedInitial
     let source = try XcodeHeadOnlySources.read(current: current, changes: changes, base: base, root: root, mappingPath: ".swift-test-selection.json", cache: sourceCache)
     #expect(sourceCache.counts.headSyntaxReuse == 3)
     #expect(sourceCache.counts.parses == 1)
+    return .init(root: root, files: files, base: base, head: head, platform: platform,
+                 current: current, changes: changes, source: source)
+}
+
+private func verifyCompiledBoundaryFixture(_ fixture: CompiledBoundaryFixture, scopedTesting: Bool,
+                                           actorIsolated: Bool) throws {
+    let root = fixture.root, files = fixture.files, base = fixture.base, head = fixture.head
+    let platform = fixture.platform, changes = fixture.changes, source = fixture.source
+    var current = fixture.current
+    let graph = try #require(current.dependencies), artifact = try #require(current.buildArtifact)
+    let policy = try #require(current.mappings)
+    func git(_ args: [String]) throws -> String { try CommandRunner.run("git", args, at: root).text.trimmingCharacters(in: .whitespacesAndNewlines) }
     func select(_ candidate: XcodeTestGraph, _ old: XcodeHeadOnlySources = source, revision: String? = nil) -> ImpactReport {
         XcodeHeadOnlySelector.select(current: candidate, source: old, changes: changes, baseRevision: revision ?? base)
     }
@@ -138,6 +181,10 @@ func compiledHeadOnlyRuntimeBoundaryRequiresFullHistoricalEvidence(storedInitial
     #expect(narrowed.selectedTests == [current.tests[1]], "\(narrowed.diagnostics)")
     #expect(narrowed.runtimeBoundaryDecisions?.first?.status == "validated")
     #expect(narrowed.runtimeBoundaryDecisions?.first?.boundedUncertaintyTests == [current.tests[0]])
+    if actorIsolated {
+        try verifyActorBoundaryCounterexamples(current: current, source: source, changes: changes,
+            base: base, scopedTesting: scopedTesting)
+    }
     let unchangedSource = try XcodeHeadOnlySources.read(current: current, changes: [], base: head, root: root,
         mappingPath: ".swift-test-selection.json")
     let unchanged = XcodeHeadOnlySelector.select(current: current, source: unchangedSource, changes: [], baseRevision: head)
@@ -321,5 +368,40 @@ func compiledHeadOnlyRuntimeBoundaryRequiresFullHistoricalEvidence(storedInitial
     for (old, new) in [(revision, next), (next, revision)] {
         let comparison = try XcodeBaseSourceCache(root: root, base: old).runtimeEvidence(headRevision: new)
         #expect(comparison.validationFailure(ignoringDocumentation: [], allowingAdditions: ["Added.swift"])?.contains("Link.swift") == true)
+    }
+}
+
+private func verifyActorBoundaryCounterexamples(current: XcodeTestGraph, source: XcodeHeadOnlySources,
+                                                changes: [FileChange], base: String, scopedTesting: Bool) throws {
+    func select(_ candidate: XcodeTestGraph) -> ImpactReport {
+        XcodeHeadOnlySelector.select(current: candidate, source: source, changes: changes, baseRevision: base)
+    }
+    let graph = try #require(current.dependencies)
+    let artifact = try #require(current.buildArtifact)
+    for failure in ["missing-index", "shadowed-actor", "qualified-actor", "unknown-attribute"] {
+        var candidate = current
+        switch failure {
+        case "missing-index": candidate.sources["CoreTests:CoreTests.swift"]?.indexedActor = nil
+        case "shadowed-actor":
+            candidate.buildArtifact?.macroDeclarations = .init(buildInputs: try #require(artifact.helperBindingInputs),
+                namesByModule: ["CoreTests": scopedTesting ? ["Suite", "Test", "expect", "MainActor"] : ["MainActor"]],
+                testingOnly: scopedTesting ? ["CoreTests": ["Suite", "Test", "expect"]] : nil)
+        default:
+            let index = try #require(candidate.sources["CoreTests:CoreTests.swift"]?.helperDeclarationIssues?.firstIndex { $0.spelling == "@MainActor" })
+            candidate.sources["CoreTests:CoreTests.swift"]?.helperDeclarationIssues?[index].spelling = failure == "qualified-actor" ? "@Swift.MainActor" : "@UnknownActor"
+        }
+        let report = select(candidate)
+        #expect(report.selectedTests.contains(current.tests[0]), "\(failure): \(report.diagnostics)")
+        #expect(report.runtimeBoundaryDecisions?.first?.status == "unproven", "\(failure)")
+    }
+    if scopedTesting {
+        var candidate = current
+        var shadow = try #require(graph.functions.values.first { $0.module == "App" && $0.name == "label()" })
+        shadow.id = SwiftTestingDiscoveryEffects.mainActorSharedGetter
+        candidate.dependencies?.functions[shadow.id] = shadow
+        let report = select(candidate)
+        #expect(report.selectedTests.contains(current.tests[0]))
+        #expect(report.runtimeBoundaryDecisions?.first?.status == "unproven")
+        #expect(SwiftTestingProcessAudit(target: "CoreTests", current: candidate, graph: try #require(candidate.dependencies)).failure?.contains("Shadowed SDK dependency") == true)
     }
 }
