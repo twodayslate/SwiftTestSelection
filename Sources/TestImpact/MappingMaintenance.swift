@@ -26,6 +26,10 @@ public struct MappingMaintenance: Codable, Sendable {
         public var inventory: [String]
         public var unmappedUITests: [String]
         public var graphDiagnostics: [String]
+        /// Mapping/source/extraction integrity, independently of per-test
+        /// runtime effects whose relevance belongs to a specific comparison.
+        /// Nil legacy audits retain the stricter `valid` result.
+        public var configurationValid: Bool? = nil
     }
     public struct Preview: Codable, Sendable {
         public var before: ImpactReport
@@ -184,10 +188,18 @@ public struct MappingMaintenance: Codable, Sendable {
         let unmapped = uiTests.subtracting(mapped).sorted()
         if !unmapped.isEmpty { suggestions.append("Review \(unmapped.count) unmapped UI methods; full identifiers are in unmappedUITests.") }
         if snapshot.dependencies == nil { errors.append("Compiled graph unavailable; recapture this build configuration.") }
-        let diagnostics = (snapshot.diagnostics + graph.diagnostics + graph.testDiagnostics.values.flatMap { $0 }
-            + snapshot.sources.values.flatMap(\.diagnostics)).sorted()
-        return Audit(valid: errors.isEmpty && diagnostics.isEmpty, errors: Array(Set(errors)).sorted(), suggestions: suggestions,
-                     rules: rules, inventory: snapshot.tests.sorted(), unmappedUITests: unmapped, graphDiagnostics: diagnostics)
+        let extraction = snapshot.diagnostics + graph.diagnostics + snapshot.sources.values.flatMap(\.diagnostics)
+        let diagnostics = (extraction + graph.testDiagnostics.values.flatMap { $0 }).sorted()
+        let runtimeWarnings = SwiftTestingDiscoveryRoots.runtimeDiagnostics.union([SwiftTestingDiscoveryRoots.unresolvedEffects])
+        var audit = Audit(valid: errors.isEmpty && diagnostics.isEmpty, errors: Array(Set(errors)).sorted(), suggestions: suggestions,
+                          rules: rules, inventory: snapshot.tests.sorted(), unmappedUITests: unmapped, graphDiagnostics: diagnostics)
+        let inventory = Set(snapshot.tests)
+        audit.configurationValid = errors.isEmpty && extraction.isEmpty &&
+            inventory.count == snapshot.tests.count && snapshot.dependencies != nil &&
+            Set(graph.testDiagnostics.keys).isSubset(of: inventory) &&
+            inventory.allSatisfy { graph.hasCompleteTestRoots(for: $0) } &&
+            graph.testDiagnostics.values.allSatisfy { Set($0).isSubset(of: runtimeWarnings) }
+        return audit
     }
 
     public static func review(current: XcodeTestGraph, proposed: UIFeatureMappings? = nil,

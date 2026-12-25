@@ -204,6 +204,45 @@ private func maintenanceGraph(value: Int = 1) -> XcodeTestGraph {
     }
 }
 
+@Test(arguments: ["runtime", "unknown-lifecycle", "missing-entry", "missing-function", "missing-graph",
+                  "unknown-test", "duplicate-test", "source", "graph", "snapshot", "mapping"])
+func mappingAuditSeparatesRuntimeWarningsFromConfigurationFailures(scenario: String) throws {
+    var snapshot = maintenanceGraph()
+    let test = try #require(snapshot.tests.first)
+    snapshot.dependencies?.testDiagnostics[test] = [SwiftTestingDiscoveryRoots.traitRuntimeEvidence,
+        SwiftTestingDiscoveryRoots.unresolvedEffects]
+    switch scenario {
+    case "unknown-lifecycle": snapshot.dependencies?.testDiagnostics[test]?.append("Unknown inherited setup")
+    case "missing-entry": snapshot.dependencies?.testDiagnostics[test]?.append(SwiftTestingDiscoveryRoots.missingEvidence)
+    case "missing-function":
+        let root = try #require(snapshot.dependencies?.tests[test]?.first)
+        snapshot.dependencies?.functions.removeValue(forKey: root)
+    case "missing-graph": snapshot.dependencies = nil
+    case "unknown-test": snapshot.dependencies?.testDiagnostics["UI/Unknown/missing()"] = [SwiftTestingDiscoveryRoots.runtimeEvidence]
+    case "duplicate-test": snapshot.tests.append(test)
+    case "source": snapshot.sources["App:App.swift"]?.diagnostics = ["Incomplete source parse"]
+    case "graph": snapshot.dependencies?.diagnostics = ["Incomplete compiler extraction"]
+    case "snapshot": snapshot.diagnostics = ["Missing source inventory"]
+    case "mapping": snapshot.mappings?.features[0].symbols = ["App.missing()"]
+    default: break
+    }
+    let audit = MappingMaintenance.inspect(snapshot)
+    #expect(!audit.valid)
+    #expect(audit.configurationValid == (scenario == "runtime"), "\(audit)")
+    if scenario == "runtime" {
+        #expect(audit.graphDiagnostics == [SwiftTestingDiscoveryRoots.traitRuntimeEvidence,
+            SwiftTestingDiscoveryRoots.unresolvedEffects].sorted())
+        let review = MappingMaintenance.review(current: snapshot, proposed: snapshot.mappings, previous: snapshot, changes: [])
+        #expect(review.preview?.after.selectedTests.isEmpty == true)
+        #expect(review.preview?.after.diagnostics.isEmpty == true)
+    }
+    let restored = try JSONDecoder().decode(MappingMaintenance.Audit.self, from: JSONEncoder().encode(audit))
+    #expect(restored.configurationValid == audit.configurationValid)
+    var legacy = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(audit)) as? [String: Any])
+    legacy.removeValue(forKey: "configurationValid")
+    #expect(try JSONDecoder().decode(MappingMaintenance.Audit.self, from: JSONSerialization.data(withJSONObject: legacy)).configurationValid == nil)
+}
+
 @Test func mappingReviewDistinguishesLocalScopeAndExecutionTierRemovals() throws {
     let graph = maintenanceGraph()
     let tests = graph.tests.sorted(), retained = tests[0], removed = tests[1], moved = tests[2]

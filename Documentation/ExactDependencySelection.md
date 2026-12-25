@@ -24,6 +24,20 @@ full-run reasons, invalid mappings, missing scope reports and changed input
 identities prevent a passing accuracy check, including when the IDs happen to
 match. An explicitly empty expected set is supported.
 
+Mapping audits preserve their strict `valid` result and every raw
+`graphDiagnostics` warning. Their separate `configurationValid` field checks
+mapping, inventory, bound-root, source and compiler-extraction integrity. Known
+per-test Swift Testing runtime warnings are evaluated by the actual comparison
+and every independent scope. A warning unrelated to an empty or documentation
+comparison does not by itself fail that comparison; any applicable fallback or
+warning still fails its exact-set check. Unknown lifecycle warnings, incomplete
+entries, extraction failures and invalid configuration cannot use this separation.
+Legacy audits without the new field retain the strict `valid` requirement.
+The focused mapping/boundary matrix passed 31 test functions, including malformed
+inventories, missing roots, unknown lifecycle diagnostics, legacy audits and
+primary/scope warning counterexamples. This is gate validation, not consumer
+exactness or a performance measurement.
+
 Expectations are a test oracle, never selection input. They cannot remove a
 candidate, clear an uncertainty, supply missing runtime evidence or authorize
 execution. Existing mapping checks and retained-product verification remain
@@ -71,7 +85,7 @@ A new capture or mapping edit requires a new review of the matching inputs.
 
 ## Remaining mapping work for ChainOfCustody
 
-The current consumer's version-2 feature mappings are not yet a complete exact
+The current consumer's version-3 feature mappings are not yet a complete exact
 dependency specification. Their file and suite boundaries can be broader than
 individual methods. A parent feature's compiled path can also select its tests
 when an explicit leaf feature matches. Additional ownership entries alone cannot
