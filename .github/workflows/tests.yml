@@ -40,6 +40,7 @@ jobs:
       - name: Python unit tests
         run: |
           python3 Scripts/capture_build_test.py
+          python3 Scripts/launch_inputs_control_test.py
           python3 Scripts/Experimental/test_macro_inputs.py
           python3 Scripts/Experimental/test_macro_launcher.py
           python3 Scripts/Experimental/test_clang_inputs.py

@@ -8,6 +8,7 @@ Optional execution verifies retained products and checks the exact native leaves
 neither mode asserts an exact complete dependency selection.
 """
 import argparse
+import hashlib
 import json
 import plistlib
 from pathlib import Path
@@ -80,6 +81,16 @@ def main():
                         help='Verify retained products, run them without rebuilding and check every native leaf.')
     args = parser.parse_args()
     tool = args.tool.resolve(strict=True)
+    executable_digest = hashlib.sha256(tool.read_bytes()).hexdigest()
+    helper = ROOT / 'Scripts/capture-build.py'
+    helper_files = [helper] + [ROOT / 'Scripts/Experimental' / name for name in
+                             ['prepare_sil_capture.py', 'capture_swiftc.py', 'capture_inputs.py', 'macro_launcher.py']]
+
+    def helper_identity():
+        files = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in helper_files}
+        return hashlib.sha256(json.dumps(files, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+    helper_digest = helper_identity()
     work = (args.work or Path(tempfile.mkdtemp(prefix='launch-inputs-'))).resolve()
     work.mkdir(parents=True, exist_ok=True)
     app, bundle = work / 'source', work / 'retained'
@@ -87,6 +98,9 @@ def main():
     print('Retained products and reports in', work, flush=True)
 
     def run(*command):
+        if command[0] == tool:
+            assert hashlib.sha256(tool.read_bytes()).hexdigest() == executable_digest, 'Analyzer executable changed during validation'
+            assert helper_identity() == helper_digest, 'Capture helper changed during validation'
         return subprocess.check_output(command, cwd=app, text=True).strip()
 
     options = ['--project', app / 'ImpactDemo.xcodeproj', '--scheme', 'ImpactDemo',
@@ -116,14 +130,29 @@ def main():
         run('git', 'add', '.')
         run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'head')
         run(tool, 'select', *options, '--base', (work / 'base').read_text(), '--head', 'HEAD', '--head-only',
-            '--build-time-sil', ROOT / 'Scripts/capture-build.py', '--retain-build', bundle,
+            '--build-time-sil', helper, '--retain-build', bundle,
             '--format', 'json', '--output', work / 'capture.json')
     capture = json.loads((work / 'capture.json').read_text())
+    complete = json.loads((bundle / 'complete.json').read_text())
+    assert complete['inputIdentity']['analyzerExecutable'] == executable_digest, 'Captured head belongs to a different analyzer executable'
+    assert complete['inputIdentity']['buildTimeSIL'] == helper_digest, 'Captured head belongs to a different capture helper'
+    assert helper_identity() == helper_digest, 'Capture helper changed during validation'
+    # Also validate a reused capture in analysis-only mode. A successful audit
+    # command alone does not authenticate its products or executable identity.
+    verified = json.loads(run(tool, 'verify-build', *options,
+                              '--report', work / 'capture.json', '--head-graph', graph))
+    (work / 'verified.json').write_text(json.dumps(verified, indent=2) + '\n')
+    expected = sorted(capture['selectedTests'])
+    assert verified['shouldRun'] and sorted(verified['selectedTests']) == expected, verified
+    assert verified['buildArtifactID'] == capture['buildArtifactID'], verified
+    assert verified['headRevision'] == run('git', 'rev-parse', 'HEAD'), verified
+    assert sorted(verified['onlyTestingArguments']) == ['-only-testing:' + t for t in expected], verified
     # The graph uses the tool's compact archive even with a .json suffix. Read
     # its validated public audit instead of assuming a JSON storage encoding.
     audit_path = work / 'runtime-audit.json'
     run(tool, 'runtime-audit', '--graph', graph, '--output', audit_path)
-    generated = json.loads(audit_path.read_text()).get('generatedSourceBoundaries', {}).get('ImpactDemo', [])
+    audit = json.loads(audit_path.read_text())
+    generated = audit.get('generatedSourceBoundaries', {}).get('ImpactDemo', [])
     assert len(generated) == 1, generated
     assert generated[0]['logicalPath'].endswith('/GeneratedAssetSymbols.swift'), generated
     assert generated[0]['generatorInputs']['generator'].startswith('xcode-actool-symbols-v1\n'), generated
@@ -142,25 +171,27 @@ def main():
     assert feature == [PREFIX + 'relaunch()', PREFIX + 'removeAfterRelaunch()',
                        PREFIX + 'settings()', PREFIX + 'unknown()'], feature
     # Independent resource/startup/registration/callback uncertainty cannot be
-    # cleared by a launch value. Retain whatever other selectors still require.
+    # cleared by a launch value. Its target can be the hosted unit process;
+    # supported UI-runner startup need not keep an unrelated notes journey.
     fallback = sorted({t for d in capture['diagnostics'] for t in d['tests']})
-    assert PREFIX + 'notes()' in fallback and PREFIX + 'notes()' in capture['selectedTests']
+    assert 'UnitTests/independent()' in fallback, fallback
+    assert set(capture['selectedTests']) == set(feature).union(fallback), capture['selectedTests']
+    for test in [PREFIX + 'notes()', PREFIX + 'removed()']:
+        if test not in capture['selectedTests']:
+            process = audit['processes']['CheckoutUITests']
+            assert not process.get('failure') and not process.get('linkedFailure'), process
+            assert not audit['testDiagnostics'].get(test), audit['testDiagnostics'].get(test)
+            assert not audit['graphDiagnostics'], audit['graphDiagnostics']
     builds = [e for e in capture['analysisEvents'] if e['phase'] == 'build']
     assert len(builds) == 1 and builds[0]['revision'] == run('git', 'rev-parse', 'HEAD')
     assert not any(e['phase'] == 'compilerReplay' for e in capture['analysisEvents'])
     ledger = dict(head=run('git', 'rev-parse', 'HEAD'), base=(work / 'base').read_text(),
                   artifact=capture['buildArtifactID'], headBuilds=1, baseBuilds=0, compilerReplays=0,
+                  analyzerExecutable=executable_digest, captureHelper=helper_digest,
+                  graphDigest=complete['graphDigest'], retainedProductsVerified=True,
                   launchDecision=decision, featureCandidates=feature, independentFallbacks=fallback,
                   selected=capture['selectedTests'], exactSelectionProven=False)
     if args.execute:
-        verified = json.loads(run(tool, 'verify-build', *options,
-                                  '--report', work / 'capture.json', '--head-graph', graph))
-        (work / 'verified.json').write_text(json.dumps(verified, indent=2) + '\n')
-        expected = sorted(capture['selectedTests'])
-        assert verified['shouldRun'] and sorted(verified['selectedTests']) == expected, verified
-        assert verified['buildArtifactID'] == capture['buildArtifactID'], verified
-        assert verified['headRevision'] == ledger['head'], verified
-        assert sorted(verified['onlyTestingArguments']) == ['-only-testing:' + t for t in expected], verified
         result = work / 'verified-native.xcresult'
         with (work / 'verified-native.log').open('w') as log:
             subprocess.run(['xcodebuild', 'test-without-building', '-xctestrun', verified['xctestrun'],
