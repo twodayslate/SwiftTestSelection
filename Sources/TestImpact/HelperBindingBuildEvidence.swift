@@ -255,7 +255,14 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
                     }
                     cas.outputs[key] = .init(result: result, digest: digest)
                     if !swift { clangOutputs.insert(file.path) }
-                    if !swift, let reader, let proof = try? CachedClangInputs(reader: reader, key: key) {
+                    // A content-addressed producer has the same command and
+                    // include tree in every importing module. Record each
+                    // successfully authenticated key once per seal; outputs
+                    // and live files are still checked for every import and
+                    // verifyCAS revalidates every distinct saved tree afresh.
+                    // Do not memoize a refusal as an empty input inventory.
+                    if !swift, cas.clangIncludeTrees?[key] == nil,
+                       let reader, let proof = try? CachedClangInputs(reader: reader, key: key) {
                         if cas.clangIncludeTrees == nil { cas.clangIncludeTrees = [:] }
                         cas.clangIncludeTrees?[key] = proof.tree
                     }
