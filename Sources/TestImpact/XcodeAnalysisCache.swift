@@ -397,6 +397,7 @@ extension XcodeAnalysis {
             identity["settings"] = XcodeGraphCache.digest(normalized)
             identity["externalInputs"] = configuration.context
             identity["buildTimeSIL"] = captureMode?.identity ?? "replay"
+            identity["macroBootstrap"] = captureMode?.bootstrapIdentity ?? "none"
             var missReason = "No compatible cache entry"
             let found = reuseAnalysis ? try timed("graphLoad", revision: revision) { try cache.load(identity, onMiss: { missReason = $0 }) } : nil
             events.append(.init(phase: "cache", revision: revision, seconds: 0, detail: !reuseAnalysis ? "disabled: fresh extraction without cache lookup or publication" : found == nil ? "miss: " + missReason : "hit: no build, enumeration or extraction"))

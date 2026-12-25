@@ -17,12 +17,12 @@ import sys
 import time
 import uuid
 from capture_inputs import frontend_inputs, plugin_binaries
-from macro_launcher import encoding_policy, activity_policy, prepare as prepare_macro_launchers
+from macro_launcher import encoding_policy, activity_policy, log_policy, prepare as prepare_macro_launchers
 
 compiler = os.environ['IMPACT_REAL_SWIFTC']
 arguments = sys.argv[1:]
 execution_arguments = prepare_macro_launchers(arguments, os.getcwd(), os.environ['IMPACT_SIL_CAPTURE'],
-                                            compiler, encoding_policy(os.environ), activity_policy(os.environ))
+                                            compiler, encoding_policy(os.environ), activity_policy(os.environ), log_policy(os.environ))
 if os.environ.get('IMPACT_CAPTURE_TRACE'):
     with open(os.environ['IMPACT_CAPTURE_TRACE'], 'a') as trace:
         trace.write(json.dumps(arguments) + '\n')
