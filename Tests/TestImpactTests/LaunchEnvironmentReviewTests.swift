@@ -120,7 +120,7 @@ func compiledLaunchReviewBindsEachEntryAndRejectsStaleEvidence(environmentAccess
                                     prefix + "relaunch()": ["notes", "settings"]], "\(decision)")
     #expect(Set(decision.unprovenTests.keys) == [prefix + "unknown()"])
     #expect(Set(result.contexts.keys) == Set(decision.valuesByTest.keys))
-    for failure in ["legacyIndex", "SDKShadow", "missingProcess", "missingModule", "stalePin", "changedPolicy", "incompleteGraph", "buildDiagnostic", "missingCompilerReferences", "globalEnvironment"] {
+    for failure in ["legacyIndex", "SDKShadow", "missingProcess", "missingModule", "stalePin", "changedPolicy", "incompleteGraph", "buildDiagnostic", "missingCompilerReferences", "globalEnvironment", "unsupportedInput", "generatedInput", "unresolvedRole"] {
         var candidate = current
         switch failure {
         case "legacyIndex": candidate.sources["App:" + input]?.indexedEnvironmentInputs = nil
@@ -133,6 +133,11 @@ func compiledLaunchReviewBindsEachEntryAndRejectsStaleEvidence(environmentAccess
         case "changedPolicy": candidate.mappings?.launchEnvironmentRules?[0].key = "OTHER"
         case "incompleteGraph": candidate.dependencies?.diagnostics = ["Incomplete compiler capture"]
         case "buildDiagnostic": candidate.diagnostics = ["Unknown build input"]
+        case "unsupportedInput": candidate.unsupportedSourceInputs = ["App": ["Unknown.swift"]]
+        case "generatedInput":
+            candidate.generatedSourceBoundaries = ["App": [.init(module: "App", logicalPath: "<DerivedData>/Generated.swift",
+                contentDigest: "content", generatorIdentity: "generator", repositoryInputs: "inputs")]]
+        case "unresolvedRole": candidate.unresolvedProductRoles = ["App": "Missing active product metadata"]
         case "missingCompilerReferences", "globalEnvironment":
             let function = try #require(candidate.dependencies?.functions.values.first { $0.module == "App" && $0.name == "fixtureText()" })
             if failure == "missingCompilerReferences" { candidate.dependencies?.functions[function.id]?.compilerReferences = nil }
@@ -142,5 +147,16 @@ func compiledLaunchReviewBindsEachEntryAndRejectsStaleEvidence(environmentAccess
         let refusal = review(candidate)
         #expect(refusal.contexts.isEmpty, "\(failure)")
         #expect(refusal.decisions.first?.status == "unproven", "\(failure)")
+        let reasons = ["unsupportedInput": "uninspected Swift input in App: Unknown.swift",
+                       "generatedInput": "uninspected Swift input in App: <DerivedData>/Generated.swift",
+                       "unresolvedRole": "unresolved product role for App: Missing active product metadata",
+                       "incompleteGraph": "incomplete compiler graph: Incomplete compiler capture",
+                       "buildDiagnostic": "incomplete head ownership: Unknown build input",
+                       "changedPolicy": "policy differs between review revisions",
+                       "missingProcess": "UI runner/application process ownership",
+                       "missingModule": "UI runner/application process ownership"]
+        if let reason = reasons[failure] {
+            #expect(refusal.decisions.first?.reason.contains(reason) == true, "\(failure): \(refusal.decisions)")
+        }
     }
 }

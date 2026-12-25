@@ -96,25 +96,61 @@ struct LaunchEnvironmentReview {
 
     private func binding(_ rule: LaunchEnvironmentRule) throws -> (TestingReviewFiles, String) {
         if let failure = source.reviewFailure ?? buildFailure { throw ImpactError(failure) }
-        guard current.mappings?.launchEnvironmentRules == source.mappings?.launchEnvironmentRules,
-              source.hasAuditedCallerInputs, source.diagnostics.isEmpty, current.diagnostics.isEmpty, graph.diagnostics.isEmpty,
-              let files = source.reviewFiles, let artifact = current.buildArtifact,
-              let build = artifact.headOnlyBuildEvidence, build.matches(artifact), build.uncertainty == nil,
-              files.evidence.headRevision == artifact.revision, files.evidence.baseRevision == baseRevision,
-              let application = current.targets.first(where: { $0.name == rule.applicationTarget }),
+        guard current.mappings?.launchEnvironmentRules == source.mappings?.launchEnvironmentRules else {
+            throw ImpactError("Launch environment policy differs between review revisions")
+        }
+        guard source.hasAuditedCallerInputs, let files = source.reviewFiles else {
+            throw ImpactError("Launch environment binding requires the complete historical caller inventory")
+        }
+        for (kind, diagnostics) in [("historical sources", source.diagnostics),
+                                    ("head ownership", current.diagnostics), ("compiler graph", graph.diagnostics)] {
+            if let diagnostic = diagnostics.sorted().first {
+                throw ImpactError("Launch environment binding has incomplete " + kind + ": " + diagnostic)
+            }
+        }
+        guard let artifact = current.buildArtifact, let build = artifact.headOnlyBuildEvidence,
+              build.matches(artifact), build.uncertainty == nil else {
+            throw ImpactError("Launch environment binding requires verified captured build evidence" +
+                (current.buildArtifact?.headOnlyBuildEvidence?.uncertainty.map { ": " + $0 } ?? ""))
+        }
+        guard files.evidence.headRevision == artifact.revision, files.evidence.baseRevision == baseRevision else {
+            throw ImpactError("Launch environment Git comparison does not match the captured head and review base")
+        }
+        guard let application = current.targets.first(where: { $0.name == rule.applicationTarget }),
               current.targets.filter({ $0.name == rule.applicationTarget }).count == 1,
               application.productType == "com.apple.product-type.application", application.sourceFiles.contains(rule.source),
               let module = current.modules[application.name],
-              current.targets.filter({ $0.name == rule.target && $0.isUITest }).count == 1,
-              let processes = current.runtimeInventory?.processModules(for: rule.target),
+              current.targets.filter({ $0.name == rule.target && $0.isUITest }).count == 1 else {
+            throw ImpactError("Missing unique UI/application target or launch source ownership for " + rule.target)
+        }
+        guard let processes = current.runtimeInventory?.processModules(for: rule.target),
               let applicationModules = processes[.applicationUnderTest], let runnerModules = processes[.uiRunner],
-              applicationModules.contains(module), applicationModules.union(runnerModules).allSatisfy({
-                  !current.hasUninspectedSwiftInputs(in: $0) && current.unresolvedProductRoles?[$0] == nil
-              }),
+              applicationModules.contains(module),
               current.runtimeInventory?.processes?[rule.target]?.filter({ $0.role == .applicationUnderTest }).map(\.modules) == [[module]] else {
-            throw ImpactError("Missing unchanged launch policy, captured compiler inventory or UI application ownership")
+            throw ImpactError("Missing complete UI runner/application process ownership for " + rule.target)
+        }
+        for name in applicationModules.union(runnerModules).sorted() {
+            if let path = current.unsupportedSourceInputs?[name]?.sorted().first {
+                throw ImpactError("Launch environment binding has uninspected Swift input in " + name +
+                    ": " + path)
+            }
+            for boundary in (current.generatedSourceBoundaries?[name] ?? []).sorted(by: { $0.logicalPath < $1.logicalPath }) {
+                do {
+                    guard boundary.module == name else { throw ImpactError("Generated module ownership differs") }
+                    try GeneratedLaunchInputs.validate(boundary, artifact: artifact)
+                } catch {
+                    throw ImpactError("Launch environment binding has uninspected Swift input in " + name +
+                        ": " + boundary.logicalPath + ": " + String(describing: error))
+                }
+            }
+            if let failure = current.unresolvedProductRoles?[name] {
+                throw ImpactError("Launch environment binding has unresolved product role for " + name + ": " + failure)
+            }
         }
         try current.mappings?.validate()
+        guard Set(current.modules.values).isDisjoint(with: ["Foundation", "DeveloperToolsSupport"]) else {
+            throw ImpactError("Project module shadows generated launch-input SDK contracts")
+        }
         _ = try files.pinned(rule.source, blob: rule.sourceBlob)
         let tree = try files.tree(rule.source)
         guard LaunchEnvironmentSyntax.immutableInput(tree, declaration: rule.declaration, key: rule.key),
@@ -125,8 +161,10 @@ struct LaunchEnvironmentReview {
         }
         // A namesake Foundation class or alias cannot satisfy the SDK contract.
         guard current.sources.values.allSatisfy({ snapshot in
-            snapshot.ownershipTypeBindings?["ProcessInfo"] == nil && snapshot.typeAliases?.contains("ProcessInfo") == false
-        }) else { throw ImpactError("Unverified or shadowed ProcessInfo type identity") }
+            ["ProcessInfo", "Foundation", "DeveloperToolsSupport"].allSatisfy { name in
+                snapshot.ownershipTypeBindings?[name] == nil && snapshot.typeAliases?.contains(name) == false
+            }
+        }) else { throw ImpactError("Unverified or shadowed launch-input SDK type identity") }
         // A let freezes the first lookup, not the inherited process environment
         // before initialization. Reject native access to its mutable C storage
         // anywhere in the captured application process, including helpers which

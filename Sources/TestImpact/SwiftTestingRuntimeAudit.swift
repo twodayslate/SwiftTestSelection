@@ -45,6 +45,8 @@ public struct SwiftTestingRuntimeAudit: Encodable, Sendable {
     public var revision: String?
     public var toolchain: String
     public var runtimeInventory: XcodeRuntimeInventory?
+    public var generatedSourceBoundaries: [String: [GeneratedSourceBoundary]]? = nil
+    public var unsupportedSourceInputs: [String: [String]]? = nil
     public var graphDiagnostics: [String]
     public var testDiagnostics: [String: [String]]
     public var discoveryEffects: [String: [String]]
@@ -145,7 +147,8 @@ public struct SwiftTestingRuntimeAudit: Encodable, Sendable {
             }
         }
         return Self(clangInputs: clang, revision: snapshot.buildArtifact?.revision, toolchain: graph.toolchain,
-            runtimeInventory: snapshot.runtimeInventory, graphDiagnostics: graph.diagnostics,
+            runtimeInventory: snapshot.runtimeInventory, generatedSourceBoundaries: snapshot.generatedSourceBoundaries,
+            unsupportedSourceInputs: snapshot.unsupportedSourceInputs, graphDiagnostics: graph.diagnostics,
             testDiagnostics: graph.testDiagnostics, discoveryEffects: discovery,
             processes: Set(snapshot.targets.filter(\.isTest).map(\.name)).reduce(into: [:]) {
                 $0[$1] = SwiftTestingProcessAudit(target: $1, current: snapshot, graph: graph)
