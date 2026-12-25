@@ -325,6 +325,19 @@ separate complete storage contract's caller-isolated TaskLocal ABI. Older
 callbacks must keep fallback even when their provider is proved. Unsupported
 SDK shapes cannot be accepted merely to make a fixture or CI check green.
 
+## Borrowed scope setup failures
+
+Borrowed scope-flow version 2 distinguishes setup failure from a skipped normal
+return. A normal return still requires exactly one invocation; a setup error
+may precede it. Forwarded early failures must escape every enclosing scope:
+catching one and returning normally remains unsupported, including through
+nested wrappers. A scope that only fails without invoking the body is also
+unsupported. This is continuation ownership only. Storage, lifetime, callback
+effects and native startup retain their independent checks. Missing version-2
+error bounds or propagation inventories are rejected; legacy version-1 proofs
+retain their stronger error-path guarantee. Fresh captures use module fragment
+86 and Testing-record cache 54.
+
 ## Stored initializers and SDK assertion helpers
 
 An explicitly typed instance stored property now keeps its name, type, modifiers

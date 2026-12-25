@@ -4,14 +4,17 @@ import Foundation
 
 extension SwiftTestingRuntimeProof {
     /// Intraprocedural continuation ownership, separate from callback effects.
-    /// Every reachable normal/error exit consumes the borrowed input once.
+    /// Every reachable normal exit consumes the borrowed input once. Setup
+    /// may fail before invocation, but an error exit never invokes it twice.
     /// Only a compiler noescape Sendable conversion may alias the input.
     /// Storage, capture, loops, repeated calls and skipped exits stay unsupported.
     struct ScopeFlow: Codable, Equatable, Sendable {
-        var version = 1
+        var version = 2
         var parameter: Int
         var forwards: [String: Int]
         var modeledOperations: Bool
+        var errorMaySkipContinuation: Bool? = false
+        var escapingForwardedErrors: [String]? = []
     }
 
     static func scopeFlow(_ rawLines: [String]) -> ScopeFlow? {
@@ -40,15 +43,16 @@ extension SwiftTestingRuntimeProof {
         let reference = try! NSRegularExpression(pattern: #"^(%\d+) = function_ref @([^ ]+) : "#)
         let call = try! NSRegularExpression(pattern: #"^(?:try_apply|apply) (%\d+)(?:<.*>)?\(([^)]*)\) : "#)
         let blockNames = try! NSRegularExpression(pattern: #"\bbb\d+\b"#)
-        var references: [String: String] = [:], blocks: [String: (calls: Int, next: [String], exit: Bool)] = [:]
+        var references: [String: String] = [:], blocks: [String: (calls: Int, next: [String], exit: String?)] = [:]
         var current: String?, forwards: [String: Int] = [:], modeled = true, nilActors = Set<String>()
+        var forwardedErrors: [String: Set<String>] = [:]
         for line in lines.dropFirst() {
             if line.hasPrefix("bb") {
                 let name = String(line.prefix { $0 != "(" && $0 != ":" })
-                guard blocks[name] == nil, current == nil || blocks[current!]?.exit == true || blocks[current!]?.next.isEmpty == false else { return nil }
-                blocks[name] = (0, [], false); current = name; continue
+                guard blocks[name] == nil, current == nil || blocks[current!]?.exit != nil || blocks[current!]?.next.isEmpty == false else { return nil }
+                blocks[name] = (0, [], nil); current = name; continue
             }
-            guard let current, blocks[current]?.exit == false, blocks[current]?.next.isEmpty == true else { return nil }
+            guard let current, let block = blocks[current], block.exit == nil, block.next.isEmpty else { return nil }
             if line.hasPrefix("debug_value ") || line.hasPrefix("debug_value_addr ") { continue }
             if let fields = Pattern.groups(reference, in: line) { references[fields[0]] = fields[1]; continue }
             let rhs = line.range(of: " = ").map { String(line[$0.upperBound...]) } ?? line
@@ -79,6 +83,12 @@ extension SwiftTestingRuntimeProof {
                         guard let target = references[fields[0]], args.filter({ borrowed[$0] != nil }).count == 1,
                               let index = args.firstIndex(where: { borrowed[$0] != nil }), forwards[target].map({ $0 == index }) ?? true else { return nil }
                         forwards[target] = index
+                        if op == "try_apply" {
+                            let destinations = blockNames.matches(in: rhs, range: NSRange(rhs.startIndex..., in: rhs))
+                                .map { (rhs as NSString).substring(with: $0.range) }
+                            guard destinations.count == 2, let failure = destinations.last else { return nil }
+                            forwardedErrors[target, default: []].insert(failure)
+                        }
                     }
                     blocks[current]!.calls += 1
                 } else if references[fields[0]] == nil { modeled = false }
@@ -88,7 +98,7 @@ extension SwiftTestingRuntimeProof {
                 let successors = blockNames.matches(in: rhs, range: NSRange(rhs.startIndex..., in: rhs)).map { (rhs as NSString).substring(with: $0.range) }
                 guard !successors.isEmpty else { return nil }
                 blocks[current]!.next = successors
-            case "return", "throw": blocks[current]!.exit = true
+            case "return", "throw": blocks[current]!.exit = op
             case "enum":
                 if rhs == "enum $Optional<any Actor>, #Optional.none!enumelt", let end = line.range(of: " = ") {
                     nilActors.insert(String(line[..<end.lowerBound]))
@@ -101,37 +111,71 @@ extension SwiftTestingRuntimeProof {
             }
         }
         guard blocks.count <= 64 else { return nil }
-        var active = Set<String>(), completed = Set<String>()
+        var active = Set<String>(), completed = Set<String>(), normalExit = false, earlyFailure = false
         func visit(_ id: String, calls: Int) -> Bool {
             let key = id + ":" + String(calls)
             if completed.contains(key) { return true }
             guard !active.contains(id), let block = blocks[id], calls + block.calls <= 1 else { return false }
             active.insert(id)
             let count = calls + block.calls
-            let result = block.exit ? count == 1 : (!block.next.isEmpty && block.next.allSatisfy { visit($0, calls: count) })
+            let result: Bool
+            if block.exit == "return" {
+                result = count == 1
+                normalExit = normalExit || result
+            } else if block.exit == "throw" {
+                result = true // The bound above permits zero or one invocation.
+                earlyFailure = earlyFailure || count == 0
+            } else {
+                result = !block.next.isEmpty && block.next.allSatisfy { visit($0, calls: count) }
+            }
             active.remove(id)
             if result { completed.insert(key) }
             return result
         }
-        guard visit("bb0", calls: 0) else { return nil }
-        return ScopeFlow(parameter: position, forwards: forwards, modeledOperations: modeled)
+        guard visit("bb0", calls: 0), normalExit || !earlyFailure else { return nil }
+        // A forwarded scope may itself fail before invoking the input. Its
+        // caller must propagate that failure, rather than catch it and return
+        // normally as though the continuation had run.
+        func escapes(_ id: String, active: Set<String>) -> Bool {
+            guard !active.contains(id), let block = blocks[id], block.calls == 0 else { return false }
+            if let exit = block.exit { return exit == "throw" }
+            return !block.next.isEmpty && block.next.allSatisfy { escapes($0, active: active.union([id])) }
+        }
+        let escaping = forwardedErrors.keys.filter { target in
+            forwardedErrors[target]?.allSatisfy { escapes($0, active: []) } == true
+        }.sorted()
+        return ScopeFlow(parameter: position, forwards: forwards, modeledOperations: modeled,
+                         errorMaySkipContinuation: earlyFailure, escapingForwardedErrors: escaping)
     }
 
     static func continuationBounded(_ root: String, in graph: DependencyGraph) -> Bool {
-        var active = Set<String>(), complete = Set<String>()
-        func visit(_ id: String) -> Bool {
-            if complete.contains(id) { return true }
-            guard active.insert(id).inserted else { return false }
+        var active = Set<String>(), complete: [String: Bool] = [:]
+        // A successful proof also records whether an error can precede the
+        // actual invocation, including through nested forwarding scopes.
+        func visit(_ id: String) -> Bool? {
+            if let previous = complete[id] { return previous }
+            guard active.insert(id).inserted else { return nil }
             if let node = graph.functions[id], let callback = SwiftTestingTaskLocalProof.continuation(node, in: graph) {
-                guard visit(callback) else { return false }
-                active.remove(id); complete.insert(id); return true
+                guard let earlyFailure = visit(callback) else { return nil }
+                active.remove(id); complete[id] = earlyFailure; return earlyFailure
             }
-            guard let flow = graph.functions[id]?.swiftTestingScopeFlow, flow.version == 1 else { return false }
+            guard let flow = graph.functions[id]?.swiftTestingScopeFlow, [1, 2].contains(flow.version) else { return nil }
+            let escaping = Set(flow.escapingForwardedErrors ?? [])
+            guard escaping.count == (flow.escapingForwardedErrors?.count ?? 0),
+                  escaping.isSubset(of: Set(flow.forwards.keys)),
+                  (flow.version == 1 ? flow.errorMaySkipContinuation != true && escaping.isEmpty :
+                    flow.errorMaySkipContinuation != nil && flow.escapingForwardedErrors != nil) else { return nil }
+            var earlyFailure = flow.errorMaySkipContinuation == true
             for (callee, position) in flow.forwards {
-                guard (graph.functions[callee]?.swiftTestingScopeFlow?.parameter ?? graph.functions[callee]?.swiftTestingTaskLocal?.parameter) == position, visit(callee) else { return false }
+                guard (graph.functions[callee]?.swiftTestingScopeFlow?.parameter ?? graph.functions[callee]?.swiftTestingTaskLocal?.parameter) == position,
+                      let calleeFailure = visit(callee) else { return nil }
+                if calleeFailure {
+                    guard escaping.contains(callee) else { return nil }
+                    earlyFailure = true
+                }
             }
-            active.remove(id); complete.insert(id); return true
+            active.remove(id); complete[id] = earlyFailure; return earlyFailure
         }
-        return visit(root)
+        return visit(root) != nil
     }
 }
