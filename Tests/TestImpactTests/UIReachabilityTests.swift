@@ -93,6 +93,8 @@ private func reachabilityCase(_ id: String = "case", expected: Bool? = true,
         func prepare() {}
         func testSave() { save() }
         var body: String { save(); return "" }
+        var explicitBody: String { get { save(); return "" } }
+        let stored: Void = save()
     }
     """
     try original.write(to: root.appendingPathComponent("Fixture.swift"), atomically: true, encoding: .utf8)
@@ -107,6 +109,12 @@ private func reachabilityCase(_ id: String = "case", expected: Bool? = true,
     #expect(input.function.source.contains("persist()"))
     #expect(input.context.contains { $0.name == "setUp" })
     #expect(input.context.contains { $0.name == "body" })
+    for name in ["body", "explicitBody", "stored"] {
+        let context = try #require(input.context.first { $0.name == name })
+        #expect(context.calls.contains("save"))
+        #expect(context.source.contains("save()"))
+        #expect(!context.source.contains("DIRTY_SENTINEL"))
+    }
     #expect(!input.context.contains { $0.name.contains("variableDecl[") })
     #expect(try UIReachabilityPrompt.render(input).utf8.count < UIReachabilityPrompt.maximumInputBytes)
     #expect(!input.test.source.contains("DIRTY_SENTINEL"))

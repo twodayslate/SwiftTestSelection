@@ -334,6 +334,12 @@ opaque annotations and unreviewed macros retain the declaration fallback.
 This is not an effect-isolation contract: historical initialization effects and
 ordinary runtime uncertainty still require their existing evidence.
 
+AI source-context preparation retains these executable property units too.
+Implicit and explicit getters and typed stored initializers keep their committed
+source and call-site hints when they are related callers. Classifying a getter
+body separately must not silently remove that caller from the evidence prompt;
+these syntax hints do not become authenticated compiler edges.
+
 Swift can fold a field initializer into a constructor without leaving a call to
 the standalone initializer function. Captures therefore retain exact SIL
 instruction lines separately from min/max declaration regions. Initializer
