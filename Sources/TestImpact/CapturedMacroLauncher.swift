@@ -20,26 +20,23 @@ struct CapturedMacroLauncher: Decodable {
     var sourceSHA256: String
     var textEncoding: String
     var activityMode: String? = nil
-    var logMode: String? = nil
 
-    static func source(binary: String, encoding: String, activity: String? = nil, log: String? = nil) -> String {
+    static func source(binary: String, encoding: String, activity: String? = nil) -> String {
         let literal = "\"" + binary.utf8.map { String(format: "\\x%02x", $0) }.joined() + "\""
         return "#include <stdlib.h>\n#include <unistd.h>\nint main(int argc, char **argv) {\n" +
             "  if (setenv(\"__CF_USER_TEXT_ENCODING\", \"" + encoding + "\", 1)) return 126;\n" +
             (activity == "disable" ? "  if (setenv(\"OS_ACTIVITY_MODE\", \"disable\", 1)) return 126;\n" : "") +
-            (log == "disable" ? "  if (setenv(\"OS_LOG_DISABLE\", \"YES\", 1)) return 126;\n" : "") +
             "  argv[0] = " + literal + ";\n  execv(argv[0], argv);\n  return 127;\n}\n"
     }
 
-    func verifiedFiles(receipt: URL, session: URL, encoding: String?, activity: String? = nil, log: String? = nil, products: URL,
+    func verifiedFiles(receipt: URL, session: URL, encoding: String?, activity: String? = nil, products: URL,
                        productManifest: [String: String]) throws -> [String: String] {
         let root = try Self.canonical(session.path) + "/wrapper/macro-launchers"
         let folder = receipt.deletingLastPathComponent()
         let productRoot = try Self.canonical(products.path)
-        guard ((version == 1 && activity == nil && log == nil) || (version == 2 && activity == "disable" && log == nil) ||
-               (version == 3 && [nil, "disable"].contains(activity) && log == "disable")),
-              activity == activityMode, log == logMode, encoding == textEncoding,
-              textEncoding.range(of: #"^0x[0-9a-fA-F]+:0x[0-9a-fA-F]+:0x[0-9a-fA-F]+$"#, options: .regularExpression) == (textEncoding.startIndex..<textEncoding.endIndex) else {
+        guard ((version == 1 && activity == nil) || (version == 2 && activity == "disable")),
+              activity == activityMode, encoding == textEncoding,
+              textEncoding.range(of: #"^0x[0-9a-fA-F]+:0x[0-9a-fA-F]+:0x[0-9a-fA-F]+$"#, options: .regularExpression) != nil else {
             throw ImpactError("Mismatched captured macro launcher version, encoding or activity policy")
         }
         guard receipt.path == (try Self.canonical(receipt.path)),
@@ -63,7 +60,7 @@ struct CapturedMacroLauncher: Decodable {
                 throw ImpactError("Changed captured macro launcher input: " + path)
             }
         }
-        guard try String(contentsOfFile: source, encoding: .utf8) == Self.source(binary: binary, encoding: textEncoding, activity: activityMode, log: logMode) else {
+        guard try String(contentsOfFile: source, encoding: .utf8) == Self.source(binary: binary, encoding: textEncoding, activity: activityMode) else {
             throw ImpactError("Captured macro launcher source does not match the closed encoding bootstrap")
         }
         return files
