@@ -4,7 +4,7 @@ import Foundation
 import Testing
 @testable import TestImpact
 
-@Test(arguments: ["scalar", "declarationOnly", "sharedDefer", "callbackGlobal", "reference", "filesystem", "escaping", "alias", "mutableKey", "foreignCallback"])
+@Test(arguments: ["scalar", "declarationOnly", "sharedDefer", "callbackGlobal", "reference", "filesystem", "escaping", "alias", "mutableKey", "foreignCallback", "uuid", "uuidCallbackGlobal", "uuidForeignCallback", "uuidAlias", "uuidDefault", "uuidShadow"])
 func compiledScalarTaskLocalScopes(scenario: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("scalar-tasklocal-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -13,6 +13,10 @@ func compiledScalarTaskLocalScopes(scenario: String) throws {
     let plugins = URL(fileURLWithPath: compiler).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib/swift/host/plugins/testing")
     let body: String
     switch scenario {
+    case "uuidCallbackGlobal": body = "try await Scope.$value.withValue(UUID()) { shared += 1; try await run() }"
+    case "uuidForeignCallback": body = "try await Scope.$value.withValue(UUID()) { NotificationCenter.default.post(name: Notification.Name(\"foreign\"), object: nil); try await run() }"
+    case "uuidAlias": body = "let key = Scope.$value; try await key.withValue(UUID()) { try await run() }"
+    case "uuid", "uuidDefault", "uuidShadow": body = "try await Scope.$value.withValue(UUID()) { try await run() }"
     case "declarationOnly": body = "defer { hook() }; try await run()"
     case "sharedDefer": body = "defer { shared += 1 }; try await run()"
     case "callbackGlobal": body = "try await Scope.$value.withValue(1) { shared += 1; try await run() }"
@@ -24,12 +28,14 @@ func compiledScalarTaskLocalScopes(scenario: String) throws {
     case "foreignCallback": body = "try await Scope.$value.withValue(1) { NotificationCenter.default.post(name: Notification.Name(\"foreign\"), object: nil); try await run() }"
     default: body = "try await Scope.$value.withValue(1) { try await run() }"
     }
-    let declaration = scenario == "reference" ? "@TaskLocal static var value: Token? = nil" : "@TaskLocal static var value = 0"
+    let declaration = scenario.hasPrefix("uuid") ? "@TaskLocal static var value: UUID?" + (scenario == "uuidDefault" ? " = UUID()" : "") :
+        (scenario == "reference" ? "@TaskLocal static var value: Token? = nil" : "@TaskLocal static var value = 0")
     let files = ["RuntimeScope.swift": """
     import Foundation
     import Testing
     nonisolated(unsafe) var shared = 0
     final class Token: @unchecked Sendable { deinit { shared += 1 } }
+    \(scenario == "uuidShadow" ? "struct UUID: Sendable { let token = Token() }" : "")
     enum Scope { \(declaration) }
     \(scenario == "mutableKey" ? "nonisolated(unsafe) var mutableKey = Scope.$value" : "")
     func hook() {}
@@ -56,21 +62,21 @@ func compiledScalarTaskLocalScopes(scenario: String) throws {
     #else
     let scalarToolchainSupported = false
     #endif
-    let supported = scenario == "declarationOnly" || scenario == "scalar" && scalarToolchainSupported
+    let supported = scenario == "declarationOnly" || ["scalar", "uuid"].contains(scenario) && scalarToolchainSupported
     let audit = try SwiftTestingRuntimeAudit.inspect(head)
     let scopes = audit.callbacks.values.filter(\.scope)
     #expect(!scopes.isEmpty)
     #expect(scopes.allSatisfy { $0.supported } == supported)
-    if scenario == "callbackGlobal", scalarToolchainSupported {
+    if ["callbackGlobal", "uuidCallbackGlobal"].contains(scenario), scalarToolchainSupported {
         let effects = scopes.flatMap(\.evidence)
         #expect(effects.contains { $0.state?.isEmpty == false })
         // Diagnose the callback's shared write after the TaskLocal wrapper's
         // storage and lifetime have passed their independent contract.
-        #expect(effects.allSatisfy { graph.functions[$0.symbol]?.swiftTestingTaskLocal?.role != "scope" })
+        #expect(effects.allSatisfy { !["scope", "uuidScope"].contains(graph.functions[$0.symbol]?.swiftTestingTaskLocal?.role ?? "") })
     }
     if scenario == "sharedDefer" {
         #expect(scopes.allSatisfy { $0.continuationPathsBounded })
-    } else if ["scalar", "callbackGlobal", "foreignCallback"].contains(scenario) {
+    } else if ["scalar", "callbackGlobal", "foreignCallback", "uuid", "uuidCallbackGlobal", "uuidForeignCallback"].contains(scenario) {
         #expect(scopes.allSatisfy { $0.continuationPathsBounded } == scalarToolchainSupported)
     }
     var base = head.sources
@@ -85,7 +91,7 @@ func compiledScalarTaskLocalScopes(scenario: String) throws {
         try JSONEncoder().encode(head).write(to: URL(fileURLWithPath: path).appendingPathComponent("scalar-" + scenario + ".json"))
         try JSONEncoder().encode(audit).write(to: URL(fileURLWithPath: path).appendingPathComponent("scalar-" + scenario + "-audit.json"))
     }
-    if scenario == "scalar", scalarToolchainSupported {
+    if ["scalar", "uuid"].contains(scenario), scalarToolchainSupported {
         #expect(graph.functions.values.filter { $0.swiftTestingTaskLocal != nil }.count == 6)
         let sil = try String(contentsOf: root.appendingPathComponent("UI.sil"), encoding: .utf8)
         for mutation in ["removeTaskLocalValue", "addTaskLocalValue", "[on_stack]", "copy_addr [take]", "[let]"] {
@@ -102,7 +108,7 @@ func compiledScalarTaskLocalScopes(scenario: String) throws {
         // Each fragment and its provenance is necessary after either archive round trip.
         for id in graph.functions.keys where graph.functions[id]?.swiftTestingTaskLocal != nil {
             for mutation in ["missing", "version", "references", "state", "dispatch", "uncertainty", "legacyState", "legacyLifetime", "type"] {
-                if mutation == "type" && graph.functions[id]?.swiftTestingTaskLocal?.role != "storage" { continue }
+                if mutation == "type" && !["storage", "optionalStorage"].contains(graph.functions[id]?.swiftTestingTaskLocal?.role ?? "") { continue }
                 var stale = head
                 switch mutation {
                 case "missing": stale.dependencies!.functions[id]?.swiftTestingTaskLocal = nil
@@ -118,22 +124,39 @@ func compiledScalarTaskLocalScopes(scenario: String) throws {
                 #expect(selected(try GraphArchive.decode(GraphArchive.encode(stale))) == tests, "\(id): \(mutation)")
             }
         }
+        if scenario == "uuid" {
+            let address = try #require(graph.functions.values.first { $0.swiftTestingTaskLocal?.role == "optionalStorage" })
+            #expect(address.swiftTestingTaskLocal?.authenticatedValueType == "Foundation.UUID")
+            for wrongType in [nil, "UI.UUID", "Foundation.URL"] as [String?] {
+                var stale = head
+                stale.dependencies!.functions[address.id]?.swiftTestingTaskLocal?.authenticatedValueType = wrongType
+                #expect(selected(try GraphArchive.decode(GraphArchive.encode(stale))) == tests)
+            }
+            var shadowed = head
+            shadowed.dependencies!.functions[SwiftTestingTaskLocalProof.uuid] = FunctionNode(
+                id: SwiftTestingTaskLocalProof.uuid, module: "UI", name: "UUID.init()",
+                regions: [.init(path: "RuntimeScope.swift", startLine: 1, endLine: 1)])
+            let scope = try #require(graph.functions.values.first { $0.swiftTestingTaskLocal?.role == "uuidScope" })
+            #expect(!SwiftTestingRuntimeProof.bounded([scope.id], in: try #require(shadowed.dependencies), scope: true))
+            #expect(selected(try GraphArchive.decode(GraphArchive.encode(shadowed))) == tests)
+        }
     }
 }
 
 /// Exercise the captured SDK contract even when the test runner uses an older
 /// compiler. The compiled controls above independently check its SDK's fallback.
-@Test func capturedScalarTaskLocalContract() throws {
+@Test(arguments: ["Swift-6.4.4.sil", "UUID-Swift-6.4.4.sil"])
+func capturedScalarTaskLocalContract(fixtureName: String) throws {
     let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("Fixtures/ScalarTaskLocal")
-    let sil = try String(contentsOf: fixture.appendingPathComponent("Swift-6.4.4.sil"), encoding: .utf8)
+    let sil = try String(contentsOf: fixture.appendingPathComponent(fixtureName), encoding: .utf8)
     func graph(_ text: String) -> DependencyGraph {
         var graph = DependencyGraph(functions: SILParser.parse(text, module: "UI", sourceRoot: fixture).functions)
         SwiftTestingTaskLocalProof.bind(graph: &graph, compiler: nil)
         return graph
     }
     let captured = graph(sil)
-    let scope = try #require(captured.functions.values.first { $0.swiftTestingTaskLocal?.role == "scope" })
+    let scope = try #require(captured.functions.values.first { ["scope", "uuidScope"].contains($0.swiftTestingTaskLocal?.role ?? "") })
     #expect(captured.functions.values.filter { $0.swiftTestingTaskLocal != nil }.count == 6)
     func supported(_ graph: DependencyGraph) -> Bool {
         SwiftTestingRuntimeProof.bounded([scope.id], in: graph, scope: true)
