@@ -6,15 +6,17 @@ extension SwiftTestingRuntimeProof {
     /// Intraprocedural continuation ownership, separate from callback effects.
     /// Every reachable normal exit consumes the borrowed input once. Setup
     /// may fail before invocation, but an error exit never invokes it twice.
-    /// Only a compiler noescape Sendable conversion may alias the input.
-    /// Storage, capture, loops, repeated calls and skipped exits stay unsupported.
+    /// Aliases retain a compiler noescape signature. A closed stack adapter may
+    /// borrow the input for the authenticated SDK TaskLocal operation only.
+    /// Storage, escaping capture, loops and skipped normal exits stay unsupported.
     struct ScopeFlow: Codable, Equatable, Sendable {
-        var version = 3
+        var version = 4
         var parameter: Int
         var forwards: [String: Int]
         var modeledOperations: Bool
         var errorMaySkipContinuation: Bool? = false
         var escapingForwardedErrors: [String]? = []
+        var taskLocalOperation: Bool? = false
     }
 
     static func scopeFlow(_ rawLines: [String]) -> ScopeFlow? {
@@ -43,6 +45,13 @@ extension SwiftTestingRuntimeProof {
         let reference = try! NSRegularExpression(pattern: #"^(%\d+) = function_ref @([^ ]+) : "#)
         let call = try! NSRegularExpression(pattern: #"^(?:try_apply|apply) (%\d+)(?:<.*>)?\(([^)]*)\) : "#)
         let blockNames = try! NSRegularExpression(pattern: #"\bbb\d+\b"#)
+        struct Adapter {
+            var input: String
+            var target: String
+            var stage: Int
+        }
+        let operationType = "@caller_isolated @noescape @async @callee_guaranteed @substituted <τ_0_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor) -> (@out τ_0_0, @error any Error) for <()>"
+        var adapters: [String: Adapter] = [:], taskLocalOperation = false
         var references: [String: String] = [:], blocks: [String: (calls: Int, next: [String], exit: String?)] = [:]
         var current: String?, forwards: [String: Int] = [:], modeled = true, nilActors = Set<String>()
         var forwardedErrors: [String: Set<String>] = [:]
@@ -58,9 +67,34 @@ extension SwiftTestingRuntimeProof {
             let rhs = line.range(of: " = ").map { String(line[$0.upperBound...]) } ?? line
             let op = String(rhs.prefix { $0 != " " })
             let usesInput = values.matches(in: rhs, range: NSRange(rhs.startIndex..., in: rhs)).contains {
-                borrowed[(rhs as NSString).substring(with: $0.range)] != nil
+                let id = (rhs as NSString).substring(with: $0.range)
+                return borrowed[id] != nil || adapters[id] != nil
+            }
+            if usesInput, op == "partial_apply" {
+                guard let fields = Pattern.groups(#"^(%\d+) = partial_apply \[callee_guaranteed\] \[on_stack\] (%\d+)\((%\d+)\) : \$(.*)$"#, in: line),
+                      let signature = borrowed[fields[2]], let target = references[fields[1]],
+                      fields[3] == "@convention(thin) @async @substituted <τ_0_0> (@sil_implicit_leading_param @guaranteed Builtin.ImplicitActor, @guaranteed " + signature + ") -> (@out τ_0_0, @error any Error) for <()>" else { return nil }
+                adapters[fields[0]] = Adapter(input: fields[2], target: target, stage: 0)
+                modeled = false // Ownership never grants payload/effect purity.
+                continue
+            }
+            if usesInput, op == "mark_dependence" {
+                guard let fields = Pattern.groups(#"^(%\d+) = mark_dependence (%\d+) on (%\d+)$"#, in: line),
+                      var adapter = adapters[fields[1]], adapter.stage == 0, adapter.input == fields[2] else { return nil }
+                adapter.stage = 1; adapters[fields[0]] = adapter
+                continue
+            }
+            if usesInput, op == "dealloc_stack", let adapter = adapters[String(rhs.dropFirst("dealloc_stack ".count))] {
+                guard adapter.stage == 0 else { return nil }
+                continue
             }
             if usesInput, op == "convert_function" {
+                if let converted = Pattern.groups(#"^(%\d+) = convert_function (%\d+) to \$(.*)$"#, in: line),
+                   var adapter = adapters[converted[1]] {
+                    guard adapter.stage == 1, converted[2] == operationType else { return nil }
+                    adapter.stage = 2; adapters[converted[0]] = adapter
+                    continue
+                }
                 // Swift's TestScoping witness can drop Sendable to call a
                 // non-Sendable implementation. Both sides must retain the
                 // exact borrowed async/throwing signature; no actor, escape,
@@ -78,17 +112,27 @@ extension SwiftTestingRuntimeProof {
             if let fields = Pattern.groups(call, in: rhs) {
                 let args = fields[1].isEmpty ? [] : fields[1].components(separatedBy: ", ")
                 if usesInput {
-                    if borrowed[fields[0]] != nil { guard args.isEmpty else { return nil } }
+                    var forwarded: String?
+                    if args.contains(where: { adapters[$0] != nil }) {
+                        guard op == "try_apply", references[fields[0]] == SwiftTestingTaskLocalProof.withValue,
+                              args.count == 7, let adapter = adapters[args[3]], adapter.stage == 2,
+                              args.filter({ adapters[$0] != nil || borrowed[$0] != nil }).count == 1,
+                              forwards[adapter.target].map({ $0 == 2 }) ?? true else { return nil }
+                        forwards[adapter.target] = 2
+                        forwarded = adapter.target
+                        taskLocalOperation = true
+                    } else if borrowed[fields[0]] != nil { guard args.isEmpty else { return nil } }
                     else {
                         guard let target = references[fields[0]], args.filter({ borrowed[$0] != nil }).count == 1,
                               let index = args.firstIndex(where: { borrowed[$0] != nil }), forwards[target].map({ $0 == index }) ?? true else { return nil }
                         forwards[target] = index
-                        if op == "try_apply" {
-                            let destinations = blockNames.matches(in: rhs, range: NSRange(rhs.startIndex..., in: rhs))
-                                .map { (rhs as NSString).substring(with: $0.range) }
-                            guard destinations.count == 2, let failure = destinations.last else { return nil }
-                            forwardedErrors[target, default: []].insert(failure)
-                        }
+                        forwarded = target
+                    }
+                    if let forwarded, op == "try_apply" {
+                        let destinations = blockNames.matches(in: rhs, range: NSRange(rhs.startIndex..., in: rhs))
+                            .map { (rhs as NSString).substring(with: $0.range) }
+                        guard destinations.count == 2, let failure = destinations.last else { return nil }
+                        forwardedErrors[forwarded, default: []].insert(failure)
                     }
                     blocks[current]!.calls += 1
                 } else if references[fields[0]] == nil { modeled = false }
@@ -155,7 +199,8 @@ extension SwiftTestingRuntimeProof {
             forwardedErrors[target]?.allSatisfy { escapes($0, active: []) } == true
         }.sorted()
         return ScopeFlow(parameter: position, forwards: forwards, modeledOperations: modeled,
-                         errorMaySkipContinuation: earlyFailure, escapingForwardedErrors: escaping)
+                         errorMaySkipContinuation: earlyFailure, escapingForwardedErrors: escaping,
+                         taskLocalOperation: taskLocalOperation)
     }
 
     static func continuationBounded(_ root: String, in graph: DependencyGraph) -> Bool {
@@ -165,11 +210,15 @@ extension SwiftTestingRuntimeProof {
         func visit(_ id: String) -> Bool? {
             if let previous = complete[id] { return previous }
             guard active.insert(id).inserted else { return nil }
-            if let node = graph.functions[id], let callback = SwiftTestingTaskLocalProof.continuation(node, in: graph) {
+            if let node = graph.functions[id], ["scope", "uuidScope"].contains(node.swiftTestingTaskLocal?.role ?? "") {
+                guard let callback = SwiftTestingTaskLocalProof.continuation(node, in: graph) else { return nil }
                 guard let earlyFailure = visit(callback) else { return nil }
                 active.remove(id); complete[id] = earlyFailure; return earlyFailure
             }
-            guard let flow = graph.functions[id]?.swiftTestingScopeFlow, [1, 2, 3].contains(flow.version) else { return nil }
+            guard let flow = graph.functions[id]?.swiftTestingScopeFlow, [1, 2, 3, 4].contains(flow.version),
+                  flow.version == 4 ? flow.taskLocalOperation != nil : flow.taskLocalOperation != true,
+                  !(flow.taskLocalOperation == true || graph.functions[id]?.compilerReferences?.contains(SwiftTestingTaskLocalProof.withValue) == true) ||
+                    SwiftTestingTaskLocalProof.borrowedOperationIsAuthenticated(in: graph) else { return nil }
             let escaping = Set(flow.escapingForwardedErrors ?? [])
             guard escaping.count == (flow.escapingForwardedErrors?.count ?? 0),
                   escaping.isSubset(of: Set(flow.forwards.keys)),

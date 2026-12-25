@@ -192,6 +192,23 @@ enum SwiftTestingTaskLocalProof {
         return callbackID
     }
 
+    /// The SDK operation invokes its borrowed callback once and restores the
+    /// binding on both exits. This narrower proof says nothing about the key's
+    /// initialization, payload, setup, cleanup, state or lifetime effects.
+    static func borrowedOperationIsAuthenticated(in graph: DependencyGraph) -> Bool {
+        for (id, role, refs) in [(withValue, "sdkWithValue", Set([implementation])),
+                                  (implementation, "sdkImpl", Set([key])), (key, "sdkKey", Set<String>())] {
+            guard let node = graph.functions[id], let evidence = node.swiftTestingTaskLocal,
+                  evidence.version == 1, evidence.role == role, evidence.links.isEmpty,
+                  node.compilerReferences == refs, node.dependencies == refs,
+                  node.stateAccesses == [], node.mayDestroyValue != nil,
+                  node.dynamicDeclarations.isEmpty, node.resolvedDynamicDeclarations.isEmpty,
+                  node.dynamicCallSignatures == [], !node.hasProjectRuntimeContext,
+                  node.uncertainties.isSubset(of: ["Global state access", "Shared state access", "Raw pointer operation", "Indirect function invocation"]) else { return false }
+        }
+        return true
+    }
+
     // Whole-body templates captured with Xcode 27.3 / Swift 6.4.4. Literal Int
     // contents and diagnostic file strings are immaterial; their construction
     // and destruction remain checked. SDK bodies include their full signatures.

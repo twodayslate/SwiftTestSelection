@@ -283,7 +283,7 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
         "bb2(%2 : $any Error):", "throw %2", "bb3(%3 : $()):", "%5 = tuple ()", "return %5",
         "bb4(%4 : $any Error):", "throw %4"]
     let setup = SwiftTestingRuntimeProof.scopeFlow(skippedError)
-    #expect(setup?.version == 3)
+    #expect(setup?.version == 4)
     #expect(setup?.parameter == 0)
     #expect(setup?.modeledOperations == true)
     let skippedReturn = skippedError.flatMap { $0 == "throw %2" ? ["%20 = tuple ()", "return %20"] : [$0] }
