@@ -9,6 +9,7 @@ neither mode asserts an exact complete dependency selection.
 """
 import argparse
 import json
+import plistlib
 from pathlib import Path
 import shutil
 import subprocess
@@ -30,6 +31,32 @@ def prepare(app):
     (app / 'UnitTests/ProductionTests.swift').write_text('''import Testing
 @Test func independent() { #expect(1 + 1 == 2) }
 ''')
+    # Real applications compile actool's generated resource symbols alongside
+    # the reviewed launch input. A hand-written source-only fixture missed that
+    # ownership boundary even though its feature-edge assertions passed.
+    assets = app / 'App/Assets.xcassets'
+    color = assets / 'AccentColor.colorset'
+    color.mkdir(parents=True)
+    info = dict(author='xcode', version=1)
+    (assets / 'Contents.json').write_text(json.dumps(dict(info=info)) + '\n')
+    (color / 'Contents.json').write_text(json.dumps(dict(info=info, colors=[
+        dict(idiom='universal', color={'color-space': 'srgb', 'components':
+             dict(red='0.2', green='0.4', blue='0.6', alpha='1.0')})])) + '\n')
+    project = app / 'ImpactDemo.xcodeproj/project.pbxproj'
+    data = plistlib.loads(project.read_bytes())
+    objects = data['objects']
+    reference, build = 'F00000000000000000000001', 'F00000000000000000000002'
+    assert reference not in objects and build not in objects
+    objects[reference] = dict(isa='PBXFileReference', lastKnownFileType='folder.assetcatalog',
+                              path='App/Assets.xcassets', sourceTree='<group>')
+    objects[build] = dict(isa='PBXBuildFile', fileRef=reference)
+    objects['000000000000000000000001']['children'].append(reference)
+    objects['00000000000000000000000C']['files'].append(build)
+    settings = objects['000000000000000000000007']['buildSettings']
+    settings['IPHONEOS_DEPLOYMENT_TARGET'] = '17.0'
+    settings['MACOSX_DEPLOYMENT_TARGET'] = '14.0'
+    settings['ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS'] = 'NO'
+    project.write_bytes(plistlib.dumps(data, sort_keys=False))
 
 
 def main():
@@ -80,6 +107,14 @@ def main():
             '--build-time-sil', ROOT / 'Scripts/capture-build.py', '--retain-build', bundle,
             '--format', 'json', '--output', work / 'capture.json')
     capture = json.loads((work / 'capture.json').read_text())
+    # The graph uses the tool's compact archive even with a .json suffix. Read
+    # its validated public audit instead of assuming a JSON storage encoding.
+    audit_path = work / 'runtime-audit.json'
+    run(tool, 'runtime-audit', '--graph', graph, '--output', audit_path)
+    generated = json.loads(audit_path.read_text()).get('generatedSourceBoundaries', {}).get('ImpactDemo', [])
+    assert len(generated) == 1, generated
+    assert generated[0]['logicalPath'].endswith('/GeneratedAssetSymbols.swift'), generated
+    assert generated[0]['generatorInputs']['generator'].startswith('xcode-actool-symbols-v1\n'), generated
     decisions = capture.get('launchEnvironmentDecisions', [])
     assert len(decisions) == 1 and decisions[0]['status'] == 'validated', decisions
     decision = decisions[0]

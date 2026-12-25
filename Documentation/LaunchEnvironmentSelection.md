@@ -90,3 +90,30 @@ still selected all five entries. Retained-product verification passed, and all
 four UI methods and the independent unit method executed and passed. This
 demonstrates the supported feature-path reduction and build reuse, not a smaller
 complete suite or an end-to-end CI saving.
+
+Actool-generated asset symbols have a separate, closed input contract. The
+review revalidates the retained generated file, its content digest, generator
+identity, repository-input seal and physical source coordinates. It accepts
+only the complete modern resource-bundle scaffolding and literal, SDK-qualified
+ColorResource and ImageResource declarations, with generated UIKit/AppKit/SwiftUI
+symbol extensions disabled. Back-deployment support and symbol extensions retain
+the uninspected-input fallback. Added helpers, initializers, imports, computed
+names, redirected files, stale bytes and unknown generators remain uninspected.
+This contract does not declare generated code pure or close application startup;
+it allows the environment review to inspect its already captured compiler nodes
+instead of rejecting the input solely because actool generated it. The review
+still rejects mutable C environment access throughout the application process.
+The Xcode fixture includes an actual asset catalog to exercise that boundary.
+
+Global launch-rule refusals identify their first missing evidence: historical
+callers, compiler/ownership diagnostics, captured build seal, process roles,
+generated/unsupported input path or SDK identity. Per-entry refusal reasons and
+all independent runtime fallbacks remain visible.
+
+The modern asset-bearing Xcode fixture also passed: one captured head, three
+modules, no base build or compiler replay, and all five selected native methods
+executed. Retained verification passed before and after execution. The notes-only
+entry was excluded from the settings feature path; independent fallbacks still
+selected all five methods. A separate back-deployment/symbol-extension build was
+refused by the generated-input contract, as intended. Neither result establishes
+complete consumer accuracy or CI savings.
