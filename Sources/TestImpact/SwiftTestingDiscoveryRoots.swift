@@ -80,7 +80,7 @@ enum SwiftTestingDiscoveryRoots {
             targets.formUnion(symbols)
         }
         let names = SILOwnership.demangledNames(producers.union(targets).union(argumentProviders).sorted(), compiler: compiler)
-        let scalarArray = try! NSRegularExpression(pattern: #"^closure #\d+ @Sendable \(\) async(?: throws)? -> \[Swift\.(?:Bool|U?Int(?:8|16|32|64)?|Float|Double)\] in "#)
+        let scalarArray = try! NSRegularExpression(pattern: #"^closure #\d+ @Sendable \(\) async(?: throws)? -> \[Swift\.(?:Bool|U?Int(?:8|16|32|64)?|Float|Double|String)\] in "#)
         for (id, node) in graph.functions where node.swiftTestingRuntimeArguments != nil {
             graph.functions[id]?.swiftTestingRuntimeArguments?.typesAuthenticated =
                 node.swiftTestingRuntimeArguments?.providers.allSatisfy {

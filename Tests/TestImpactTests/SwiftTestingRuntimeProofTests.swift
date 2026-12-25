@@ -4,7 +4,7 @@ import Foundation
 import Testing
 @testable import TestImpact
 
-@Test(arguments: ["recursive", "sharedScopes", "profile", "nested", "scope", "nonSendableScope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "guardedOpaque", "global", "opaque", "doubleRun", "conditionalRun", "escapedRun", "taskLocal", "arguments", "unknownArguments", "shadowArguments", "effectfulArguments", "eager", "referencePayload", "mainActorRun", "mainActorGlobal", "mainActorOpaque", "mainActorReference"])
+@Test(arguments: ["recursive", "sharedScopes", "profile", "nested", "scope", "nonSendableScope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "guardedOpaque", "global", "opaque", "doubleRun", "conditionalRun", "escapedRun", "taskLocal", "arguments", "unknownArguments", "shadowArguments", "effectfulArguments", "stringArguments", "unicodeArguments", "emptyStringArguments", "shadowStringArguments", "effectfulStringArguments", "sharedStringArguments", "interpolatedStringArguments", "eager", "referencePayload", "mainActorRun", "mainActorGlobal", "mainActorOpaque", "mainActorReference"])
 func compiledTestingRuntimeCallbacks(scenario: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("testing-runtime-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -62,19 +62,31 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
     }
     func makeMarker() -> Marker { \(scenario == "eager" ? "shared = true; " : "")return Marker() }
     """
-    let argumentScenario = ["arguments", "unknownArguments", "shadowArguments", "effectfulArguments"].contains(scenario)
+    let stringScenario = scenario.contains("StringArguments") || ["stringArguments", "unicodeArguments"].contains(scenario)
+    let boundedArguments = ["arguments", "stringArguments", "unicodeArguments", "emptyStringArguments"].contains(scenario)
+    let argumentScenario = stringScenario || ["arguments", "unknownArguments", "shadowArguments", "effectfulArguments"].contains(scenario)
     let entry: String
     switch scenario {
     case "arguments": entry = "@Test(arguments: [true]) func one(_ value: Bool) {}"
     case "unknownArguments": entry = "@Test(arguments: Set([true])) func one(_ value: Bool) {}"
     case "shadowArguments": entry = "@Test(arguments: [Bool()]) func one(_ value: Bool) {}"
     case "effectfulArguments": entry = "@Test(arguments: makeArguments()) func one(_ value: Bool) {}"
+    case "stringArguments": entry = "@Test(arguments: [\"Favicon\", \"Thumbnail\", \"Symbol\"]) func one(_ value: String) {}"
+    case "unicodeArguments": entry = "@Test(arguments: [\"café\", \"🧪\"]) func one(_ value: String) {}"
+    case "emptyStringArguments": entry = "@Test(arguments: [\"\"]) func one(_ value: String) {}"
+    case "shadowStringArguments": entry = "@Test(arguments: [\"shadow\"]) func one(_ value: String) {}"
+    case "effectfulStringArguments": entry = "@Test(arguments: makeArguments()) func one(_ value: String) {}"
+    case "sharedStringArguments": entry = "@Test(arguments: sharedArguments) func one(_ value: String) {}"
+    case "interpolatedStringArguments": entry = "@Test(arguments: [\"value \\(shared)\"]) func one(_ value: String) {}"
     default: entry = "@Test func one() {}"
     }
     let files = ["Traits.swift": trait, "Tests.swift": """
     import Testing
     \(scenario == "shadowArguments" ? "struct Bool: Sendable {}" : "")
     \(scenario == "effectfulArguments" ? "func makeArguments() -> [Bool] { shared = true; return [true] }" : "")
+    \(scenario == "shadowStringArguments" ? "struct String: ExpressibleByStringLiteral, Sendable { init(stringLiteral: Swift.String) {} }" : "")
+    \(scenario == "effectfulStringArguments" ? "func makeArguments() -> [String] { shared = true; return [\"value\"] }" : "")
+    \(scenario == "sharedStringArguments" ? "nonisolated(unsafe) var sharedArguments: [String] = [\"value\"]" : "")
     @Suite(\(scenario == "eager" ? "makeMarker()" : "Marker()")) struct Scoped { \(scenario == "nested" ? "struct Inner { " + entry + " }" : entry) }
     \(scenario == "sharedScopes" ? "@Suite(Marker())" : "") struct Other { @Test func two() { let _ = 2 } }
     """]
@@ -106,7 +118,7 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
     }
     // Profiling adds a linked initializer. Callback purity cannot close that
     // separate process-inventory gap even when every callback is modeled.
-    let supported = ["recursive", "sharedScopes", "nested", "scope", "nonSendableScope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "arguments", "mainActorRun"].contains(scenario)
+    let supported = boundedArguments || ["recursive", "sharedScopes", "nested", "scope", "nonSendableScope", "otherProvider", "guardedRun", "deferRun", "caseProvider", "mainActorRun"].contains(scenario)
     if scenario == "profile" {
         #expect(graph.functions.values.contains { SwiftTestingRuntimeProof.traits($0, in: graph) })
     }
@@ -134,6 +146,38 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
         let result = report(saved)
         #expect(result.selectedTests == (supported ? [tests[0]] : tests).sorted(), "\(scenario): \(result.diagnostics.map(\.message))")
         #expect(result.explanations.contains { $0.test == tests[0] && $0.kind == "dependency" })
+
+        if boundedArguments && stringScenario {
+            let currentGraph = try #require(saved.dependencies)
+            let factory = try #require(currentGraph.functions.values.first { $0.swiftTestingRuntimeArguments != nil })
+            #expect(SwiftTestingRuntimeProof.arguments(factory, in: currentGraph))
+            let provider = try #require(factory.swiftTestingRuntimeArguments?.providers.first)
+            let literal = "$sSS21_builtinStringLiteral17utf8CodeUnitCount7isASCIISSBp_BwBi1_tcfC"
+            #expect(currentGraph.functions[provider]?.compilerReferences?.contains(literal) == true)
+            for fault in ["sdkIdentity", "state", "lifetime", "instructions", "directReferences", "extraEdge", "dynamicDispatch"] {
+                var candidate = currentGraph
+                switch fault {
+                case "sdkIdentity":
+                    candidate.functions[literal] = .init(id: literal, module: "UI", name: "shadow",
+                        regions: [.init(path: "Tests.swift", startLine: 1, endLine: 1)])
+                case "state": candidate.functions[provider]?.stateAccesses = ["shared"]
+                case "lifetime": candidate.functions[provider]?.mayDestroyValue = true
+                case "instructions": candidate.functions[provider]?.hasModeledDiscoveryInstructions = nil
+                case "directReferences": candidate.functions[provider]?.compilerReferences = nil
+                case "extraEdge": candidate.functions[provider]?.dependencies.insert("unmodeled")
+                default: candidate.functions[provider]?.dynamicDeclarations = ["unmodeled"]
+                }
+                #expect(!SwiftTestingRuntimeProof.arguments(factory, in: candidate), "\(scenario): \(fault)")
+            }
+            var argumentBase = saved.sources
+            argumentBase["UI:Tests.swift"] = .parse(try #require(files["Tests.swift"])
+                .replacingOccurrences(of: entry, with: entry.replacingOccurrences(of: "arguments: [", with: "arguments: [\"earlier\", ")),
+                path: "Tests.swift", module: "UI")
+            let argumentEdit = XcodeHeadOnlySelector.select(current: saved,
+                source: .init(base: argumentBase, mappings: saved.mappings),
+                changes: [.init(path: "Tests.swift")], baseRevision: "base")
+            #expect(argumentEdit.selectedTests == [scoped], "\(scenario): \(argumentEdit.diagnostics.map(\.message))")
+        }
 
         var helperBase = saved.sources
         helperBase["UI:Traits.swift"] = SwiftSourceSnapshot.parse(
@@ -181,7 +225,7 @@ func compiledTestingRuntimeCallbacks(scenario: String) throws {
         // Preserve genuine callback consumers, even when the callback is pure.
         let hook = try #require(graph.functions.values.first { $0.name == "hook()" })
         #expect(graph.dependencyPath(from: graph.tests[scoped] ?? [], to: [hook.id]) != nil)
-        for missing in ["body", "slots", "witness", "oneWitness", "version", "shadowSDK"] + (scenario == "arguments" ? ["arguments", "argumentType", "argumentVersion"] : []) + (["guardedRun", "deferRun"].contains(scenario) ? ["flow", "flowVersion", "flowPosition"] : []) {
+        for missing in ["body", "slots", "witness", "oneWitness", "version", "shadowSDK"] + (boundedArguments ? ["arguments", "argumentType", "argumentVersion"] : []) + (["guardedRun", "deferRun"].contains(scenario) ? ["flow", "flowVersion", "flowPosition"] : []) {
             var legacy = head
             for id in legacy.dependencies!.functions.keys {
                 switch missing {
