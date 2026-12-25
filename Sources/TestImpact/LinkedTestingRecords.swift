@@ -9,7 +9,7 @@ import Foundation
 enum LinkedTestingRecords {
     // Version 18 inventories passive UIKit view subclasses without granting
     // their initializers, methods or application hosts a runtime exemption.
-    static let inventoryVersion = 18
+    static let inventoryVersion = 19
 
     struct Assertion: Hashable {
         let thunk: String
@@ -381,9 +381,10 @@ enum LinkedTestingRecords {
                 // excluded by executableWithoutPrincipalClass as well.
                 valid = true
                 return true
-            case "_OBJC_CLASS_$_UIView", "_OBJC_CLASS_$_UIButton":
-                // A hostless test agent does not construct UIKit views by
-                // registering their non-XCTest classes. These are Swift
+            case "_OBJC_CLASS_$_UIView", "_OBJC_CLASS_$_UIButton", "_OBJC_CLASS_$_AVPlayer":
+                // A hostless test agent does not construct UIKit views or
+                // AVFoundation players by registering their non-XCTest classes.
+                // These are Swift
                 // subclasses with no class methods, categories or +load hooks;
                 // the checks above still reject every such startup hook.
                 // Constructors and instance methods keep their ordinary edges
