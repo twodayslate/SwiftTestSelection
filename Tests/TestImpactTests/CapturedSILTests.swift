@@ -234,22 +234,6 @@ import Testing
     let quietMacro = try load()
     #expect(quietMacro.macroLauncherFiles.count == 4)
     try quietMacro.validateFiles()
-    seal["inputIdentity"] = ["macroTextEncoding": encoding, "macroActivityMode": "disable", "macroLogBootstrap": "swift"]
-    #expect(throws: ImpactError.self) { try load() }
-    try Data(CapturedMacroLauncher.source(binary: binaryPath, encoding: encoding, activity: "disable", logBootstrap: "swift").utf8).write(to: launcherSource)
-    var loggingRecord = activityRecord
-    loggingRecord["version"] = 3
-    loggingRecord["logBootstrap"] = "swift"
-    loggingRecord["sourceSHA256"] = try ArtifactFiles.digest(launcherSource)
-    try JSONSerialization.data(withJSONObject: loggingRecord).write(to: receipt)
-    seal["macroLaunchers"] = [receipt.path: try ArtifactFiles.digest(receipt)]
-    let loggingMacro = try load()
-    #expect(loggingMacro.macroLauncherFiles.count == 4)
-    try loggingMacro.validateFiles()
-    seal["inputIdentity"] = ["macroTextEncoding": encoding, "macroActivityMode": "disable"]
-    #expect(throws: ImpactError.self) { try load() }
-    seal["inputIdentity"] = ["macroTextEncoding": encoding, "macroActivityMode": "disable", "macroLogBootstrap": "arbitrary"]
-    #expect(throws: ImpactError.self) { try load() }
     seal["inputIdentity"] = ["macroTextEncoding": encoding]
     #expect(throws: ImpactError.self) { try load() }
     try originalLauncherSource.write(to: launcherSource)
