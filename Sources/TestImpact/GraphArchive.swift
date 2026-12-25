@@ -41,6 +41,7 @@ public enum GraphArchive {
         var swiftTestingEntryRoots: [String: [Int]]?
         var swiftTestingProcessInventoryVersion: Int?
         var swiftTestingProcessFailures: [String: String]?
+        var swiftTestingSDKRunnerTargets: Set<String>?
         var swiftTestingFactoriesByTarget: [String: Set<String>]?
         var swiftTestingCasesByTarget: [String: Set<XCTestDiscoveryCase>]?
         var swiftTestingLinkedRecordsVerified: Bool?
@@ -112,6 +113,7 @@ public enum GraphArchive {
             testVTableEntries = graph.testVTableEntries
             swiftTestingProcessInventoryVersion = graph.swiftTestingProcessInventoryVersion
             swiftTestingProcessFailures = graph.swiftTestingProcessFailures
+            swiftTestingSDKRunnerTargets = graph.swiftTestingSDKRunnerTargets
             swiftTestingFactoriesByTarget = graph.swiftTestingFactoriesByTarget
             swiftTestingCasesByTarget = graph.swiftTestingCasesByTarget
             swiftTestingLinkedRecordsVerified = graph.swiftTestingLinkedRecordsVerified
@@ -147,6 +149,7 @@ public enum GraphArchive {
             graph.testVTableEntries = testVTableEntries
             graph.swiftTestingProcessInventoryVersion = swiftTestingProcessInventoryVersion
             graph.swiftTestingProcessFailures = swiftTestingProcessFailures
+            graph.swiftTestingSDKRunnerTargets = swiftTestingSDKRunnerTargets
             graph.swiftTestingFactoriesByTarget = swiftTestingFactoriesByTarget
             graph.swiftTestingCasesByTarget = swiftTestingCasesByTarget
             graph.swiftTestingLinkedRecordsVerified = swiftTestingLinkedRecordsVerified

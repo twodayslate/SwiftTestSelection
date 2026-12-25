@@ -332,6 +332,7 @@ enum SwiftTestingDiscoveryRoots {
                         reviewedScopes: Set<String> = []) {
         guard !modules.values.contains("Testing") else { return }
         if graph.swiftTestingProcessInventoryVersion != LinkedTestingRecords.inventoryVersion {
+            graph.swiftTestingSDKRunnerTargets = nil
             graph.swiftTestingCasesByTarget = nil
             graph.swiftTestingFactoriesByTarget = nil
             graph.swiftTestingLinkedRecordsVerified = nil

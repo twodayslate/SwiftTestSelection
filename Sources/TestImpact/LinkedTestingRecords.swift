@@ -7,9 +7,9 @@ import Foundation
 /// Unknown dylibs, image layouts and stripped registration symbols leave
 /// discovery open. A source import list cannot establish these facts.
 enum LinkedTestingRecords {
-    // Version 15 authenticates selected-SDK Testing overlay loads. Product
-    // overrides remain refused. Fresh linked-image capture is required.
-    static let inventoryVersion = 15
+    // Version 16 separates authenticated SDK UI agents from the application
+    // under test. A fresh linked-image capture is required.
+    static let inventoryVersion = 16
 
     struct Assertion: Hashable {
         let thunk: String
@@ -27,6 +27,7 @@ enum LinkedTestingRecords {
     }
 
     struct Inventory: Equatable {
+        var sdkUIRunner = false
         var records: Set<String> = []
         var assertions: Set<Assertion> = []
         var cases: Set<XCTestDiscoveryCase> = []
@@ -115,13 +116,32 @@ enum LinkedTestingRecords {
             }
             // Application startup can load plug-ins before discovery. The host's
             // static load commands cannot establish which registrations will run.
-            if let path = target["TestHostPath"] as? String, !platformTestAgents.contains(path) { return nil }
-            guard target["IsAppHostedTestBundle"] as? Bool != true, target["IsXCTRunnerHostedTestBundle"] as? Bool != true,
-                  target["IsUITestBundle"] as? Bool != true, target["UseDestinationArtifacts"] as? Bool != true,
-                  let path = target["TestBundlePath"] as? String, let bundle = product(path),
-                  let image = executableWithoutPrincipalClass(in: bundle) else { return nil }
-            let result = LinkedTestingImageClosure(productsPath: productsPath, searchDirectories: directories,
+            guard target["IsAppHostedTestBundle"] as? Bool != true, target["UseDestinationArtifacts"] as? Bool != true,
+                  let path = target["TestBundlePath"] as? String else { return nil }
+            let uiRunner = target["IsUITestBundle"] as? Bool == true
+            let bundle: URL
+            if uiRunner {
+                guard target["IsXCTRunnerHostedTestBundle"] as? Bool == true,
+                      let hostPath = target["TestHostPath"] as? String, let host = product(hostPath),
+                      path.hasPrefix("__TESTHOST__/PlugIns/"),
+                      path.dropFirst("__TESTHOST__/PlugIns/".count).split(separator: "/", omittingEmptySubsequences: false).count == 1,
+                      !path.hasSuffix("/.."), !path.hasSuffix("/."),
+                      let resolved = product(hostPath + "/" + path.dropFirst("__TESTHOST__/".count)),
+                      LinkedTestingSDKRunner.verified(host, testBundle: resolved, at: products) else {
+                    report("Unverified SDK UI runner or bundle layout")
+                    return nil
+                }
+                bundle = resolved
+            } else {
+                guard target["IsXCTRunnerHostedTestBundle"] as? Bool != true,
+                      (target["TestHostPath"] as? String).map({ platformTestAgents.contains($0) }) != false,
+                      let resolved = product(path) else { return nil }
+                bundle = resolved
+            }
+            guard let image = executableWithoutPrincipalClass(in: bundle) else { return nil }
+            var result = LinkedTestingImageClosure(productsPath: productsPath, searchDirectories: directories,
                 frameworkDirectories: frameworkDirectories, plainCases: plainCases[name] ?? [], frameworkCopies: frameworkCopies, availabilityInputs: availabilityInputs, diagnostic: report).records(image)
+            result?.sdkUIRunner = uiRunner
             complete = result != nil
             return result
         }
@@ -133,7 +153,15 @@ enum LinkedTestingRecords {
             for target in targets {
                 guard let name = target["BlueprintName"] as? String, !name.isEmpty else { return nil }
                 guard !incomplete.contains(name) else { continue }
-                if let records = processRecords(target, name: name) { recordsByTarget[name, default: Inventory()].formUnion(records) }
+                if let records = processRecords(target, name: name) {
+                    if let previous = recordsByTarget[name], previous.sdkUIRunner != records.sdkUIRunner {
+                        diagnostic(name, "Conflicting test process roles across configurations")
+                        incomplete.insert(name)
+                        recordsByTarget.removeValue(forKey: name)
+                    } else {
+                        recordsByTarget[name, default: records].formUnion(records)
+                    }
+                }
                 else {
                     incomplete.insert(name)
                     recordsByTarget.removeValue(forKey: name)
