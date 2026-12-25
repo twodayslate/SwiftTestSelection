@@ -26,6 +26,29 @@ combined six-function native/macro/registration matrix passes in 7.479 seconds;
 this does not establish real-app exactness or execution savings. Graph caches
 are invalidated, and consumer adoption requires a fresh matching capture.
 
+## Passive AVFoundation registration
+
+A linked Swift subclass of the SDK's AVPlayer can register without constructing
+a player. Native registration inspection now accepts that passive class shape,
+subject to the same superclass, metaclass, category, image-initializer and loader
+checks as the supported UIKit classes. The native reproduction previously
+reported an unsupported AVPlayer superclass.
+
+The control executes independent and constructing Swift Testing entries in
+separate processes. Registration does not create the construction marker; the
+constructing entry creates it and observes both counter increments. Through the
+complete source-binding pipeline, the constructing entry reaches the actual
+initializer and its folded stored-counter instruction location. The independent
+entry does not. Both constructor bodies retain their effect uncertainty.
+Class hooks and a project superclass using the AVPlayer Objective-C name are
+rejected. The combined Foundation/UIKit/player/diagnostic matrix passes four
+test functions and fifteen cases in 4.098 seconds.
+
+This closes native class registration only. It does not authorize application
+startup, app-hosted test isolation, shared storage or live callbacks. Fresh
+captures require native inventory 19 and Testing-record cache 61; the
+module-fragment format remains 92.
+
 ## Compiler-generated conformance receiver names
 
 Native `#Preview` expansion can emit a conformance whose nominal receiver is
