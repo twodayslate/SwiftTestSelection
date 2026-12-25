@@ -9,7 +9,7 @@ import Foundation
 enum LinkedTestingRecords {
     // Version 13 authenticates Swift-driver availability links, including
     // sealed object response files. Fresh linked-image capture is required.
-    static let inventoryVersion = 13
+    static let inventoryVersion = 14
 
     struct Assertion: Hashable {
         let thunk: String

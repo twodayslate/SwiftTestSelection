@@ -38,6 +38,7 @@ final class LinkedTestingImageClosure {
     private var potentialFrameworks = Set<String>()
     private var reachedFrameworks = Set<String>()
     private var availabilitySymbols = Set<String>()
+    private var sdkRuntimeDefinitions: [URL: Set<String>] = [:]
     private var definedSymbols: [URL: Set<String>] = [:]
     private var sealedDynamicInputs: [String: String] = [:]
 
@@ -275,7 +276,9 @@ final class LinkedTestingImageClosure {
             if loader == "_dlsym", proofs.count == 1, let inputs = proofs.first?.value {
                 do {
                     let linked = Set(children.compactMap { XcodeResourceInputs.path($0.0.path, relativeTo: "") })
-                    availabilitySymbols.formUnion(try inputs.protectedSymbols(image: image, linkedImages: linked))
+                    let protection = try inputs.lookupProtection(image: image, linkedImages: linked)
+                    availabilitySymbols.formUnion(protection.symbols)
+                    sdkRuntimeDefinitions[image] = protection.sdkDefinitions
                     for (path, digest) in inputs.files.sorted(by: { $0.key < $1.key }) {
                         guard let logical = XcodeResourceInputs.path(path, relativeTo: ""), linked.contains(logical) else { continue }
                         guard sealedDynamicInputs[logical].map({ $0 == digest }) ?? true else {
@@ -323,7 +326,7 @@ final class LinkedTestingImageClosure {
                 }
             }
             for (product, symbols) in definedSymbols.sorted(by: { $0.key.path < $1.key.path }) {
-                if let symbol = symbols.intersection(availabilitySymbols).sorted().first {
+                if let symbol = symbols.subtracting(sdkRuntimeDefinitions[product] ?? []).intersection(availabilitySymbols).sorted().first {
                     return fail("Interposed availability runtime symbol " + symbol + " in " + product.path)
                 }
             }

@@ -74,7 +74,16 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
 
     /// Verify the exception and identify the SDK symbols that no product image
     /// may replace, including names resolved indirectly by the runtime itself.
+    struct LookupProtection {
+        var symbols: Set<String>
+        var sdkDefinitions: Set<String>
+    }
+
     func protectedSymbols(image: URL, linkedImages: Set<String> = []) throws -> Set<String> {
+        try lookupProtection(image: image, linkedImages: linkedImages).symbols
+    }
+
+    func lookupProtection(image: URL, linkedImages: Set<String> = []) throws -> LookupProtection {
         func reject(_ reason: String) -> ImpactError { ImpactError("Availability runtime proof: " + reason) }
         if let failure { throw reject("capture omitted image: " + failure) }
         let driver = try driverContext()
@@ -167,24 +176,28 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
             }
         }
         guard Set(resolutions?.keys.map { $0 } ?? []).isSubset(of: Set(objects.values)) else { throw reject("unused platform link resolution") }
-        guard let runtimeID, let runtimePath else { throw reject("missing authenticated os_version_check.c.o in " + map) }
-        let runtimeMember = runtimePath + "(os_version_check.c.o):"
-        let strings = try CommandRunner.run("xcrun", ["llvm-objdump", "--macho", "--arch=arm64", "--section=__cstring", runtimePath], at: image.deletingLastPathComponent()).text
-        let blocks = strings.components(separatedBy: runtimeMember)
-        guard blocks.count == 2, let contents = blocks.last?.components(separatedBy: runtimePath + "(").first,
-              contents.contains("Contents of (__TEXT,__cstring) section") else { throw reject("missing runtime lookup-name inventory in " + runtimeMember) }
-        var protected = Set<String>()
-        for line in contents.components(separatedBy: "\n") {
-            let fields = line.split(maxSplits: 1, whereSeparator: \.isWhitespace)
-            guard fields.count == 2, UInt64(fields[0], radix: 16) != nil else { continue }
-            let name = String(fields[1]).trimmingCharacters(in: .whitespaces)
-            if name.range(of: #"^[A-Za-z_][A-Za-z_0-9]*$"#, options: .regularExpression) != nil { protected.insert("_" + name) }
+        let disassembly = try CommandRunner.run("xcrun", ["llvm-objdump", "--macho", "--disassemble", "--no-show-raw-insn", image.path], at: image.deletingLastPathComponent()).text
+        let compatibility = try LinkedSwift56Lookups.inspect(image: image, toolchain: toolchain, sdk: sdk,
+            objects: objects, map: text, files: files, disassembly: disassembly)
+        var protected = compatibility.protected
+        if let runtimePath {
+            let runtimeMember = runtimePath + "(os_version_check.c.o):"
+            let strings = try CommandRunner.run("xcrun", ["llvm-objdump", "--macho", "--arch=arm64", "--section=__cstring", runtimePath], at: image.deletingLastPathComponent()).text
+            let blocks = strings.components(separatedBy: runtimeMember)
+            guard blocks.count == 2, let contents = blocks.last?.components(separatedBy: runtimePath + "(").first,
+                  contents.contains("Contents of (__TEXT,__cstring) section") else { throw reject("missing runtime lookup-name inventory in " + runtimeMember) }
+            for line in contents.components(separatedBy: "\n") {
+                let fields = line.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+                guard fields.count == 2, UInt64(fields[0], radix: 16) != nil else { continue }
+                let name = String(fields[1]).trimmingCharacters(in: .whitespaces)
+                if name.range(of: #"^[A-Za-z_][A-Za-z_0-9]*$"#, options: .regularExpression) != nil { protected.insert("_" + name) }
+            }
         }
-        guard !protected.isEmpty else { throw reject("empty runtime lookup-name inventory in " + runtimeMember) }
+        guard !protected.isEmpty, runtimeID != nil || !compatibility.sites.isEmpty else { throw reject("missing authenticated SDK runtime lookup inventory in " + map) }
         // Inspect every static input, including all members of a named archive.
         // A package object using dlsym remains a blocker even alongside availability.
         var checked = Set<String>(), runtimeLookup = false
-        var objectSymbols: [String] = []
+        var objectSymbols: [(String, String)] = []
         for value in objects.values.sorted() {
             if value == "linker synthesized" || value.hasPrefix("/usr/lib/") || value.hasPrefix("/System/Library/") || value.hasSuffix(".tbd") { continue }
             let path = resolvedObject(value)
@@ -200,7 +213,7 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
             guard path.hasSuffix(".o") || path.hasSuffix(".a") else { throw reject("unsupported code input " + value) }
             let symbols = try CommandRunner.run("xcrun", ["nm", "-arch", "arm64", "-A", "-m", path], at: image.deletingLastPathComponent()).text
             guard !symbols.isEmpty else { throw reject("missing object symbol inventory " + value) }
-            objectSymbols.append(symbols)
+            objectSymbols.append((path, symbols))
             if path == runtimePath {
                 for line in symbols.components(separatedBy: "\n") where line.contains(":os_version_check.c.o:") && line.contains("(undefined)") {
                     guard let name = line.split(whereSeparator: \.isWhitespace).last, name.hasPrefix("_") else { throw reject("unrecognized runtime import " + line) }
@@ -208,14 +221,16 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
                 }
             }
             for line in symbols.components(separatedBy: "\n") where line.split(whereSeparator: \.isWhitespace).last == "_dlsym" {
-                guard path == runtimePath, line.contains(":os_version_check.c.o:"), line.contains("(undefined)") else { throw reject("unverified _dlsym reference in object " + line) }
+                guard (path == runtimePath && line.contains(":os_version_check.c.o:") && line.contains("(undefined)")) ||
+                      compatibility.acceptsReference(line, from: path) else { throw reject("unverified _dlsym reference in object " + line) }
                 runtimeLookup = true
             }
         }
-        guard runtimeLookup else { throw reject("missing runtime relocation import in " + runtimePath + "(os_version_check.c.o)") }
-        for symbols in objectSymbols {
+        guard runtimeLookup else { throw reject("missing authenticated SDK runtime relocation import in " + image.path) }
+        for (path, symbols) in objectSymbols {
             for line in symbols.components(separatedBy: "\n") where !line.contains("(undefined)") {
-                if let name = line.split(whereSeparator: \.isWhitespace).last, protected.contains(String(name)) {
+                if let name = line.split(whereSeparator: \.isWhitespace).last, protected.contains(String(name)),
+                   !compatibility.acceptsDefinition(String(name), from: path) {
                     throw reject("interposed runtime symbol in object " + line)
                 }
             }
@@ -228,23 +243,27 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
         // Bind the final call addresses to the runtime's symbol range in the map.
         let symbolPattern = try NSRegularExpression(pattern: #"^(0x[0-9A-Fa-f]+)\s+(0x[0-9A-Fa-f]+)\s+\[\s*([0-9]+)\]\s+(__initializeAvailabilityCheck)\s*$"#, options: .anchorsMatchLines)
         let matches = symbolPattern.matches(in: text, range: NSRange(text.startIndex..., in: text))
-        guard matches.count == 1, let match = matches.first,
-              String(text[Range(match.range(at: 3), in: text)!]) == runtimeID,
-              let address = UInt64(text[Range(match.range(at: 1), in: text)!].dropFirst(2), radix: 16),
-              let size = UInt64(text[Range(match.range(at: 2), in: text)!].dropFirst(2), radix: 16), size > 0,
-              address <= UInt64.max - size else { throw reject("missing actual availability caller range from " + runtimePath + "(os_version_check.c.o)") }
-        let disassembly = try CommandRunner.run("xcrun", ["llvm-objdump", "--macho", "--disassemble", "--no-show-raw-insn", image.path], at: image.deletingLastPathComponent()).text
+        var availabilityRange: Range<UInt64>?
+        if let runtimeID {
+            guard matches.count == 1, let match = matches.first,
+                  String(text[Range(match.range(at: 3), in: text)!]) == runtimeID,
+                  let address = UInt64(text[Range(match.range(at: 1), in: text)!].dropFirst(2), radix: 16),
+                  let size = UInt64(text[Range(match.range(at: 2), in: text)!].dropFirst(2), radix: 16), size > 0,
+                  address <= UInt64.max - size else { throw reject("missing actual availability caller range") }
+            availabilityRange = address..<(address + size)
+        } else if !matches.isEmpty { throw reject("unowned availability caller range") }
         var calls = 0
         for line in disassembly.components(separatedBy: "\n") where line.contains("_dlsym") {
             let fields = line.split(whereSeparator: \.isWhitespace)
             guard fields.count >= 2, fields[0].hasSuffix(":"), let site = UInt64(fields[0].dropLast(), radix: 16),
-                  fields[1] == "bl", line.hasSuffix("symbol stub for: _dlsym"), site >= address, site < address + size else {
+                  fields[1] == "bl", line.hasSuffix("symbol stub for: _dlsym"),
+                  availabilityRange?.contains(site) == true || compatibility.sites.contains(site) else {
                 throw reject("unaccounted final _dlsym caller/object: " + line.trimmingCharacters(in: .whitespaces))
             }
             calls += 1
         }
         guard calls > 0 else { throw reject("missing actual runtime _dlsym callers in " + image.path) }
         for (path, digest) in files.sorted(by: { $0.key < $1.key }) where (try? ArtifactFiles.digest(URL(fileURLWithPath: path))) != digest { throw reject("input changed during inspection: " + path) }
-        return protected
+        return .init(symbols: protected, sdkDefinitions: compatibility.definitions)
     }
 }
