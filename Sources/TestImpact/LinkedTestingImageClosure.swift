@@ -41,6 +41,7 @@ final class LinkedTestingImageClosure {
     private var sdkRuntimeDefinitions: [URL: Set<String>] = [:]
     private var definedSymbols: [URL: Set<String>] = [:]
     private var sealedDynamicInputs: [String: String] = [:]
+    private var platformTestingLibraries: [String: Bool] = [:]
 
     init(productsPath: String?, searchDirectories: [URL], frameworkDirectories: [URL] = [], plainCases: [XCTestDiscoveryCase], frameworkCopies: [String: String] = [:], availabilityInputs: [String: LinkedAvailabilityInputs] = [:], diagnostic: @escaping (String) -> Void = { _ in }) {
         self.productsPath = productsPath
@@ -78,18 +79,17 @@ final class LinkedTestingImageClosure {
     }
 
     private func frameworkNames(at image: URL, layout: String) -> Set<String>? {
-        let platforms = ["1": ("macosx", "MacOSX"), "7": ("iphonesimulator", "iPhoneSimulator"),
-                         "8": ("appletvsimulator", "AppleTVSimulator"), "9": ("watchsimulator", "WatchSimulator"),
-                         "12": ("xrsimulator", "XRSimulator")]
+        let platforms = ["1": "macosx", "7": "iphonesimulator", "8": "appletvsimulator",
+                         "9": "watchsimulator", "12": "xrsimulator"]
         let fields = layout.split(separator: "\n").map { $0.split(whereSeparator: \.isWhitespace) }
         let names = fields.filter { $0.first == "platform" }.compactMap { $0.last.map(String.init) }
-        guard names.count == 1, let name = names.first, let (sdk, platform) = platforms[name],
+        guard names.count == 1, let name = names.first, let sdk = platforms[name],
               let output = try? CommandRunner.run("xcrun", ["--sdk", sdk, "--show-sdk-path"], at: image.deletingLastPathComponent()).text,
-              let developer = try? CommandRunner.run("xcode-select", ["-p"], at: image.deletingLastPathComponent()).text else { return nil }
+              let platform = try? CommandRunner.run("xcrun", ["--sdk", sdk, "--show-sdk-platform-path"], at: image.deletingLastPathComponent()).text else { return nil }
         let root = URL(fileURLWithPath: output.trimmingCharacters(in: .whitespacesAndNewlines))
-        let dev = URL(fileURLWithPath: developer.trimmingCharacters(in: .whitespacesAndNewlines))
+        let selectedPlatform = URL(fileURLWithPath: platform.trimmingCharacters(in: .whitespacesAndNewlines))
         let directories = [root.appendingPathComponent("System/Library/Frameworks"), root.appendingPathComponent("System/Library/PrivateFrameworks"),
-                           dev.appendingPathComponent("Platforms/" + platform + ".platform/Developer/Library/Frameworks")]
+                           selectedPlatform.appendingPathComponent("Developer/Library/Frameworks")]
         return Self.platformNamesCache.value(for: directories) {
             var result = Set(["Testing.framework", "XCTest.framework"])
             for directory in directories {
@@ -228,6 +228,12 @@ final class LinkedTestingImageClosure {
         for load in loads {
             guard !load.split(separator: "/").contains("..") else { return fail("Unsupported load " + load + " in " + image.path) }
             if load.hasPrefix("/System/Library/") || load.hasPrefix("/usr/lib/") || LinkedTestingRecords.testingLibraries.contains(load) { continue }
+            if load.hasPrefix("@rpath/_Testing_") {
+                let verified = platformTestingLibraries[load] ?? LinkedTestingPlatformLibrary.verified(load, platform: platform, at: directory)
+                platformTestingLibraries[load] = verified
+                guard verified else { return fail("Unverified platform Testing overlay " + load + " in " + image.path) }
+                continue
+            }
             guard load.hasPrefix("@rpath/") else { return fail("Unsupported load " + load + " in " + image.path) }
             let suffix = String(load.dropFirst("@rpath/".count))
             let parts = suffix.split(separator: "/", omittingEmptySubsequences: false)
