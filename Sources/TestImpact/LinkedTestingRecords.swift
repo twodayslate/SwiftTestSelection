@@ -7,9 +7,9 @@ import Foundation
 /// Unknown dylibs, image layouts and stripped registration symbols leave
 /// discovery open. A source import list cannot establish these facts.
 enum LinkedTestingRecords {
-    // Version 12 also binds URLProtocol's request-only class callbacks to the
-    // actual linked selectors. Fresh linked-image capture is required.
-    static let inventoryVersion = 12
+    // Version 13 authenticates Swift-driver availability links, including
+    // sealed object response files. Fresh linked-image capture is required.
+    static let inventoryVersion = 13
 
     struct Assertion: Hashable {
         let thunk: String

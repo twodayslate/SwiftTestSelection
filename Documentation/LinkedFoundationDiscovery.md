@@ -45,3 +45,18 @@ swift test --filter 'linkedFoundationInstancesArePassiveOnlyWithoutMetaclassHook
 
 These controls establish the stated discovery contract. They do not establish
 exact selection or CI savings for an entire application.
+
+Inventory version 13 also checks availability-runtime link evidence emitted by
+the selected Xcode `swiftc` driver. It authenticates the resolved driver bytes,
+the selected SDK, every object response file, actual map objects, runtime archive,
+final `_dlsym` binding and caller ranges. A Swift response file must be the sealed
+Xcode object-list form; hidden options, nested responses, missing objects and
+unsealed or changed bytes are refused. The same selected-platform checks apply
+to XCTest's reexport layout. Neither a Swift driver name nor an archive filename
+grants a general dynamic-loader exemption. Swift back-deployment runtime lookups
+remain a separate contract from clang's availability runtime.
+
+Both native link-driver variants pass the availability and counterexample matrix,
+including dynamic child images, interposed SDK symbols and retained-input
+substitution. Eight Python capture tests check the link seals and selected SDK
+inputs. These checks do not close app-hosted startup or case-owned state effects.
