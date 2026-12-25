@@ -88,7 +88,7 @@ struct XcodeHeadOnlySources {
         let hasBindingContracts = !(current.mappings?.helperBindingContracts?.isEmpty ?? true) || !(result.mappings?.helperBindingContracts?.isEmpty ?? true)
         let hasContracts = hasBindingContracts || !HelperFormattingContracts.declarations(current.sources, current.mappings).isEmpty || !(result.mappings?.helperFormattingContracts?.isEmpty ?? true)
         let hasOwnershipRules = [current.mappings, result.mappings].contains { $0?.helperOwnershipRules?.isEmpty == false }
-        let reviewsFileInputs = [current.mappings, result.mappings].contains { $0?.features.contains { !($0.when?.filePatterns.isEmpty ?? true) } == true }
+        let reviewsFileInputs = [current.mappings, result.mappings].contains { $0?.testFileInputs?.isEmpty == false || $0?.features.contains { !($0.when?.filePatterns.isEmpty ?? true) } == true }
         let reviewsTesting = [current.mappings, result.mappings].contains { $0?.reviewsTestingEffects == true || $0?.launchEnvironmentRules?.isEmpty == false }
         var auditCallers = reviewsTesting || reviewsFileInputs || hasOwnershipRules || !callerModules.isEmpty || hasContracts || !(current.mappings?.testRuntimeBoundaries?.isEmpty ?? true)
         if !auditCallers {
@@ -635,6 +635,8 @@ enum XcodeHeadOnlySelector {
         let analyzed = Set(current.sources.keys.map { key in
             key.firstIndex(of: ":").map { String(key[key.index(after: $0)...]) } ?? key
         })
+        let referenceInputs = TestFileInputReview(current: current, source: source, baseRevision: baseRevision,
+            buildFailure: buildEvidenceFailure).evaluate(changes: changes)
         for change in changes {
             if change.path == source.mappingPath, onlyContractMappingChange(), oldContracts != newContracts || oldBindings != newBindings {
                 // The affected helpers above are semantic change roots, even if
@@ -642,13 +644,17 @@ enum XcodeHeadOnlySelector {
                 continue
             } else if change.previousPath != nil {
                 fallback("head_only_move", "Moved source/file identity lacks old compiler ownership: \(change.previousPath!) → \(change.path)")
+            } else if let consumers = referenceInputs.accepted[change.path] {
+                include(consumers, kind: "explicitMapping", reason: "Complete reviewed test-case reference input: " + change.path)
             } else if FileChange.isSwiftImplementation(change.path, confirmed: confirmed), owned.contains(change.path), analyzed.contains(change.path) {
                 if !semanticPaths.contains(change.path) { ignored.insert(change.path) }
             } else if change.path.hasSuffix(".md"), documentation.contains(change.path), !owned.contains(change.path),
                       [current.mappings, source.mappings].allSatisfy({ $0?.ignoredDocumentation?.contains { UIFeatureMappings.matches(change.path, pattern: $0) } == true }) {
                 ignored.insert(change.path)
             } else {
-                fallback("head_only_build_input", "Resource, build setting, mapping, generated input or unowned source requires full coverage without base build evidence: \(change.path)")
+                let referenceFailure = referenceInputs.decisions.first { $0.path == change.path && $0.status == "unproven" }
+                    .map { "; case-only reference contract remains unproven: " + $0.reason } ?? ""
+                fallback("head_only_build_input", "Resource, build setting, mapping, generated input or unowned source requires full coverage without base build evidence: \(change.path)" + referenceFailure)
             }
         }
         if !changes.isEmpty {
@@ -956,13 +962,17 @@ enum XcodeHeadOnlySelector {
         }
         var report = ImpactReport(baseRevision: baseRevision, totalTests: inventory.count, selectedTests: selected.sorted(), explanations: explanations,
             fullRunReasons: fullReasons.sorted(), changedFiles: changes.map(\.path).sorted(), unreferencedChanges: [], limitations: [
-                "Head-only mode has no base compiler graph. Except for proven isolated private test helper additions, added/deleted/moved declarations, signature, dispatch, state, resource and configuration changes conservatively select all head tests.",
+                "Head-only mode has no base compiler graph. Except for proven isolated private test helper additions and verified case-only reference contracts, added/deleted/moved declarations, signature, dispatch, state, resource and configuration changes conservatively select all head tests.",
                 "Focused selection supports surviving function bodies with unchanged headers and private test helpers whose nonescaping source callers and compiler bindings prove isolation. Head dependency paths are evidence; absent old edges are never treated as proof for structural changes.",
                 "Tests are assumed independent. Non-UI runtime isolation is not inferred from base source imports; app-hosted and opaque runtime effects retain explicit fallbacks.",
                 "UI feature mappings are explicit dependency contracts, not measured coverage. Validate selections with full runs."])
         report.uiConditionDecisions = conditionDecisions.isEmpty ? nil : conditionDecisions
         report.swiftTestingReviewDecisions = testingDecisions.isEmpty ? nil : testingDecisions
         report.launchEnvironmentDecisions = launchDecisions.isEmpty ? nil : launchDecisions
+        report.testFileInputDecisions = referenceInputs.decisions.isEmpty ? nil : referenceInputs.decisions
+        if !referenceInputs.accepted.isEmpty {
+            report.limitations.append("Case-only reference consumers are complete reviewed dependency declarations, not inferred coverage. The full comparison must preserve all code and build inputs; unknown or changed ownership retains the resource fallback.")
+        }
         report.helperOwnershipDecisions = ownershipDecisions.isEmpty ? nil : ownershipDecisions
         report.runtimeBoundaryDecisions = runtimeDecisions.isEmpty ? nil : runtimeDecisions.sorted { $0.target < $1.target }
         report.headOnlyDeclarationChanges = declarationChanges.isEmpty ? nil : declarationChanges

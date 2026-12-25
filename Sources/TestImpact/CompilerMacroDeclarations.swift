@@ -71,6 +71,23 @@ struct CompilerMacroDeclarations: Codable, Sendable {
         }
     }
 
+    /// Compose SDK Testing synthesis with a native-index proof for every bare
+    /// Swift.MainActor attribute. Historical lookup still requires the caller's
+    /// full unchanged-source/import/declaration proof. A spelling, arbitrary
+    /// wrapper, qualified namesake or missing index never supplies this proof.
+    func authenticatesClosedDeclarations(module: String, source: SwiftSourceSnapshot) -> Bool {
+        guard (3...4).contains(version), source.usesUnmodeledMacroPlugin == false,
+              let issues = source.helperDeclarationIssues, !issues.isEmpty,
+              let names = namesByModule[module] else { return false }
+        let actors = issues.filter { $0.kind == "unresolved-global-actor" && $0.spelling == "@MainActor" }
+        if !actors.isEmpty {
+            guard source.indexedActor != nil, !names.contains("MainActor") else { return false }
+        }
+        var remaining = source
+        remaining.helperDeclarationIssues = issues.filter { !actors.contains($0) }
+        return remaining.helperDeclarationIssues?.isEmpty == true || authenticatesTestingDeclarations(module: module, source: remaining)
+    }
+
     func matches(_ artifact: XcodeBuildArtifact) -> Bool {
         guard (2...4).contains(version), let build = artifact.helperBindingBuild, build.matches(artifact),
               buildInputs == artifact.helperBindingInputs, build.fingerprint == buildInputs else { return false }

@@ -134,6 +134,9 @@ public struct MappingMaintenance: Codable, Sendable {
                 try mappings.validate()
                 let inventory = Set(snapshot.tests)
                 errors += resetPinErrors(in: mappings, snapshot: snapshot, gitBlobs: gitBlobs)
+                for input in mappings.testFileInputs ?? [] {
+                    if let failure = input.inventoryFailure(in: combined) { errors.append(input.path + ": " + failure) }
+                }
                 for (name, definition) in mappings.fixtureStates ?? [:] {
                     do { try mappings.expanded(definition).validateInventory(inventory) }
                     catch { errors.append(name + ": " + String(describing: error)) }

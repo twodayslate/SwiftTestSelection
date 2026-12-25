@@ -254,6 +254,16 @@ condition only in the resource scope, and rejection of missing/stale evidence.
 The primary resource query retains its separate conservative build-input
 fallback; this fix grants no resource-runtime or application-startup exemption.
 
+A separate version-3 [`testFileInputs` contract](TestFileInputs.md) now supports
+complete, reviewed case-only reference ownership. It can narrow existing regular
+reference edits after verifying unchanged code, exact compiled consumers and
+build-input exclusion across the complete comparison. This is an additional
+dependency declaration, not a stronger interpretation of an additive condition.
+Unregistered references, changed readers and incomplete build evidence keep their
+fallbacks. Native producer tests exercise two shared readers, an independent
+case, real Git membership changes and independent scopes. Consumer adoption still
+requires a fresh captured graph and independently reviewed exact-set controls.
+
 The latest clean consumer capture at app `61e8f5c`, tool `52e5dd4`, contains
 3,210 test entries and 647 clean source snapshots. One head build consumed
 build-time SIL in 51 modules, with no base compilation or compiler replay.
@@ -349,3 +359,12 @@ Both actor and non-actor variants now retain those consumers, while independent
 eager-trait variants require all three. Archive replay preserves both results.
 These phase checks must not be presented as eliminating unrelated runtime
 fallbacks or making the consumer's complete accuracy gate pass.
+
+
+SDK `Swift.MainActor` declaration issues can compose with an unchanged closed
+module proof only when the fresh primary-file compiler index resolves every bare
+attribute to the SDK actor and the captured macro-origin inventory excludes a
+namesake. Other attributes and qualified/unknown actors retain fallback. SDK
+Testing registration may hop to the authenticated SDK singleton; its exact
+getter, metatype, executor hop and release are checked, and project definitions
+of that getter are rejected. This does not waive custom actor or case effects.
