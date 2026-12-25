@@ -194,6 +194,22 @@ it, and adding a metaclass hook or extension entry point rejects the linked proo
 Six native family/hook cases and two aggregated diagnostic cases exercise the
 contract. Old graphs require recapture.
 
+Linked inventory version 18 also recognizes passive Swift subclasses of UIKit's
+`UIView` and `UIButton` in hostless discovery. Metaclass hooks, categories, image
+constructors and application hosts retain their independent refusals. Four native
+family/hook cases preserve constructor call edges and effectful-initializer
+uncertainty; registration alone does not construct or isolate a view.
+
+The capture helper seals linker `-sectcreate` inputs, including Xcode's generated
+XML and DER entitlements. Native inventory accepts only the two known entitlement
+sections with unique, hashed, regular-file inputs and bounded data envelopes.
+Their linker-map entries are metadata rather than object code. Unknown sections,
+duplicate declarations, missing seals, changed bytes and renamed Mach-O/archive
+inputs retain fallback. This closes input provenance; it does not validate
+entitlement grants or authorize application startup effects. Native driver
+controls cover Clang, Swift and the Swift back-deployment forwarding form, with
+separate data-format and capture-helper counterexamples.
+
 The acceptance corpus must include isolated test-body and helper edits, shared
 lifecycle edits, cross-feature production changes, fixture/resource changes,
 source readers, stale bases, mixed documentation changes, empty comparisons and
