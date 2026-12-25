@@ -91,6 +91,25 @@ import Testing
     #expect(names.unmodeledNames(module: "TestingClient", source: testingSource)?.contains("_sourceLocation") == true)
     let restoredNames = try JSONDecoder().decode(CompilerMacroDeclarations.self, from: JSONEncoder().encode(names))
     #expect(restoredNames.authenticatesTestingSourceLocation(module: "TestingClient", source: testingSource))
+    var declarations = SwiftSourceSnapshot.parse("""
+        import Testing
+        @Suite struct Cases { @Test func value() { #expect(true) } }
+        """, path: "Cases.swift", module: "TestingClient")
+    declarations.usesUnmodeledMacroPlugin = false
+    #expect(names.authenticatesTestingDeclarations(module: "TestingClient", source: declarations))
+    #expect(restoredNames.authenticatesTestingDeclarations(module: "TestingClient", source: declarations))
+    for failure in ["foreign", "unknown", "attribute", "declaration", "imports", "module"] {
+        var candidate = declarations
+        switch failure {
+        case "foreign": candidate.usesUnmodeledMacroPlugin = true
+        case "unknown": candidate.usesUnmodeledMacroPlugin = nil
+        case "imports": candidate.ordinaryMacroImports = nil
+        case "attribute": candidate.helperDeclarationIssues?[0].spelling = "@Other"
+        case "declaration": candidate.helperDeclarationIssues?[0].kind = "macro-declaration"
+        default: break
+        }
+        #expect(!names.authenticatesTestingDeclarations(module: failure == "module" ? "Client" : "TestingClient", source: candidate), "\(failure)")
+    }
     try Data("changed".utf8).write(to: root.appendingPathComponent("ActorKit.swiftmodule"))
     let changed = try CompilerMacroDeclarations.capture(modules: ["Client"], sil: sil, build: build)
     #expect(changed.namesByModule["Client"] == nil)

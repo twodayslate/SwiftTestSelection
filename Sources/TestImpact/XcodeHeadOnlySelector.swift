@@ -763,6 +763,27 @@ enum XcodeHeadOnlySelector {
             let testingReview = SwiftTestingReview(current: current, source: source, graph: graph, index: index,
                 baseRevision: baseRevision, buildFailure: buildEvidenceFailure, changed: changed, affected: affected)
             let affectedPaths = index.paths(to: affected)
+            let opaque = index.paths(to: Set(graph.functions.values.filter(\.hasOpaqueRuntimeDependency).map(\.id)))
+            var boundedTargets = Set<String>()
+            let changedModules = Set(changed.map { String($0.key.prefix { $0 != ":" }) })
+            let hasRuntimeChange = !changed.isEmpty || !excludedChanges.isEmpty || registrations.hasSemanticChanges
+            for boundary in hasRuntimeChange ? current.mappings?.testRuntimeBoundaries ?? [] : [] {
+                let failure = boundary.headOnlyValidationFailure(current: current, source: source,
+                    baseRevision: baseRevision, buildEvidenceFailure: buildEvidenceFailure)
+                let eligible = failure == nil && boundary.modules.isDisjoint(with: changedModules)
+                if eligible { boundedTargets.insert(boundary.target) }
+                runtimeDecisions.append(.init(target: boundary.target, revision: "head-only", modules: boundary.modules.sorted(),
+                    changedModules: changedModules.sorted(), boundedUncertaintyTests: eligible ? inventory.filter {
+                        target($0) == boundary.target && (opaque.path(from: graph.tests[$0] ?? []) != nil ||
+                            !(Set(graph.testDiagnostics[$0] ?? []).intersection(
+                                SwiftTestingDiscoveryRoots.runtimeDiagnostics.union([SwiftTestingDiscoveryRoots.unresolvedEffects]))).isEmpty)
+                    }.sorted() : [],
+                    rationale: boundary.rationale, status: failure == nil ? (eligible ? "validated" : "affected") : "unproven",
+                    failures: failure.map { [$0] } ?? []))
+                if let failure {
+                    diagnostics.append(.init(code: "head_only_runtime_boundary_unproven", message: failure, tests: []))
+                }
+            }
             let scopes = testingReview.scopes()
             testingDecisions += scopes.decisions
             include(scopes.observers, kind: "explicitMapping", reason: "Reviewed observer of Swift Testing UI cleanup")
@@ -790,6 +811,13 @@ enum XcodeHeadOnlySelector {
                         fallback("head_only_unresolved_test", "Missing or incomplete compiled head entry for \(test)", tests: [test])
                     }
                     for message in graph.testDiagnostics[test] ?? [] {
+                        if boundedTargets.contains(target(test)),
+                           SwiftTestingDiscoveryRoots.runtimeDiagnostics.contains(message) || message == SwiftTestingDiscoveryRoots.unresolvedEffects {
+                            // Complete native startup plus the unchanged closed
+                            // module contract bounds these effects for an edit
+                            // outside that process. Keep direct compiler paths.
+                            continue
+                        }
                         if message == SwiftTestingDiscoveryRoots.unresolvedEffects { uncertainDiscoveryTests.insert(test) }
                         else if scopes.cleared.contains(test) && SwiftTestingDiscoveryRoots.runtimeDiagnostics.contains(message) { continue }
                         else { fallback("head_only_unresolved_test", message, tests: [test]) }
@@ -800,7 +828,7 @@ enum XcodeHeadOnlySelector {
             if !semanticPaths.isDisjoint(with: paths) { processes.formUnion(source.unverifiedScopedProcesses) }
             if !processes.isEmpty {
                 let entries = inventory.filter { test in
-                    processes.contains(target(test)) && graph.tests[test]?.contains(SwiftTestingDiscoveryRoots.sharedDiscoveryID) == true
+                    processes.contains(target(test)) && !boundedTargets.contains(target(test)) && graph.tests[test]?.contains(SwiftTestingDiscoveryRoots.sharedDiscoveryID) == true
                 }
                 fallback("swift_testing_discovery_effects", "The base test process may have loaded registrations outside the verified head inventory.", tests: entries)
             }
@@ -832,24 +860,6 @@ enum XcodeHeadOnlySelector {
                             include(readers.subtracting(reviewedExclusions), kind: "explicitMapping",
                                     reason: "Reviewed state observer of " + declaration)
                         }
-                    }
-                }
-                let opaque = index.paths(to: Set(graph.functions.values.filter(\.hasOpaqueRuntimeDependency).map(\.id)))
-                var boundedTargets = Set<String>()
-                let changedModules = Set(changed.map { String($0.key.prefix { $0 != ":" }) })
-                for boundary in current.mappings?.testRuntimeBoundaries ?? [] {
-                    let failure = boundary.headOnlyValidationFailure(current: current, source: source,
-                        baseRevision: baseRevision, buildEvidenceFailure: buildEvidenceFailure)
-                    let eligible = failure == nil && boundary.modules.isDisjoint(with: changedModules)
-                    if eligible { boundedTargets.insert(boundary.target) }
-                    runtimeDecisions.append(.init(target: boundary.target, revision: "head-only", modules: boundary.modules.sorted(),
-                        changedModules: changedModules.sorted(), boundedUncertaintyTests: eligible ? inventory.filter {
-                            target($0) == boundary.target && opaque.path(from: graph.tests[$0] ?? []) != nil
-                        }.sorted() : [],
-                        rationale: boundary.rationale, status: failure == nil ? (eligible ? "validated" : "affected") : "unproven",
-                        failures: failure.map { [$0] } ?? []))
-                    if let failure {
-                        diagnostics.append(.init(code: "head_only_runtime_boundary_unproven", message: failure, tests: []))
                     }
                 }
                 let productionKeys = Set(production.map(\.key))

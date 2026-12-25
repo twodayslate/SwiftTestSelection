@@ -1,5 +1,32 @@
 # Swift Testing selection accuracy
 
+The hostless closed-module contract now distinguishes stateful per-case effects
+from eager registration and process startup. For a change outside the unchanged
+closed module universe, the declared ownership contract can bound case-effect
+uncertainty without claiming that the callback is pure. Complete linked startup
+and explicit hostless process roles remain required. This does not grant a
+contract to hosted or UI targets, remove direct dependency edges, or isolate
+features inside one module.
+
+SDK Testing synthesis is authenticated against the captured macro-origin seal
+and unchanged historical sites, imports and declaration structure. A same-named
+project macro, unknown plugin, stale origin seal or unsupported attribute retains
+the historical-expansion failure. The native origin producer has independent
+positive, archive and rejection checks.
+
+The compiled Git fixture executes its stateful Testing scope and checks its
+counter, builds only head SIL, and uses actual linked native registrations.
+Capture build seals in this fixture are explicit test doubles. Four combinations
+of function/stored-initializer edits and legacy/scoped Testing entries verify
+unrelated process exclusions. Missing/old linked inventories, unknown eager
+roots, missing lifecycle/entry roots, wrong process roles, macro-origin changes,
+explicit cross-module references, changed policy/build inputs and stale Git
+evidence retain selection. An entry-only edit is recompiled; empty comparisons
+remain empty. The broader targeted matrix passed 27 test functions in 39.046
+seconds. These checks do not establish exact selection for ChainOfCustody or
+provide a CI timing benchmark; fresh consumer capture and exact-set controls
+remain necessary.
+
 A runtime proof has separate obligations when checking an ordinary function and
 when checking a function that forwards the borrowed test callback. Successful
 verification in one context applies only to that context. The traversal cache

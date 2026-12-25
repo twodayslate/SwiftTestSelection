@@ -4,8 +4,8 @@ import Foundation
 import Testing
 @testable import TestImpact
 
-@Test(arguments: [false, true])
-func compiledHeadOnlyRuntimeBoundaryRequiresFullHistoricalEvidence(storedInitializer: Bool) throws {
+@Test(arguments: [false, true], [false, true])
+func compiledHeadOnlyRuntimeBoundaryRequiresFullHistoricalEvidence(storedInitializer: Bool, scopedTesting: Bool) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -14,7 +14,26 @@ func compiledHeadOnlyRuntimeBoundaryRequiresFullHistoricalEvidence(storedInitial
         "App": storedInitializer
             ? "private final class Label { let value: String = \"before\" }\npublic func label() -> String { Label().value }"
             : "public func label() -> String { \"before\" }",
-        "CoreTests": "import XCTest\nimport Core\nfinal class CoreCase: XCTestCase { func testID() { XCTAssertFalse(identifier().isEmpty) } }",
+        "CoreTests": scopedTesting ? """
+            import Testing
+            import Core
+            enum CaseState { nonisolated(unsafe) static var counter = 0 }
+            struct CaseScope: TestTrait, SuiteTrait, TestScoping {
+                var isRecursive: Bool { true }
+                func provideScope(for test: Test, testCase: Test.Case?,
+                                  performing run: @Sendable () async throws -> Void) async throws {
+                    guard testCase != nil else { return try await run() }
+                    CaseState.counter += 1
+                    try await run()
+                }
+            }
+            @Suite(CaseScope()) struct CoreCase {
+                @Test func testID() {
+                    #expect(!identifier().isEmpty)
+                    #expect(CaseState.counter == 1)
+                }
+            }
+            """ : "import XCTest\nimport Core\nfinal class CoreCase: XCTestCase { func testID() { XCTAssertFalse(identifier().isEmpty) } }",
         "Hosted": "import XCTest\nimport App\nfinal class AppCase: XCTestCase { func testLabel() { XCTAssertFalse(label().isEmpty) } }"
     ]
     for (module, text) in files { try Data(text.utf8).write(to: root.appendingPathComponent(module + ".swift")) }
@@ -35,6 +54,9 @@ func compiledHeadOnlyRuntimeBoundaryRequiresFullHistoricalEvidence(storedInitial
     let comparison = try RevisionComparison(base: base, head: head, mergeBase: true, root: root)
     #expect(comparison.base == base)
     let platform = try CommandRunner.run("xcrun", ["--sdk", "macosx", "--show-sdk-platform-path"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let compiler = try CommandRunner.run("xcrun", ["--find", "swiftc"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let plugins = URL(fileURLWithPath: compiler).deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("lib/swift/host/plugins/testing").path
     var current = XcodeTestGraph(targets: [], tests: ["CoreTests/CoreCase/testID()", "Hosted/AppCase/testLabel()"])
     var graph = DependencyGraph(), tables: [String: Set<String>] = [:]
     // Build only the head modules. The base exists solely as Git source bytes.
@@ -46,23 +68,63 @@ func compiledHeadOnlyRuntimeBoundaryRequiresFullHistoricalEvidence(storedInitial
         let sil = root.appendingPathComponent(module + ".sil")
         _ = try CommandRunner.run("xcrun", ["swiftc", "-module-name", module, "-I", root.path,
             "-F", platform + "/Developer/Library/Frameworks", "-I", platform + "/Developer/usr/lib", "-g", "-Onone",
-            "-emit-module", "-emit-module-path", root.appendingPathComponent(module + ".swiftmodule").path,
+            "-plugin-path", plugins, "-emit-module", "-emit-module-path", root.appendingPathComponent(module + ".swiftmodule").path,
             "-emit-sil", "-whole-module-optimization", root.appendingPathComponent(path).path, "-o", sil.path], at: root)
         let parsed = try SILParser.parse(file: sil, module: module, sourceRoot: root)
         for (id, node) in parsed.functions where graph.functions[id] == nil || !node.regions.isEmpty { graph.functions[id] = node }
         for (key, values) in parsed.dispatchTargets { tables[key, default: []].formUnion(values) }
     }
-    XcodeCompilerGraph.resolveDispatch(&graph, tables: tables)
+    var linkedRecords: [String: LinkedTestingRecords.Inventory]?
+    if scopedTesting {
+        // Authenticate actual native registrations as well as the SIL bodies.
+        // The Core object is static, so no uninspected project dylib is hidden
+        // behind the test fixture's process/import inventory.
+        _ = try CommandRunner.run("xcrun", ["swiftc", "-module-name", "Core", "-parse-as-library", "-g", "-Onone",
+            "-c", root.appendingPathComponent("Core.swift").path, "-o", root.appendingPathComponent("Core.o").path], at: root)
+        let flags = ["swiftc", "-module-name", "CoreTests", "-plugin-path", plugins, "-I", root.path,
+            "-F", platform + "/Developer/Library/Frameworks", "-I", platform + "/Developer/usr/lib", "-g", "-Onone"]
+        linkedRecords = try linkedFixtureRecords(flags + [root.appendingPathComponent("CoreTests.swift").path],
+            linkArguments: [root.appendingPathComponent("Core.o").path], root: root, target: "CoreTests")
+        let main = root.appendingPathComponent("Main.swift"), executable = root.appendingPathComponent("ScopeRunner")
+        try Data("import Foundation\nimport Testing\n@main struct Main { static func main() async { exit(await Testing.__swiftPMEntryPoint()) } }".utf8).write(to: main)
+        _ = try CommandRunner.run("xcrun", flags + ["-parse-as-library", root.appendingPathComponent("CoreTests.swift").path,
+            main.path, root.appendingPathComponent("Core.o").path, "-L", platform + "/Developer/usr/lib",
+            "-Xlinker", "-rpath", "-Xlinker", platform + "/Developer/Library/Frameworks",
+            "-Xlinker", "-rpath", "-Xlinker", platform + "/Developer/usr/lib", "-o", executable.path], at: root)
+        let run = try CommandRunner.run(executable.path, ["--filter", "testID"], at: root)
+        #expect(String(decoding: run.stdout + run.stderr, as: UTF8.self).contains("Test testID() passed"))
+        // This runner-only file is not part of the captured bundle or Git input.
+        try FileManager.default.removeItem(at: main)
+    }
+    XcodeCompilerGraph.resolveDispatch(&graph, tables: tables, linkedTestingRecords: linkedRecords)
     XcodeCompilerGraph.bind(tests: current.tests, modules: current.modules, sources: current.sources, graph: &graph)
     current.dependencies = graph
     current.runtimeInventory = .init(imports: ["Core": [], "App": [], "CoreTests": ["Core"], "Hosted": ["App"]], hosts: ["CoreTests": ["CoreTests"], "Hosted": ["Hosted", "App"]])
     current.mappings = policy
+    if scopedTesting {
+        current.runtimeInventory?.processes = [
+            "CoreTests": [.init(role: .hostless, modules: ["CoreTests"])],
+            "Hosted": [.init(role: .appHosted, modules: ["Hosted", "App"])]
+        ]
+        #expect(graph.testDiagnostics[current.tests[0]]?.contains(SwiftTestingDiscoveryRoots.traitRuntimeEvidence) == true)
+        let audit = SwiftTestingProcessAudit(target: "CoreTests", current: current, graph: graph)
+        try #require(audit.failure == nil, "\(audit.failure ?? "")")
+    }
     // Explicit test doubles for the production capture seals. Separate capture
     // tests exercise creation/validation of these seals from actual build files.
     var artifact = XcodeBuildArtifact(revision: head, context: [:], toolchain: "fixture", buildLogDigest: "log", buildSettingsDigest: "settings", productsDirectory: root.path, xctestrun: "Tests.xctestrun", products: [:])
     artifact.headOnlyBuildEvidence = .init(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [])
     artifact.helperFormattingBuild = .init(fingerprint: "effective", buildLogDigest: "log", buildSettingsDigest: "settings")
     artifact.helperBindingBuild = .init(sourceInputs: "sources", inputFiles: ["SDK": "bytes"], importedModules: ["Core": ["Foundation"]], buildLogDigest: "log", buildSettingsDigest: "settings", productsDigest: try XcodeGraphCache.key(artifact.products))
+    if scopedTesting {
+        // Test doubles for the captured origin seal, not a spelling allowlist.
+        // CompilerMacroDeclarationTests exercises its actual native producer.
+        current.sources["CoreTests:CoreTests.swift"]?.usesUnmodeledMacroPlugin = false
+        artifact.helperBindingInputs = artifact.helperBindingBuild?.fingerprint
+        artifact.macroDeclarations = .init(buildInputs: try #require(artifact.helperBindingInputs),
+            namesByModule: ["CoreTests": ["Suite", "Test", "expect"]],
+            testingOnly: ["CoreTests": ["Suite", "Test", "expect"]])
+    }
     current.buildArtifact = artifact
     let changes = try GitChanges.readComparison(base: base, head: head, at: root)
     let sourceCache = try XcodeBaseSourceCache(root: root, base: base)
@@ -76,6 +138,66 @@ func compiledHeadOnlyRuntimeBoundaryRequiresFullHistoricalEvidence(storedInitial
     #expect(narrowed.selectedTests == [current.tests[1]], "\(narrowed.diagnostics)")
     #expect(narrowed.runtimeBoundaryDecisions?.first?.status == "validated")
     #expect(narrowed.runtimeBoundaryDecisions?.first?.boundedUncertaintyTests == [current.tests[0]])
+    let unchangedSource = try XcodeHeadOnlySources.read(current: current, changes: [], base: head, root: root,
+        mappingPath: ".swift-test-selection.json")
+    let unchanged = XcodeHeadOnlySelector.select(current: current, source: unchangedSource, changes: [], baseRevision: head)
+    #expect(unchanged.selectedTests.isEmpty)
+    #expect(unchanged.diagnostics.isEmpty, "\(unchanged.diagnostics)")
+    #expect(unchanged.runtimeBoundaryDecisions?.isEmpty != false)
+    if scopedTesting {
+        for failure in ["missing-linked", "old-linked", "extra-eager", "missing-entry", "other-diagnostic", "missing-role", "wrong-role", "hosted", "missing-macro", "stale-macro", "foreign-macro", "missing-plugin", "shadowed-macro"] {
+            var candidate = current
+            switch failure {
+            case "missing-macro": candidate.buildArtifact?.macroDeclarations = nil
+            case "stale-macro": candidate.buildArtifact?.helperBindingInputs = "another-build"
+            case "foreign-macro": candidate.sources["CoreTests:CoreTests.swift"]?.usesUnmodeledMacroPlugin = true
+            case "missing-plugin": candidate.sources["CoreTests:CoreTests.swift"]?.usesUnmodeledMacroPlugin = nil
+            case "shadowed-macro":
+                candidate.buildArtifact?.macroDeclarations = .init(buildInputs: try #require(artifact.helperBindingInputs),
+                    namesByModule: ["CoreTests": ["Suite", "Test", "expect"]], testingOnly: ["CoreTests": ["Test", "expect"]])
+            case "missing-role": candidate.runtimeInventory?.processes = nil
+            case "wrong-role": candidate.runtimeInventory?.processes?["CoreTests"] = [.init(role: .appHosted, modules: ["CoreTests"])]
+            case "missing-linked": candidate.dependencies?.swiftTestingFactoriesByTarget = nil
+            case "old-linked": candidate.dependencies?.swiftTestingProcessInventoryVersion = LinkedTestingRecords.inventoryVersion - 1
+            case "extra-eager":
+                let root = SwiftTestingDiscoveryRoots.processRoot("CoreTests")
+                candidate.dependencies?.functions[root]?.dependencies.insert("uninspectedStartup")
+            case "missing-entry": candidate.dependencies?.testDiagnostics[current.tests[0], default: []].append(SwiftTestingDiscoveryRoots.missingEvidence)
+            case "other-diagnostic": candidate.dependencies?.testDiagnostics[current.tests[0], default: []].append("Unknown inherited setup")
+            default: candidate.runtimeInventory?.hosts["CoreTests"]?.insert("App")
+            }
+            let report = select(candidate)
+            #expect(report.selectedTests.contains(current.tests[0]), "\(failure): \(report.diagnostics)")
+            #expect(report.runtimeBoundaryDecisions?.first?.status == "unproven", "\(failure)")
+        }
+        // An entry-only edit in another process needs the same closed boundary;
+        // purity of the Core trait is neither assumed nor required.
+        var entry = current
+        let path = root.appendingPathComponent("Hosted.swift")
+        let changedTest = files["Hosted"]!.replacingOccurrences(of: "XCTAssertFalse(label().isEmpty)",
+            with: "XCTAssertFalse(label().isEmpty, \"updated\")")
+        try Data(changedTest.utf8).write(to: path)
+        _ = try git(["add", "Hosted.swift"])
+        _ = try git(["-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-qm", "test entry"])
+        entry.buildArtifact?.revision = try git(["rev-parse", "HEAD"])
+        entry.sources["Hosted:Hosted.swift"] = .parse(changedTest, path: "Hosted.swift", module: "Hosted")
+        let sil = root.appendingPathComponent("Hosted-entry.sil")
+        _ = try CommandRunner.run("xcrun", ["swiftc", "-module-name", "Hosted", "-I", root.path,
+            "-F", platform + "/Developer/Library/Frameworks", "-I", platform + "/Developer/usr/lib", "-g", "-Onone",
+            "-emit-sil", "-whole-module-optimization", path.path, "-o", sil.path], at: root)
+        let compiled = try SILParser.parse(file: sil, module: "Hosted", sourceRoot: root)
+        for (id, node) in compiled.functions { entry.dependencies?.functions[id] = node }
+        // Retain the actual App body in this comparison; only the test changes
+        // against the previous committed head.
+        entry.sources["App:App.swift"] = current.sources["App:App.swift"]
+        let changes = try GitChanges.readComparison(base: head, head: entry.buildArtifact!.revision, at: root)
+        let old = try XcodeHeadOnlySources.read(current: entry, changes: changes, base: head, root: root, mappingPath: ".swift-test-selection.json")
+        let selected = XcodeHeadOnlySelector.select(current: entry, source: old, changes: changes, baseRevision: head)
+        #expect(!selected.selectedTests.contains(current.tests[0]), "\(selected.diagnostics)")
+        #expect(selected.runtimeBoundaryDecisions?.first?.status == "validated")
+        // Restore the Git fixture for the existing historical-input controls.
+        _ = try git(["reset", "--hard", head])
+    }
     var overlay = policy
     overlay.helperOwnershipRules = [.init(target: "UI", source: "Fixture.swift", declaration: "Fixture.check",
         callers: ["UI/Fixture/testSource()"], sharedState: [], excluding: ["UI/Fixture/testOther()"], rationale: "Independent UI fixture")]

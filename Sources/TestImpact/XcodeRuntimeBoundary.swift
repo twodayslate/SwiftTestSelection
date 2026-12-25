@@ -266,13 +266,33 @@ extension TestRuntimeBoundary {
         }
         let tests = snapshot.tests.filter { $0.hasPrefix(target + "/") }
         guard !tests.isEmpty else { return "No enumerated test entries for \(target)" }
+        // A closed runtime contract can contain stateful case callbacks.
+        // Their effects remain inside the declared module universe; requiring
+        // purity here would make the ownership contract circular. Startup and
+        // registration completeness are independent and must still be proved.
+        let scopedDiagnostics = SwiftTestingDiscoveryRoots.runtimeDiagnostics.union([
+            SwiftTestingDiscoveryRoots.unresolvedEffects
+        ])
+        var startupAudit: SwiftTestingProcessAudit?
         for test in tests.sorted() {
             guard let roots = graph.tests[test], !roots.isEmpty,
                   roots.allSatisfy({ graph.functions[$0] != nil }) else {
                 return "Missing test entry/lifecycle compiler roots for " + test
             }
             if let reasons = graph.testDiagnostics[test], !reasons.isEmpty {
-                return "Incomplete test entry/lifecycle evidence for " + test + ": " + reasons.sorted().joined(separator: "; ")
+                guard Set(reasons).isSubset(of: scopedDiagnostics) else {
+                    return "Incomplete test entry/lifecycle evidence for " + test + ": " + reasons.sorted().joined(separator: "; ")
+                }
+                if startupAudit == nil {
+                    guard let processes = inventory.processModules(for: target),
+                          Set(processes.keys) == [.hostless], processes[.hostless] == required else {
+                        return "Missing hostless native process-role evidence for " + target
+                    }
+                    startupAudit = SwiftTestingProcessAudit(target: target, current: snapshot, graph: graph)
+                }
+                if let failure = startupAudit?.failure {
+                    return "Incomplete linked startup evidence for " + target + ": " + failure
+                }
             }
         }
         let knownModules = Set(snapshot.modules.values).union(inventory.imports.keys)
