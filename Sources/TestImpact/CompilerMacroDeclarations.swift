@@ -48,6 +48,29 @@ struct CompilerMacroDeclarations: Codable, Sendable {
             testingSourceLocationOnly?[module]?.contains("_sourceLocation") == true
     }
 
+    /// Declaration completeness for the SDK Testing macros only. The caller
+    /// must separately authenticate the unchanged source/import/build context
+    /// at both revisions. This is an identity proof, never an effect waiver.
+    func authenticatesTestingDeclarations(module: String, source: SwiftSourceSnapshot) -> Bool {
+        guard (3...4).contains(version), source.usesUnmodeledMacroPlugin == false,
+              let issues = source.helperDeclarationIssues, !issues.isEmpty,
+              let sdk = testingOnly?[module], let all = namesByModule[module],
+              source.ordinaryMacroImports?.contains("Testing") == true else { return false }
+        return issues.allSatisfy { issue in
+            let name: String
+            switch issue.kind {
+            case "unresolved-attribute":
+                guard ["@Test", "@Testing.Test", "@Suite", "@Testing.Suite"].contains(issue.spelling) else { return false }
+                name = String(issue.spelling.split(separator: ".").last ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "@"))
+            case "expression-macro":
+                guard ["#expect", "#require"].contains(issue.spelling) else { return false }
+                name = String(issue.spelling.dropFirst())
+            default: return false
+            }
+            return all.contains(name) && sdk.contains(name)
+        }
+    }
+
     func matches(_ artifact: XcodeBuildArtifact) -> Bool {
         guard (2...4).contains(version), let build = artifact.helperBindingBuild, build.matches(artifact),
               buildInputs == artifact.helperBindingInputs, build.fingerprint == buildInputs else { return false }

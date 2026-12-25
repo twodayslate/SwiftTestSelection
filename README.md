@@ -557,7 +557,7 @@ Head-only mode also supports a narrower hostless proof. It requires the complete
 resolved Git comparison, matching captured compiler/dependency/build audits,
 byte-identical sources inside the declared modules, unchanged build/resource/policy
 inputs, and unchanged source membership and declaration structure. Historical
-macro expansions, generated boundary sources, unowned files, hosted tests, or
+unverified macro expansions, generated boundary sources, unowned files, hosted tests, or
 changes inside the boundary retain uncertainty. These checks use the full diff
 even for a filtered selection scope. Unchanged Git bytes may reuse head syntax;
 no base compiler graph is manufactured. The runtime contract's guarantees about
@@ -566,7 +566,18 @@ loading, callbacks, IPC and shared state remain explicit user assertions.
 specific missing evidence. This does not override other fallbacks or direct
 dependency selections. See [the implementation and validation limits](Documentation/OpenIssuesFollowup.md).
 
-Only production changes **entirely outside** that validated module closure can
+Stateful Swift Testing case callbacks do not make a closed module contract a
+purity claim. Their uncertainty can be bounded for an unrelated edit only after
+the current native linked registration inventory, every eager operand and the
+explicit hostless process role pass independently. Missing entries, unknown
+lifecycle diagnostics and startup effects remain failures. SDK `@Suite`, `@Test`,
+`#expect` and `#require` declarations also require their sealed macro-origin
+inventory, unchanged historical sites/imports and source/declaration checks.
+Foreign plugins, namesakes and other attributes are not accepted by spelling.
+The same checks apply to edits of test entries in another process. Empty and
+comment-only comparisons do not manufacture boundary failures.
+
+Only semantic changes **entirely outside** that validated module closure can
 exclude its runtime-uncertainty fallback. Direct dependency selections always
 win. Shared module changes, helpers/setup, configuration/resources, unknown
 ownership, and changed contracts keep conservative behavior. This is module-level
