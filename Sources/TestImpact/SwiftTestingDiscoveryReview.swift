@@ -11,8 +11,13 @@ public struct SwiftTestingProcessAudit: Encodable, Sendable {
     public var factories: [String]?
     public var eagerDependencies: [String]?
     public var failure: String?
+    /// Preserve native inventory failures even when an earlier role/startup
+    /// guard also rejects the process. The summary must not hide the actual
+    /// unverified product, injected image or loader reference.
+    public var linkedFailure: String?
 
     init(target: String, current: XcodeTestGraph, graph: DependencyGraph) {
+        linkedFailure = graph.swiftTestingProcessFailures?[target]
         hosts = current.runtimeInventory?.hosts[target]?.sorted()
         modules = current.runtimeInventory?.requiredModules(for: target)?.sorted()
         processModules = current.runtimeInventory?.processModules(for: target).map {

@@ -535,3 +535,8 @@ callbacks, application startup, traits, shared state or persistence. Linked
 inventory version 17 requires recapture; prior saved process inventories cannot
 authorize the new case. Native positive and negative controls establish only the
 bounded loader shapes, not exact dependency selection for an entire app.
+
+Each process audit also exposes `linkedFailure` from the native inventory. This
+preserves the failing product, injection or loader diagnostic when an earlier
+process-role or startup check supplies the summary failure. Native UI, hosted
+and hostless roles retain this evidence through both graph archive formats.

@@ -85,6 +85,35 @@ private func uiProcessInputs() -> (String, [XcodeBuildSettings], [String: [Strin
         .applicationUnderTest: ["AppModule", "Core"]])
 }
 
+@Test(arguments: ["hostless", "hosted", "ui"])
+func processAuditPreservesNativeFailureBeforeStartupGuards(role: String) throws {
+    var (log, settings, imports) = uiProcessInputs()
+    if role == "hosted" { settings[1].buildSettings["TEST_HOST"] = "/capture/products/Application.app/Application" }
+    let ui = role == "ui", target = ui ? "UITests" : "CoreTests"
+    let inventory = XcodeRuntimeInventory.capture(log: log, settings: settings, verifiedCASImports: imports)
+    var snapshot = XcodeTestGraph(targets: [
+        .init(name: target, productType: ui ? "com.apple.product-type.bundle.ui-testing" : "com.apple.product-type.bundle.unit-test", sourceFiles: [])
+    ], tests: [])
+    snapshot.modules = [target: ui ? "UIModule" : "CoreTests"]
+    snapshot.runtimeInventory = inventory
+    let native = "Unknown loader product: /capture/products/Tests.xctest/reference.png"
+    var graph = DependencyGraph()
+    graph.swiftTestingProcessFailures = [target: native, "UnrelatedTests": "Unrelated failure"]
+    snapshot.dependencies = graph
+    for restored in [try JSONDecoder().decode(XcodeTestGraph.self, from: JSONEncoder().encode(snapshot)),
+                     try GraphArchive.decode(GraphArchive.encode(snapshot))] {
+        let dependencies = try #require(restored.dependencies)
+        let audit = SwiftTestingProcessAudit(target: target, current: restored, graph: dependencies)
+        #expect(audit.failure != nil)
+        #expect(audit.linkedFailure == native)
+        let encoded = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(audit)) as? [String: Any])
+        #expect(encoded["linkedFailure"] as? String == native)
+        var unrelated = dependencies
+        unrelated.swiftTestingProcessFailures?.removeValue(forKey: target)
+        #expect(SwiftTestingProcessAudit(target: target, current: restored, graph: unrelated).linkedFailure == nil)
+    }
+}
+
 @Test(arguments: ["missingTarget", "missingOwner", "duplicateOwner", "nonApplication", "missingAppModule",
                   "missingUIImports", "missingAppImports", "unexpectedHost", "duplicateUITarget", "missingUITargetName"])
 func runtimeInventoryRejectsIncompleteUIOwnership(failure: String) {
