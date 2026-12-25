@@ -29,7 +29,8 @@ private func accuracyFixture() -> (MappingMaintenance, MappingSelectionExpectati
 @Test(arguments: ["exact", "extra", "missing", "both", "diagnostic", "fullReason", "fallbackExplanation", "empty",
                   "base", "head", "build", "graph", "mapping", "paths", "scopePaths", "scopeExclusions", "missingScope",
                   "extraScope", "scopeFallback", "scopeBase", "duplicateScope", "scopeExtra", "scopeMissing",
-                  "invalidAudit", "duplicateActual", "unknownActual", "inventoryCount"])
+                  "invalidAudit", "duplicateActual", "unknownActual", "inventoryCount", "unrelatedRuntimeWarning",
+                  "applicableRuntimeWarning", "scopeRuntimeWarning", "brokenConfiguration"])
 func mappingSelectionAccuracyRequiresExactSetsAndCompleteEvidence(scenario: String) throws {
     var (review, expected, inventory) = accuracyFixture()
     switch scenario {
@@ -63,6 +64,15 @@ func mappingSelectionAccuracyRequiresExactSetsAndCompleteEvidence(scenario: Stri
     case "scopeExtra": review.preview?.after.selectionScopes?[0].report.selectedTests = [inventory[0]]
     case "scopeMissing": expected.scopes[0].tests = [inventory[0]]
     case "invalidAudit": review.proposed?.valid = false
+    case "unrelatedRuntimeWarning", "applicableRuntimeWarning", "scopeRuntimeWarning", "brokenConfiguration":
+        review.proposed?.valid = false
+        review.proposed?.configurationValid = scenario != "brokenConfiguration"
+        review.proposed?.graphDiagnostics = [SwiftTestingDiscoveryRoots.traitRuntimeEvidence]
+        if scenario == "applicableRuntimeWarning" {
+            review.preview?.after.diagnostics = [.init(code: "head_only_unresolved_test", message: SwiftTestingDiscoveryRoots.traitRuntimeEvidence, tests: inventory)]
+        } else if scenario == "scopeRuntimeWarning" {
+            review.preview?.after.selectionScopes?[0].report.diagnostics = [.init(code: "head_only_unresolved_test", message: SwiftTestingDiscoveryRoots.traitRuntimeEvidence, tests: inventory)]
+        }
     case "duplicateActual": review.preview?.after.selectedTests = [inventory[0], inventory[0]]
     case "unknownActual": review.preview?.after.selectedTests = [inventory[0], "UI/Unknown/entry()"]
     case "inventoryCount": review.preview?.after.totalTests = 0
@@ -72,7 +82,11 @@ func mappingSelectionAccuracyRequiresExactSetsAndCompleteEvidence(scenario: Stri
     expected = try JSONDecoder().decode(MappingSelectionExpectations.self, from: JSONEncoder().encode(expected))
     try review.checkSelection(expected, graphDigest: String(repeating: "c", count: 64), mappingsDigest: String(repeating: "d", count: 64), inventory: inventory)
     let result = try #require(review.selectionAccuracy)
-    #expect(result.passed == ["exact", "empty"].contains(scenario))
+    #expect(result.passed == ["exact", "empty", "unrelatedRuntimeWarning"].contains(scenario))
+    if scenario == "unrelatedRuntimeWarning" {
+        #expect(review.proposed?.valid == false)
+        #expect(review.proposed?.graphDiagnostics == [SwiftTestingDiscoveryRoots.traitRuntimeEvidence])
+    }
     if ["extra", "both"].contains(scenario) { #expect(result.primary.falsePositives == [inventory[1]]) }
     if ["missing", "both"].contains(scenario) { #expect(result.primary.falseNegatives == [inventory[0]]) }
     if scenario == "scopeFallback" {

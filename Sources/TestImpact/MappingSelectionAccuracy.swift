@@ -85,7 +85,11 @@ extension MappingMaintenance {
         var errors: [String] = []
         if expected.graphDigest != graphDigest { errors.append("Captured graph digest changed") }
         if expected.mappingsDigest != mappingsDigest { errors.append("Proposed mapping digest changed") }
-        if !(proposed ?? current).valid { errors.append("Proposed mapping audit is invalid") }
+        let audit = proposed ?? current
+        // Raw runtime warnings remain visible in the audit. The primary and
+        // every independent scope must reject all applicable uncertainty in
+        // their own reports; an unrelated warning cannot invalidate a no-op.
+        if !(audit.configurationValid ?? audit.valid) { errors.append("Proposed mapping audit is invalid") }
         if Set(report.changedFiles) != Set(expected.changedFiles) { errors.append("Complete changed-file inventory changed") }
         func context(_ report: ImpactReport, name: String) {
             if report.baseRevision != expected.baseRevision { errors.append(name + ": base revision changed") }
