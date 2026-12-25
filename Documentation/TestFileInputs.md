@@ -43,6 +43,15 @@ archive transformations, symlinks, additions, deletions, moves and any code,
 configuration or policy edit keep the ordinary conservative fallback. A scope
 omitting a code/configuration edit cannot bypass these checks.
 
+Uncompiled Swift scripts and package manifests must also retain identical regular
+Git blobs. Their unchanged presence does not invent a reader. Generated compiler
+inputs retain separate validation: sealed native actool output must match the
+closed asset syntax, and an Xcode auxiliary package accessor must match its
+captured resource-bundle settings and the complete native accessor syntax.
+Changed bytes, redirected outputs, custom producers and additional declarations
+retain fallback. Recognizing that unchanged scaffolding here grants no startup,
+environment, callback or cross-test isolation for a production-code edit.
+
 The selected set is the union of the declared consumers of the changed references.
 Other positive rules still apply. Independent scopes select only their own
 inputs; an empty scope remains empty. `testFileInputDecisions` records each

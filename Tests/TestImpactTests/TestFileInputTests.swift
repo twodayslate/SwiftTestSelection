@@ -76,8 +76,11 @@ func testFileInputContractsRejectAmbiguousConfiguration(failure: String) throws 
         return try git(["rev-parse", "HEAD"])
     }
     try JSONEncoder().encode(mapping).write(to: root.appendingPathComponent(".swift-test-selection.json"))
+    // Real repositories also contain Swift package manifests and maintenance
+    // tools that are not compiler inputs of the test build.
+    try Data("func maintenance() { print(\"not a test input\") }\n".utf8).write(to: root.appendingPathComponent("Maintenance.swift"))
     try Data([0x89, 0x50, 0x4e, 0x47, 0]).write(to: root.appendingPathComponent(path))
-    let base = try commit([sourcePath, path, ".swift-test-selection.json"])
+    let base = try commit([sourcePath, path, ".swift-test-selection.json", "Maintenance.swift"])
     try Data([0x89, 0x50, 0x4e, 0x47, 0, 1]).write(to: root.appendingPathComponent(path))
     let head = try commit([path])
     let exported = root.appendingPathComponent("export")
@@ -91,6 +94,7 @@ func testFileInputContractsRejectAmbiguousConfiguration(failure: String) throws 
     #expect(changes.count == 1 && changes[0].requiresFallback)
     #expect(changes[0].oldRegions.isEmpty && changes[0].newRegions.isEmpty)
     let source = try XcodeHeadOnlySources.read(current: current, changes: changes, base: base, root: root, mappingPath: ".swift-test-selection.json")
+    #expect(source.unownedBaseSources.keys.sorted() == ["Maintenance.swift"])
     func select(_ candidate: XcodeTestGraph, old: XcodeHeadOnlySources? = nil, buildFailure: String? = nil) -> ImpactReport {
         XcodeHeadOnlySelector.select(current: candidate, source: old ?? source, changes: changes, baseRevision: base, buildEvidenceFailure: buildFailure)
     }
@@ -103,6 +107,13 @@ func testFileInputContractsRejectAmbiguousConfiguration(failure: String) throws 
     let archivedMapping = try JSONDecoder().decode(UIFeatureMappings.self, from: JSONEncoder().encode(mapping))
     #expect(archivedMapping.testFileInputs == mapping.testFileInputs)
     #expect(MappingMaintenance.inspect(current).configurationValid == true)
+    let generated = try referenceGraphWithAssetScaffolding(current, root: root)
+    #expect(select(generated).selectedTests == Array(tests.prefix(2)))
+    #expect(select(generated).testFileInputDecisions?.map(\.status) == ["validated"])
+    var customGenerator = generated
+    customGenerator.generatedSourceBoundaries?["Pictures"]?[0].generatorInputs?["generator"] = "custom-script"
+    #expect(select(customGenerator).selectedTests == tests.sorted())
+    #expect(select(customGenerator).testFileInputDecisions?.map(\.status) == ["unproven"])
     let scoped = try XcodeHeadOnlySelector.scopedReports(current: current,
         requests: .init(scopes: [.init(name: "none", paths: []), .init(name: "reference", paths: [path])]), changes: changes,
         baseRevision: base, headRevision: head, root: root, mappingPath: ".swift-test-selection.json", documentation: [], buildEvidenceFailure: nil)
@@ -155,7 +166,7 @@ func testFileInputContractsRejectAmbiguousConfiguration(failure: String) throws 
         #expect(report.testFileInputDecisions?.allSatisfy { $0.status == "unproven" } == true, "\(failure)")
     }
     _ = try git(["reset", "--hard", head])
-    for scenario in ["deleted", "moved", "symlink", "added", "build-input", "documentation"] {
+    for scenario in ["deleted", "moved", "symlink", "added", "build-input", "uncompiled-source", "documentation"] {
         _ = try git(["reset", "--hard", head])
         var starting = head, candidate = current
         switch scenario {
@@ -171,11 +182,14 @@ func testFileInputContractsRejectAmbiguousConfiguration(failure: String) throws 
         case "build-input":
             try Data("changed setting".utf8).write(to: root.appendingPathComponent("Build.xcconfig"))
             try Data([0x89, 0x50, 0x4e, 0x47, 0, 2]).write(to: root.appendingPathComponent(path))
+        case "uncompiled-source":
+            try Data("func maintenance() { print(\"changed input\") }\n".utf8).write(to: root.appendingPathComponent("Maintenance.swift"))
+            try Data([0x89, 0x50, 0x4e, 0x47, 0, 2]).write(to: root.appendingPathComponent(path))
         default:
             try Data("Reviewed documentation\n".utf8).write(to: root.appendingPathComponent("AGENTS.md"))
             try Data([0x89, 0x50, 0x4e, 0x47, 0, 2]).write(to: root.appendingPathComponent(path))
         }
-        let revision = try commit(scenario == "moved" ? [path, "Renamed.png"] : scenario == "documentation" ? [path, "AGENTS.md"] : scenario == "build-input" ? [path, "Build.xcconfig"] : [path])
+        let revision = try commit(scenario == "moved" ? [path, "Renamed.png"] : scenario == "documentation" ? [path, "AGENTS.md"] : scenario == "build-input" ? [path, "Build.xcconfig"] : scenario == "uncompiled-source" ? [path, "Maintenance.swift"] : [path])
         let export = root.appendingPathComponent("export-" + scenario)
         try GitChanges.export(base: revision, from: root, into: export)
         let receipt = try CapturedGitExport.capture(root: root, revision: revision, baseRevision: starting, source: export)
@@ -199,7 +213,7 @@ func testFileInputContractsRejectAmbiguousConfiguration(failure: String) throws 
         } else {
             let report = XcodeHeadOnlySelector.select(current: candidate, source: old, changes: actual, baseRevision: starting)
             #expect(report.selectedTests == tests.sorted(), "\(scenario): \(report.diagnostics.map(\.code))")
-            if scenario == "build-input" {
+            if scenario == "build-input" || scenario == "uncompiled-source" {
                 // Even a query omitting the configuration edit cannot use the
                 // complete-consumer declaration to waive historical build work.
                 #expect(reference.testFileInputDecisions?.map(\.status) == ["unproven"])
@@ -218,4 +232,23 @@ func testFileInputContractsRejectAmbiguousConfiguration(failure: String) throws 
     let execution = try CommandRunner.run(executable.path, [], at: root)
     let log = String(decoding: execution.stdout + execution.stderr, as: UTF8.self)
     for name in ["first", "second", "independent"] { #expect(log.contains("Test " + name + "() passed"), "\(log)") }
+}
+
+private func referenceGraphWithAssetScaffolding(_ original: XcodeTestGraph, root: URL) throws -> XcodeTestGraph {
+    var graph = original
+    let relative = "Build/Intermediates.noindex/Pictures.build/DerivedSources/GeneratedAssetSymbols.swift"
+    let file = root.appendingPathComponent("DerivedData/" + relative)
+    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let bytes = Data(GeneratedLaunchInputs.scaffolding.utf8)
+    try bytes.write(to: file)
+    let inputs = ["generator": "xcode-actool-symbols-v1\ninstalled-actool"]
+    let repository = ["Assets.xcassets/Contents.json": "blob"]
+    // Generated build seals are explicit doubles; source/SIL/entries and Git
+    // comparison remain those of the compiled native reference fixture.
+    graph.generatedSourceBoundaries = ["Pictures": [.init(module: "Pictures", logicalPath: "<DerivedData>/" + relative,
+        contentDigest: XcodeGraphCache.digest(bytes), generatorIdentity: try XcodeGraphCache.key(inputs),
+        repositoryInputs: try XcodeGraphCache.key(repository), repositoryInputFiles: repository,
+        hasPhysicalLocations: true, generatorInputs: inputs)]]
+    graph.buildArtifact?.productsDirectory = root.appendingPathComponent("DerivedData/Build/Products").path
+    return graph
 }

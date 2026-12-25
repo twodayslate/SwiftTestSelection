@@ -10,15 +10,23 @@ import SwiftSyntax
 /// grants no startup, resource-reader, callback or cross-test isolation proof.
 enum GeneratedLaunchInputs {
     static func validate(_ boundary: GeneratedSourceBoundary, artifact: XcodeBuildArtifact) throws {
+        let text = try verifiedText(boundary, artifact: artifact) { $0.hasPrefix("xcode-actool-symbols-v1\n") }
+        guard supports(text) else { throw ImpactError("Generated actool bytes contain unmodeled declarations") }
+    }
+
+    /// Revalidate the sealed native producer and physical output before a
+    /// scope-specific syntax contract examines it. This proves no isolation.
+    static func verifiedText(_ boundary: GeneratedSourceBoundary, artifact: XcodeBuildArtifact,
+                             allowsGenerator: (String) -> Bool) throws -> String {
         guard let inputs = boundary.generatorInputs,
-              inputs["generator"]?.hasPrefix("xcode-actool-symbols-v1\n") == true,
+              let generator = inputs["generator"], allowsGenerator(generator),
               try XcodeGraphCache.key(inputs) == boundary.generatorIdentity,
               let repository = boundary.repositoryInputFiles,
               try XcodeGraphCache.key(repository) == boundary.repositoryInputs,
               boundary.hasPhysicalLocations == true,
               boundary.logicalPath.hasPrefix("<DerivedData>/Build/Intermediates.noindex/"),
               let workspace = artifact.retainedWorkspace else {
-            throw ImpactError("Missing captured actool input provenance")
+            throw ImpactError("Missing captured generated-source provenance")
         }
         let relative = String(boundary.logicalPath.dropFirst("<DerivedData>/".count))
         guard relative.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
@@ -29,13 +37,14 @@ enum GeneratedLaunchInputs {
         guard file.resolvingSymlinksInPath() == file,
               try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]).isRegularFile == true,
               try file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
-            throw ImpactError("Generated actool input is missing, redirected or nonregular")
+            throw ImpactError("Generated input is missing, redirected or nonregular")
         }
         let data = try Data(contentsOf: file)
         guard XcodeGraphCache.digest(data) == boundary.contentDigest,
-              let text = String(data: data, encoding: .utf8), supports(text) else {
-            throw ImpactError("Generated actool bytes differ or contain unmodeled declarations")
+              let text = String(data: data, encoding: .utf8) else {
+            throw ImpactError("Generated source bytes differ or are not UTF-8")
         }
+        return text
     }
 
     static func supports(_ text: String) -> Bool {
@@ -63,7 +72,7 @@ enum GeneratedLaunchInputs {
         return same(Syntax(tree), Syntax(Parser.parse(source: scaffolding)))
     }
 
-    private static func same(_ lhs: Syntax, _ rhs: Syntax) -> Bool {
+    static func same(_ lhs: Syntax, _ rhs: Syntax) -> Bool {
         guard lhs.kind == rhs.kind else { return false }
         if let token = lhs.as(TokenSyntax.self) { return token.tokenKind == rhs.as(TokenSyntax.self)?.tokenKind }
         return lhs.children(viewMode: .sourceAccurate).elementsEqual(rhs.children(viewMode: .sourceAccurate), by: same)
