@@ -89,9 +89,10 @@ enum SwiftTestingDiscoveryRoots {
         let scalarArray = try! NSRegularExpression(pattern: #"^closure #\d+ @Sendable \(\) async(?: throws)? -> \[Swift\.(Bool|U?Int(?:8|16|32|64)?|Float|Double|String)\] in "#)
         let nominalArray = try! NSRegularExpression(pattern: #"^closure #\d+ @Sendable \(\) async(?: throws)? -> \[([A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)+)\] in "#)
         let capturedModules = Set(graph.functions.values.flatMap { $0.captureModules ?? [] })
-        let completeConformances = !capturedModules.isEmpty && capturedModules.allSatisfy {
-            tables[SILModule.argumentInventoryPrefix + $0] == ["version:1"]
-        }
+        let incompleteConformances = capturedModules.filter {
+            tables[SILModule.argumentInventoryPrefix + $0] != ["version:1"]
+        }.sorted()
+        let completeConformances = !capturedModules.isEmpty && incompleteConformances.isEmpty
         for (id, node) in graph.functions where node.swiftTestingRuntimeArguments != nil {
             var enums: [String: SwiftTestingArgumentEnums.Element] = [:]
             var scalars: [String: SwiftTestingArgumentProtocols.Element] = [:]
@@ -100,7 +101,10 @@ enum SwiftTestingDiscoveryRoots {
             for symbol in node.swiftTestingRuntimeArguments?.providers ?? [] {
                 do {
                     guard let name = names[symbol] else { throw ImpactError("Missing compiler argument-provider identity") }
-                    guard completeConformances else { throw ImpactError("Incomplete captured argument conformance inventory") }
+                    guard completeConformances else {
+                        throw ImpactError("Incomplete captured argument conformance inventory: " +
+                            (capturedModules.isEmpty ? "no captured modules" : incompleteConformances.joined(separator: ", ")))
+                    }
                     if let scalar = Pattern.groups(scalarArray, in: name)?.first {
                         let type = "Swift." + scalar
                         let element = try SwiftTestingArgumentProtocols.element(type: type,

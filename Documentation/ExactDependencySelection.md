@@ -26,6 +26,26 @@ combined six-function native/macro/registration matrix passes in 7.479 seconds;
 this does not establish real-app exactness or execution savings. Graph caches
 are invalidated, and consumer adoption requires a fresh matching capture.
 
+## Compiler-generated conformance receiver names
+
+Native `#Preview` expansion can emit a conformance whose nominal receiver is
+itself a compiler-generated `$s…` identifier. Those are literal type identities
+in SIL, not mangled aliases for `Swift.Bool` or `Swift.String`. The witness-table
+parser retains that exact receiver, protocol, defining module and witness body
+for definitions, external tables and associated/base conformances. It grants
+no purity, startup or callback exemption to the preview or its witnesses.
+
+Previously the unrecognized header made the module's argument-conformance
+inventory incomplete. The complete captured graph then conservatively rejected
+even ordinary Bool and String test argument providers. Five such preview
+headers occur in the consumer's completed capture. The native reproduction
+fails before the parser correction; afterward scalar providers remain supported
+while a retroactive effectful String encoder retains its consumer. Malformed,
+unsupported and trailing header syntax still invalidates inventory. Incomplete
+argument diagnostics now name the affected captured modules. Consumer impact
+must be checked with a fresh matching graph; this package proof alone does not
+establish exact app selections.
+
 The consumer's requirement is the exact set of tests with genuine dependencies
 on a change. A dependent test remains required even when that particular edit
 does not make its assertions fail. Compare raw impact selection separately from
