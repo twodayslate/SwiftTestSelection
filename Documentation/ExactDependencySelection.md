@@ -46,6 +46,22 @@ argument diagnostics now name the affected captured modules. Consumer impact
 must be checked with a fresh matching graph; this package proof alone does not
 establish exact app selections.
 
+Unknown witness headers cannot use an angle bracket anywhere in the line as a
+generic-receiver exemption. Only a complete generic binder (including nested
+binders), protocol/module suffix and syntactically generic nominal receiver can
+be excluded from the native scalar/nongeneric-enum conformance inventory. An
+unsupported attribute, protocol, trailer or binder on a monomorphic receiver
+retains the incomplete-inventory diagnostic. Definitions reject trailing syntax
+too. The new negative controls fail before this correction; native generic
+receivers and both archive formats retain their independent argument proof.
+This is fail-closed parser validation, not a runtime effect exemption. It requires
+new module-fragment 92 and Testing-record cache 60 captures for adoption.
+The combined native/parser/argument/cache regression matrix passes ten test
+functions and 69 cases in 38.163 seconds. A separate header-only compatibility
+check accepts all 660 distinct generic headers from the consumer attempt,
+including nested binders. That attempt did not complete; the header check is
+not an accepted app graph or an exact-set result.
+
 The consumer's requirement is the exact set of tests with genuine dependencies
 on a change. A dependent test remains required even when that particular edit
 does not make its assertions fail. Compare raw impact selection separately from

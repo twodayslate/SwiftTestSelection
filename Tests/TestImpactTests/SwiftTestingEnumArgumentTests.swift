@@ -176,7 +176,8 @@ func compiledNativeTestingArgumentRetroactiveEncoders(type: String) throws {
     }
 }
 
-@Test(arguments: ["definition", "external", "attributed", "unknownDefinition", "unknownExternal"])
+@Test(arguments: ["definition", "external", "attributed", "unknownDefinition", "unknownExternal",
+                  "genericTrailer", "genericProtocol", "genericAttribute", "genericMonomorphicReceiver", "definitionTrailer"])
 func testingArgumentConformanceInventoryRefusesUnparsedHeaders(scenario: String) throws {
     let header: String
     switch scenario {
@@ -184,6 +185,11 @@ func testingArgumentConformanceInventoryRefusesUnparsedHeaders(scenario: String)
     case "external": header = "sil_witness_table Bool: CustomTestArgumentEncodable module App"
     case "attributed": header = "sil_witness_table hidden [serialized] Bool: CustomTestArgumentEncodable module App {\n}"
     case "unknownDefinition": header = "sil_witness_table [unknown] [broken Bool: CustomTestArgumentEncodable module App {\n}"
+    case "genericTrailer": header = "sil_witness_table Bool: CustomTestArgumentEncodable module App unexpected<T>"
+    case "genericProtocol": header = "sil_witness_table Bool: CustomTestArgumentEncodable<T> module App {\n}"
+    case "genericAttribute": header = "sil_witness_table [unknown<T>] [broken Bool: CustomTestArgumentEncodable module App {\n}"
+    case "genericMonomorphicReceiver": header = "sil_witness_table <T> Bool: CustomTestArgumentEncodable module App {\n}"
+    case "definitionTrailer": header = "sil_witness_table Bool: CustomTestArgumentEncodable module App { unexpected<T>\n}"
     default: header = "sil_witness_table Bool: CustomTestArgumentEncodable module App unexpected"
     }
     let parsed = SILParser.parse("sil_stage canonical\nimport Swift\n" + header, module: "App", sourceRoot: URL(fileURLWithPath: "/"))

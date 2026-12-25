@@ -142,7 +142,7 @@ public enum SILParser {
         // Keep their complete literal receiver identity in the inventory; they
         // are neither native scalar aliases nor permission to ignore effects.
         static let witnessReceiver = #"([\w.]+|\$s\w+)"#
-        static let witnessTable = try! NSRegularExpression(pattern: #"^sil_witness_table(?: [\w]+| \[[^\]]+\])* "# + witnessReceiver + #": ([\w.]+) module ([\w]+) \{"#)
+        static let witnessTable = try! NSRegularExpression(pattern: #"^sil_witness_table(?: [\w]+| \[[^\]]+\])* "# + witnessReceiver + #": ([\w.]+) module ([\w]+) \{$"#)
         static let baseProtocol = try! NSRegularExpression(pattern: #"^base_protocol ([\w.]+): "# + witnessReceiver + #": \1 module (\w+)$"#)
         static let associatedScope = try! NSRegularExpression(pattern: #"^associated_conformance \(TestScopeProvider: TestScoping\): "# + witnessReceiver + #": TestScoping module ([\w]+)$"#)
         static let externalWitness = try! NSRegularExpression(pattern: #"^sil_witness_table(?: [\w]+| \[[^\]]+\])* "# + witnessReceiver + #": ([\w.]+) module ([\w]+)$"#)
@@ -320,7 +320,9 @@ public enum SILParser {
                     // nongeneric enums admitted by the element contract. Unknown
                     // monomorphic headers must not look like an empty inventory.
                     let externalTable = Pattern.groups(Expressions.externalWitness, in: line)
-                    if table == nil && externalTable == nil && !line.contains("<") { unparsedValueConformance = true }
+                    if table == nil && externalTable == nil && !SILGenericWitnessHeader.excludesNativeArgumentReceiver(line) {
+                        unparsedValueConformance = true
+                    }
                     if let table {
                         tables[SILModule.argumentConformancePrefix + table[2] + ":" + table[0], default: []].insert(table[1])
                     }
