@@ -42,7 +42,7 @@ func availabilityRuntimeRequiresSealedObjectsAndActualCallers(driver: String) th
         _ = try query(["clang", "-target", "arm64-apple-ios26.0-simulator", "-isysroot", sdk, "-c", definition.path, "-o", definitionObject.path])
     }
     func build(version: Int, loader: Bool = false, definition: Bool = false, activity: Bool = false,
-               dynamicChild: String? = nil, definitionName: String = "CFRelease") throws -> LinkedAvailabilityInputs {
+               dynamicChild: String? = nil, definitionName: String = "CFRelease", entitlements: Bool = false) throws -> LinkedAvailabilityInputs {
         let text = "import Darwin\npublic func version() -> Int { if #available(iOS \(version).0, *) { return 1 } else { return 0 } }\n" +
             (activity ? "import XCTest\npublic func activityType() -> Any.Type { XCTContext.self }\n" : "") +
             (loader ? "public func lookup() { _ = dlsym(UnsafeMutableRawPointer(bitPattern: -2), \"projectHook\") }" : "")
@@ -51,11 +51,20 @@ func availabilityRuntimeRequiresSealedObjectsAndActualCallers(driver: String) th
         if definition { try compileDefinition(definitionName) }
         if let dynamicChild { try compileChild(dynamicChild) }
         let list = root.appendingPathComponent("Version.LinkFileList")
+        let sectionFiles = [root.appendingPathComponent("Version.xcent"), root.appendingPathComponent("Version.xcent.der")]
+        if entitlements {
+            try PropertyListSerialization.data(fromPropertyList: ["get-task-allow": true], format: .xml, options: 0)
+                .write(to: sectionFiles[0])
+            try Data([0x31, 0x00]).write(to: sectionFiles[1])
+        }
+        let sectionArguments = entitlements ? zip(["__entitlements", "__ents_der"], sectionFiles).flatMap { name, file in
+            ["-sectcreate", "__TEXT", name, file.path].flatMap { ["-Xlinker", $0] }
+        } : []
         let objects = [object.path] + (definition ? [definitionObject.path] : [])
         if isSwift { try Data((objects.joined(separator: "\n") + "\n").utf8).write(to: list) }
         let args = [selectedDriver, isSwift ? "-emit-library" : "-dynamiclib", "-target", target,
             isSwift ? "-sdk" : "-isysroot", sdk, "-F", frameworks.path, "-framework", "Testing"] +
-            (isSwift ? ["@" + list.path] : objects) + [
+            (isSwift ? ["@" + list.path] : objects) + sectionArguments + [
             "-Xlinker", "-install_name", "-Xlinker", "@rpath/Version.framework/Version", "-Xlinker", "-map", "-Xlinker", map.path, "-o", image.path] + (activity ? ["-framework", "XCTest"] : []) +
             (dynamicChild == nil ? [] : ["-F", packages.path, "-framework", "Nested", "-Xlinker", "-rpath", "-Xlinker", packages.path])
         _ = try CommandRunner.run(selectedDriver, Array(args.dropFirst()), at: root)
@@ -63,6 +72,7 @@ func availabilityRuntimeRequiresSealedObjectsAndActualCallers(driver: String) th
         let executable = URL(fileURLWithPath: selectedDriver).resolvingSymlinksInPath()
         var files = [map.path: try ArtifactFiles.digest(map), image.path: try ArtifactFiles.digest(image), executable.path: try ArtifactFiles.digest(executable), object.path: try ArtifactFiles.digest(object)]
         if isSwift { files[list.path] = try ArtifactFiles.digest(list) }
+        if entitlements { for file in sectionFiles { files[file.path] = try ArtifactFiles.digest(file) } }
         if definition { files[definitionObject.path] = try ArtifactFiles.digest(definitionObject) }
         if dynamicChild != nil {
             #expect(textMap.contains(child.path))
@@ -145,10 +155,27 @@ func availabilityRuntimeRequiresSealedObjectsAndActualCallers(driver: String) th
         try #require(shortened != range)
         #expect(throws: ImpactError.self) { _ = try inspect(text: mapText.replacingOccurrences(of: range, with: shortened)) }
     } else { #expect(inventory() != nil) }
-    let availability = try build(version: 27)
+    let availability = try build(version: 27, entitlements: true)
     #expect(availability.failure(image: image) == nil, "\(availability.failure(image: image) ?? "")")
     #expect(inventory() == nil)
     #expect(inventory(availability) != nil)
+    for name in ["Version.xcent", "Version.xcent.der"] {
+        let file = root.appendingPathComponent(name)
+        var missingSection = availability
+        missingSection.files.removeValue(forKey: file.path)
+        #expect(missingSection.failure(image: image)?.contains("unsealed link object/input") == true)
+        let original = try Data(contentsOf: file)
+        try Data("substituted metadata".utf8).write(to: file)
+        #expect(availability.failure(image: image)?.contains(file.path) == true)
+        try original.write(to: file)
+    }
+    var badSection = availability
+    badSection.arguments = badSection.arguments.map { $0 == "__entitlements" ? "__mod_init_func" : $0 }
+    #expect(badSection.failure(image: image)?.contains("embedded linker section") == true)
+    badSection = availability
+    badSection.arguments += ["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__entitlements",
+        "-Xlinker", root.appendingPathComponent("Version.xcent").path]
+    #expect(badSection.failure(image: image)?.contains("embedded linker section") == true)
     let restored = try JSONDecoder().decode(LinkedAvailabilityInputs.self, from: JSONSerialization.data(withJSONObject: ["map": availability.map, "arguments": availability.arguments, "files": availability.files]))
     #expect(restored.failure(image: image) == nil)
     var mismatch = availability

@@ -106,6 +106,18 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
         guard !words.contains(where: { $0.hasPrefix("-alias") || $0.hasPrefix("-interpos") || $0.hasPrefix("-reexport") }),
               words.filter({ $0 == "-isysroot" || $0 == "-sdk" }).count == 1,
               let sdkIndex = words.firstIndex(of: driver.sdkFlag), sdkIndex + 1 < words.count else { throw reject("unsupported linker transformations or SDK") }
+        var sections = Set<String>()
+        var sectionInputs: [String: String] = [:]
+        for index in words.indices where words[index] == "-sectcreate" {
+            guard index + 3 < words.count, words[index + 1] == "__TEXT",
+                  ["__entitlements", "__ents_der"].contains(words[index + 2]),
+                  sections.insert(words[index + 2]).inserted else {
+                throw reject("unsupported or duplicate embedded linker section")
+            }
+            let path = words[index + 3]
+            guard path.hasPrefix("/"), sectionInputs[path] == nil else { throw reject("ambiguous embedded linker section input " + path) }
+            sectionInputs[path] = words[index + 2]
+        }
         let sdk = words[sdkIndex + 1]
         let developer = toolchain.components(separatedBy: "/Toolchains/")[0]
         guard sdk.hasPrefix(developer + "/Platforms/"),
@@ -153,6 +165,12 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
 
         for (path, digest) in files.sorted(by: { $0.key < $1.key }) {
             guard PackageClangInputs.regular(path), try ArtifactFiles.digest(URL(fileURLWithPath: path)) == digest else { throw reject("missing, substituted or symlinked object/input " + path) }
+        }
+        for (path, section) in sectionInputs {
+            guard files[path] != nil, PackageClangInputs.regular(path),
+                  LinkedEntitlementSections.isMetadata(try Data(contentsOf: URL(fileURLWithPath: path)), section: section) else {
+                throw reject("unsealed or non-data embedded linker section " + path)
+            }
         }
         let text = try String(contentsOfFile: map, encoding: .utf8)
         guard text.components(separatedBy: "\n").filter({ $0.hasPrefix("# Path: ") }).map({ XcodeResourceInputs.path(String($0.dropFirst("# Path: ".count)), relativeTo: "") }) == [XcodeResourceInputs.path(image.path, relativeTo: "")], text.contains("# Arch: arm64\n") else { throw reject("mismatched map/image architecture: " + map) }
@@ -209,6 +227,7 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
             // loader audit can supply its exact resolved identity. That audit
             // recursively inspects the image and rechecks its sealed bytes.
             if let logical = XcodeResourceInputs.path(path, relativeTo: ""), linkedImages.contains(logical) { continue }
+            if sectionInputs[path] != nil { continue }
             guard path.hasSuffix(".o") || path.hasSuffix(".a") else { throw reject("unsupported code input " + value) }
             let symbols = try CommandRunner.run("xcrun", ["nm", "-arch", "arm64", "-A", "-m", path], at: image.deletingLastPathComponent()).text
             guard !symbols.isEmpty else { throw reject("missing object symbol inventory " + value) }

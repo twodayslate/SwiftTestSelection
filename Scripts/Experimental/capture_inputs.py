@@ -321,6 +321,17 @@ def linked_input_snapshot(log, root):
                     if word == flag:
                         auxiliary = pathlib.Path(words[pos + 1])
                         files[str(auxiliary)] = hashlib.sha256(auxiliary.read_bytes()).hexdigest()
+            # ld embeds section bytes directly. Entitlements/DER inputs do not
+            # appear in its object map, but must be sealed just like objects.
+            # Capturing a section is not authorization for its runtime effects;
+            # the native consumer independently validates supported sections.
+            for pos, word in enumerate(words):
+                if word != '-sectcreate': continue
+                if pos + 3 >= len(words): raise ValueError('Incomplete embedded link section')
+                section = pathlib.Path(words[pos + 3])
+                if not section.is_absolute() or '..' in section.parts or section.is_symlink():
+                    raise ValueError('Unverified embedded link section: ' + str(section))
+                files[str(section)] = hashlib.sha256(section.read_bytes()).hexdigest()
             resolutions = {}
             in_objects = False
             for row in contents.splitlines():

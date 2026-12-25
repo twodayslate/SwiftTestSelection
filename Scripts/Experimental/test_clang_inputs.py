@@ -100,6 +100,38 @@ class ClangInputsTests(unittest.TestCase):
             linkmap.write_text(linkmap.read_text().replace(str(image), '/other/Image'))
             self.assertIn('map/image mismatch', linked_input_snapshot(log, root)[str(image)]['failure'])
 
+    def test_embedded_link_sections_are_sealed_for_every_driver_forwarding_form(self):
+        import shlex
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            image, obj, compiler, linkmap, entitlements, der = [root / name for name in
+                ['Image', 'Input.o', 'clang', 'Image.map', 'Image-Simulated.xcent', 'Image-Simulated.xcent.der']]
+            for path in [image, obj, compiler, entitlements, der]: path.write_bytes(path.name.encode())
+            linkmap.write_text(f'# Path: {image}\n# Object files:\n[ 0] {obj}\n# Sections:\n')
+            sections = ['-sectcreate', '__TEXT', '__entitlements', str(entitlements),
+                        '-sectcreate', '__TEXT', '__ents_der', str(der)]
+            forms = [sections, [word for part in sections for word in ['-Xlinker', part]],
+                     [word for part in sections for word in ['-Xclang-linker', part]],
+                     ['-Wl,' + ','.join(sections)]]
+            for flags in forms:
+                with self.subTest(flags=flags):
+                    args = [str(compiler), '-map', str(linkmap), '-o', str(image)] + flags
+                    log = f'Ld {image} normal\n cd {root}\n ' + shlex.join(args) + '\n'
+                    proof = linked_input_snapshot(log, root)[str(image)]
+                    self.assertEqual(set(proof['files']), set(map(str, [image, obj, compiler, linkmap, entitlements, der])))
+                    self.assertEqual(proof['files'][str(entitlements)], hashlib.sha256(entitlements.read_bytes()).hexdigest())
+                    original = der.read_bytes()
+                    der.write_bytes(b'changed section')
+                    self.assertNotEqual(proof['files'], linked_input_snapshot(log, root)[str(image)]['files'])
+                    der.write_bytes(original)
+            def snapshot(operands):
+                args = [str(compiler), '-map', str(linkmap), '-o', str(image)] + operands
+                return linked_input_snapshot(f'Ld {image} normal\n cd {root}\n ' + shlex.join(args) + '\n', root)[str(image)]
+            for operands in [sections[:-1], ['-sectcreate', '__TEXT', '__entitlements', 'relative.xcent']]:
+                self.assertIn('section', snapshot(operands)['failure'])
+            der.unlink()
+            self.assertIn(str(der), snapshot(sections)['failure'])
+
     def test_xctest_reexport_requires_exact_platform_and_no_redirects(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()

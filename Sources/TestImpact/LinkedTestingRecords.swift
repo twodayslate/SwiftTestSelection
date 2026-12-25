@@ -7,9 +7,9 @@ import Foundation
 /// Unknown dylibs, image layouts and stripped registration symbols leave
 /// discovery open. A source import list cannot establish these facts.
 enum LinkedTestingRecords {
-    // Version 16 separates authenticated SDK UI agents from the application
-    // under test. A fresh linked-image capture is required.
-    static let inventoryVersion = 17
+    // Version 18 inventories passive UIKit view subclasses without granting
+    // their initializers, methods or application hosts a runtime exemption.
+    static let inventoryVersion = 18
 
     struct Assertion: Hashable {
         let thunk: String
@@ -379,6 +379,16 @@ enum LinkedTestingRecords {
                 // constructors are refused before reviewing any class record.
                 // Test bundles with extension/principal-class entry points are
                 // excluded by executableWithoutPrincipalClass as well.
+                valid = true
+                return true
+            case "_OBJC_CLASS_$_UIView", "_OBJC_CLASS_$_UIButton":
+                // A hostless test agent does not construct UIKit views by
+                // registering their non-XCTest classes. These are Swift
+                // subclasses with no class methods, categories or +load hooks;
+                // the checks above still reject every such startup hook.
+                // Constructors and instance methods keep their ordinary edges
+                // and dynamic/effect uncertainty. App-hosted startup remains
+                // unsupported, including nib/storyboard-driven construction.
                 valid = true
                 return true
             case "_OBJC_CLASS_$_NSURLProtocol":
