@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
-from macro_launcher import digest, encoding_policy, activity_policy, log_policy, prepare, receipts
+from macro_launcher import digest, encoding_policy, activity_policy, prepare, receipts
 
 
 class MacroLauncherTests(unittest.TestCase):
@@ -25,8 +25,7 @@ class MacroLauncherTests(unittest.TestCase):
         source = self.root / 'plugin.c'
         source.write_text('#include <stdio.h>\n#include <stdlib.h>\nint main(int argc, char **argv) { '
                           'puts(getenv("__CF_USER_TEXT_ENCODING")); const char *activity=getenv("OS_ACTIVITY_MODE"); '
-                          'if(activity) puts(activity); const char *log=getenv("OS_LOG_DISABLE"); '
-                          'if(log) puts(log); for(int i=1;i<argc;i++) puts(argv[i]); return 0; }\n')
+                          'if(activity) puts(activity); for(int i=1;i<argc;i++) puts(argv[i]); return 0; }\n')
         self.binary = self.root / 'plugin space café'
         subprocess.run([clang, str(source), '-o', str(self.binary)], check=True)
 
@@ -91,34 +90,6 @@ class MacroLauncherTests(unittest.TestCase):
             results = list(pool.map(lambda _: prepare(args, self.root, self.capture, self.compiler, self.encoding), range(4)))
         self.assertTrue(all(value == results[0] for value in results))
         self.assertEqual(len(receipts(self.capture, self.encoding)), 1)
-
-    def test_log_opt_in_is_independent_closed_and_sealed(self):
-        environment = {'IMPACT_CAPTURE_MACRO_TEXT_ENCODING': self.encoding,
-                       'IMPACT_CAPTURE_MACRO_LOG_MODE': 'disable'}
-        self.assertIsNone(log_policy({}))
-        self.assertEqual(log_policy(environment), 'disable')
-        for value in ['', 'inherit', 'YES', '1', 'disable\n', 'PATH=arbitrary']:
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                log_policy(dict(environment, IMPACT_CAPTURE_MACRO_LOG_MODE=value))
-        with self.assertRaises(ValueError): log_policy({'IMPACT_CAPTURE_MACRO_LOG_MODE': 'disable'})
-        with self.assertRaises(ValueError): prepare([], self.root, self.capture, self.compiler, None, log='disable')
-        with self.assertRaises(ValueError): prepare([], self.root, self.capture, self.compiler, self.encoding, log='YES')
-        original = dict(os.environ)
-        arguments = ['-load-plugin-executable', str(self.binary) + '#Plugin']
-        for activity in [None, 'disable']:
-            capture = self.capture.parent/('log-only' if activity is None else 'log-and-activity')/'capture'
-            changed = prepare(arguments, self.root, capture, self.compiler, self.encoding, activity, 'disable')
-            launcher = changed[1].rsplit('#', 1)[0]
-            expected = [self.encoding] + (['disable'] if activity else []) + ['YES', 'argument']
-            self.assertEqual(subprocess.check_output([launcher, 'argument'], env={}, text=True).splitlines(), expected)
-            self.assertEqual(dict(os.environ), original)
-            self.assertNotIn('-disable-sandbox', changed)
-            record_path = Path(next(iter(receipts(capture, self.encoding, activity, 'disable'))))
-            record = json.loads(record_path.read_text())
-            self.assertEqual((record['version'], record['activityMode'], record['logMode']), (3, activity, 'disable'))
-            with self.assertRaises(ValueError): receipts(capture, self.encoding, activity)
-            record['logMode'] = None; record_path.write_text(json.dumps(record))
-            with self.assertRaises(ValueError): receipts(capture, self.encoding, activity, 'disable')
 
     def test_changed_launcher_source_binary_and_encoding_are_rejected(self):
         prepare(['-load-plugin-executable', str(self.binary) + '#Plugin'], self.root, self.capture, self.compiler, self.encoding)

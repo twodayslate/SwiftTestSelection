@@ -49,7 +49,7 @@ struct CapturedSIL: Sendable {
     }
 
     struct Seal: Decodable {
-        struct Identity: Decodable { var context: String?; var helper: String?; var xcodebuildArguments: [String]?; var macroTextEncoding: String?; var macroActivityMode: String?; var macroLogMode: String? }
+        struct Identity: Decodable { var context: String?; var helper: String?; var xcodebuildArguments: [String]?; var macroTextEncoding: String?; var macroActivityMode: String? }
         var inputIdentity: Identity?
         var schemaVersion: Int
         var root: String
@@ -169,7 +169,6 @@ struct CapturedSIL: Sendable {
             let launcher = try JSONDecoder().decode(CapturedMacroLauncher.self, from: Data(contentsOf: receipt))
             let files = try launcher.verifiedFiles(receipt: receipt, session: directory, encoding: seal.inputIdentity?.macroTextEncoding,
                 activity: seal.inputIdentity?.macroActivityMode,
-                log: seal.inputIdentity?.macroLogMode,
                 products: inputs.derivedData.appendingPathComponent("Build/Products"), productManifest: products)
             try record(path, hash)
             launcherFiles[path] = hash

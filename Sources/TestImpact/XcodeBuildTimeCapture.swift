@@ -28,17 +28,15 @@ struct XcodeBuildTimeCapture {
             }
         }
         let activity = environment["IMPACT_CAPTURE_MACRO_ACTIVITY_MODE"]
-        let log = environment["IMPACT_CAPTURE_MACRO_LOG_MODE"]
-        for policy in [activity, log] where policy != nil {
+        for policy in [activity] where policy != nil {
             guard policy == "disable", encoding != nil else {
-                throw ImpactError("Macro activity/log mode requires disable and an explicit encoding bootstrap")
+                throw ImpactError("Macro activity mode requires disable and an explicit encoding bootstrap")
             }
         }
         // A cache hit must not substitute a different plugin environment or
         // bypass malformed policy validation. Helper bytes remain a separate
         // identity because Python independently authenticates those bytes.
-        bootstrapIdentity = try XcodeGraphCache.key(["encoding": encoding ?? "none",
-            "activity": activity ?? "none", "log": log ?? "none"])
+        bootstrapIdentity = try XcodeGraphCache.key(["encoding": encoding ?? "none", "activity": activity ?? "none"])
     }
 
     struct Result {
