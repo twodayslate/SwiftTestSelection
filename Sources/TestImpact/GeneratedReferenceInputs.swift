@@ -4,9 +4,11 @@ import Foundation
 import SwiftParser
 import SwiftSyntax
 
-/// Used only for a complete, unchanged case-reference contract. The generated
-/// code can have bundle/environment effects; it cannot read the excluded raw
-/// reference bytes. This grants no runtime isolation for production code edits.
+/// Exact known native scaffolding, authenticated separately from its effects.
+/// A complete case-reference contract can exclude raw reference readers. An
+/// unchanged closed hostless runtime contract can preserve source identity.
+/// Bundle/environment effects remain subject to those independent contracts;
+/// this syntax check alone grants no runtime isolation for production edits.
 enum GeneratedReferenceInputs {
     static func validate(_ boundary: GeneratedSourceBoundary, artifact: XcodeBuildArtifact) throws {
         if boundary.generatorInputs?["generator"]?.hasPrefix("xcode-actool-symbols-v1\n") == true {

@@ -178,6 +178,7 @@ extension TestRuntimeBoundary {
         // but never declaration/binding structure under this initial proof.
         let macroInventory = artifact.macroDeclarations.flatMap { $0.matches(artifact) ? $0 : nil }
         var testingStartup: SwiftTestingProcessAudit?
+        var verifiedGeneratedModules = Set<String>()
         for (key, snapshot) in current.sources.sorted(by: { $0.key < $1.key }) {
             let module = String(key.prefix { $0 != ":" })
             let path = String(key.dropFirst(module.count + 1))
@@ -216,8 +217,23 @@ extension TestRuntimeBoundary {
                     if let failure = testingStartup?.failure { return prefix + "unverified Testing synthesis startup: " + failure }
                 }
             }
-            if modules.contains(module), current.hasUninspectedSwiftInputs(in: module) || current.unresolvedProductRoles?[module] != nil {
-                return prefix + "generated inputs or module ownership require historical build evidence: " + module
+            if modules.contains(module) {
+                guard current.unsupportedSourceInputs?[module]?.isEmpty != false,
+                      current.unresolvedProductRoles?[module] == nil else {
+                    return prefix + "uninspected inputs or module ownership require historical build evidence: " + module
+                }
+                if verifiedGeneratedModules.insert(module).inserted {
+                    for boundary in current.generatedSourceBoundaries?[module] ?? [] {
+                        do {
+                            guard boundary.module == module else { throw ImpactError("Mismatched generated module identity") }
+                            // The complete comparison already proves unchanged
+                            // generator/build inputs. Known native scaffolding
+                            // preserves source identity inside this declared
+                            // universe; its SDK effects are not assumed pure.
+                            try GeneratedReferenceInputs.validate(boundary, artifact: artifact)
+                        } catch { return prefix + "unverified generated closed-runtime source: \(error)" }
+                    }
+                }
             }
             let before = Dictionary(grouping: old.units, by: \.key)
             let after = Dictionary(grouping: snapshot.units, by: \.key)
@@ -243,10 +259,12 @@ extension TestRuntimeBoundary {
                     units[0].headOnlyBodySupported == true && next[0].headOnlyBodySupported == true
             }) else { return prefix + "historical declarations or unsupported body changed: " + key }
         }
-        guard Set(source.base.keys) == Set(current.sources.keys),
-              modules.allSatisfy({ module in current.sources.keys.contains { $0.hasPrefix(module + ":") } }) else {
+        guard Set(source.base.keys) == Set(current.sources.keys) else {
             return prefix + "incomplete historical module source inventory"
         }
+        let repositoryModules = Set(current.sources.keys.map { String($0.prefix { $0 != ":" }) })
+        do { try ClosedRuntimePackageInputs.verify(modules: modules.subtracting(repositoryModules), current: current, source: source) }
+        catch { return prefix + "incomplete historical package source inventory: \(error)" }
         return nil
     }
 }

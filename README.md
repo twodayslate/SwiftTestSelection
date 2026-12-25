@@ -563,11 +563,25 @@ Head-only mode also supports a narrower hostless proof. It requires the complete
 resolved Git comparison, matching captured compiler/dependency/build audits,
 byte-identical sources inside the declared modules, unchanged build/resource/policy
 inputs, and unchanged source membership and declaration structure. Historical
-unverified macro expansions, generated boundary sources, changed or unauthenticated uncompiled files, hosted tests, or
+unverified macro expansions, unsupported generated sources, changed or unauthenticated uncompiled files, hosted tests, or
 changes inside the boundary retain uncertainty. These checks use the full diff
 even for a filtered selection scope. Unchanged Git bytes may reuse head syntax;
 no base compiler graph is manufactured. The runtime contract's guarantees about
 loading, callbacks, IPC and shared state remain explicit user assertions.
+Tracked, uncompiled Swift scripts qualify only when the full comparison proves
+identical regular Git blobs and current native syntax. Known native actool and
+package resource-accessor scaffolding additionally requires exact syntax,
+sealed producer/settings/output identities, and unchanged generator/build inputs.
+Neither check declares SDK effects pure.
+
+External SwiftPM modules in the closed contract require the captured compiler
+log and unique active file lists, unchanged regular `Package.resolved` inputs at
+both review revisions, and exact source-control pins. Every checkout file must
+match its pinned Git blob; extra, missing, modified or symlinked inputs fail.
+Generated package inputs need their own known native producer/syntax proof.
+This source-identity proof uses the captured head build without compiler replay;
+it grants no startup, registration, import or runtime-effect exemption.
+
 `runtimeBoundaryDecisions` records `validated`, `affected`, or `unproven` plus the
 specific missing evidence. This does not override other fallbacks or direct
 dependency selections. See [the implementation and validation limits](Documentation/OpenIssuesFollowup.md).

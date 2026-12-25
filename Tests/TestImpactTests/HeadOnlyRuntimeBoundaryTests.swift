@@ -11,6 +11,8 @@ func compiledHeadOnlyRuntimeBoundaryRequiresFullHistoricalEvidence(variant: (Boo
     defer { try? FileManager.default.removeItem(at: root) }
     let fixture = try captureBoundaryFixture(root: root, storedInitializer: variant.0,
                                              scopedTesting: variant.1, actorIsolated: actorIsolated)
+    try verifyGeneratedBoundaryCounterexamples(fixture)
+    try verifyUncompiledBoundaryCounterexamples(fixture)
     try verifyCompiledBoundaryFixture(fixture, scopedTesting: variant.1, actorIsolated: actorIsolated)
 }
 
@@ -185,7 +187,6 @@ private func verifyCompiledBoundaryFixture(_ fixture: CompiledBoundaryFixture, s
     #expect(narrowed.selectedTests == [current.tests[1]], "\(narrowed.diagnostics)")
     #expect(narrowed.runtimeBoundaryDecisions?.first?.status == "validated")
     #expect(narrowed.runtimeBoundaryDecisions?.first?.boundedUncertaintyTests == [current.tests[0]])
-    try verifyUncompiledBoundaryCounterexamples(fixture)
     if actorIsolated {
         try verifyActorBoundaryCounterexamples(current: current, source: source, changes: changes,
             base: base, scopedTesting: scopedTesting)
@@ -376,6 +377,53 @@ private func verifyUncompiledBoundaryCounterexamples(_ fixture: CompiledBoundary
             changes: fixture.changes, baseRevision: fixture.base)
         #expect(report.selectedTests.contains(candidate.tests[0]), "\(mutation): \(report.diagnostics)")
         #expect(report.runtimeBoundaryDecisions?.first?.status == "unproven", "\(mutation)")
+    }
+}
+
+private func verifyGeneratedBoundaryCounterexamples(_ fixture: CompiledBoundaryFixture) throws {
+    let root = fixture.root
+    let relative = "Build/Intermediates.noindex/Core.build/DerivedSources/resource_bundle_accessor.swift"
+    let file = root.appendingPathComponent("DerivedData/" + relative)
+    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let native = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/GeneratedReferences/resource_bundle_accessor.swift")
+    let data = try Data(contentsOf: native)
+    try data.write(to: file)
+    let inputs = ["generator": "xcode-auxiliary-file-v1", "type": "org.swift.product-type.library.static",
+        "settings": #"[{"buildSettings":{"GENERATE_RESOURCE_ACCESSORS":"YES","PACKAGE_RESOURCE_BUNDLE_NAME":"Fixture_Fixture"}}]"#]
+    // Explicit generator/build-seal doubles exercise composition with the
+    // native Git/SIL/registration fixture. GeneratedReferenceInputsTests also
+    // compiles and executes these independent native Xcode output bytes.
+    let repository = ["Package.swift": "explicit seal double"]
+    let boundary = GeneratedSourceBoundary(module: "Core", logicalPath: "<DerivedData>/" + relative,
+        contentDigest: XcodeGraphCache.digest(data), generatorIdentity: try XcodeGraphCache.key(inputs),
+        repositoryInputs: try XcodeGraphCache.key(repository), repositoryInputFiles: repository,
+        hasPhysicalLocations: true, generatorInputs: inputs)
+    var current = fixture.current
+    current.buildArtifact?.productsDirectory = root.appendingPathComponent("DerivedData/Build/Products").path
+    current.generatedSourceBoundaries = ["Core": [boundary]]
+    func select(_ candidate: XcodeTestGraph) -> ImpactReport {
+        XcodeHeadOnlySelector.select(current: candidate, source: fixture.source, changes: fixture.changes, baseRevision: fixture.base)
+    }
+    #expect(select(current).selectedTests == [current.tests[1]])
+    #expect(select(current).runtimeBoundaryDecisions?.first?.status == "validated")
+    for mutation in ["module", "producer", "bytes", "missing-file", "unknown-input", "role"] {
+        var candidate = current
+        defer { try? data.write(to: file) }
+        switch mutation {
+        case "module": candidate.generatedSourceBoundaries?["Core"]?[0].module = "App"
+        case "producer":
+            var changed = boundary
+            changed.generatorInputs?["generator"] = "unreviewed-generator"
+            changed.generatorIdentity = try XcodeGraphCache.key(try #require(changed.generatorInputs))
+            candidate.generatedSourceBoundaries?["Core"] = [changed]
+        case "bytes": try Data("import Foundation\nlet other = Bundle.main\n".utf8).write(to: file)
+        case "missing-file": try FileManager.default.removeItem(at: file)
+        case "unknown-input": candidate.unsupportedSourceInputs = ["Core": ["Other.swift"]]
+        default: candidate.unresolvedProductRoles = ["Core": "Unverified target role"]
+        }
+        #expect(select(candidate).selectedTests.contains(current.tests[0]), "\(mutation)")
+        #expect(select(candidate).runtimeBoundaryDecisions?.first?.status == "unproven", "\(mutation)")
     }
 }
 
