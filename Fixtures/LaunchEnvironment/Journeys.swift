@@ -37,6 +37,34 @@ import XCUIAutomation
         #expect(app.staticTexts["welcome"].label == "other")
     }
 
+    @Test func removed() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["MODE"] = "settings"
+        app.launchEnvironment["MODE"] = nil
+        app.launch()
+        defer { app.terminate() }
+        try #require(app.staticTexts["welcome"].waitForExistence(timeout: 5))
+        #expect(app.staticTexts["welcome"].label == "other")
+        try #require(app.staticTexts["mode-presence"].waitForExistence(timeout: 5))
+        #expect(app.staticTexts["mode-presence"].label == "absent")
+    }
+
+    @Test func removeAfterRelaunch() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["MODE"] = "settings"
+        app.launch()
+        defer { app.terminate() }
+        try #require(app.staticTexts["welcome"].waitForExistence(timeout: 5))
+        #expect(app.staticTexts["welcome"].label == "settings")
+        app.terminate()
+        app.launchEnvironment["MODE"] = nil
+        app.launch()
+        try #require(app.staticTexts["welcome"].waitForExistence(timeout: 5))
+        #expect(app.staticTexts["welcome"].label == "other")
+        try #require(app.staticTexts["mode-presence"].waitForExistence(timeout: 5))
+        #expect(app.staticTexts["mode-presence"].label == "absent")
+    }
+
     @Test func unknown() throws {
         let app = XCUIApplication()
         app.launch()

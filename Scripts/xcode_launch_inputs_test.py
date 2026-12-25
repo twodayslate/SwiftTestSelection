@@ -23,7 +23,18 @@ PREFIX = 'CheckoutUITests/Journeys/'
 def prepare(app):
     shutil.copytree(ROOT / 'Fixtures/XcodeUITests', app)
     source = app / 'App/App.swift'
-    source.write_text(source.read_text().replace('"Hello, checkout"', 'fixtureText()'))
+    app_source = source.read_text().replace('"Hello, checkout"', 'fixtureText()')
+    app_source = app_source.replace('controller.view.addSubview(label)', '''controller.view.addSubview(label)
+        let presence = UILabel(frame: CGRect(x: 30, y: 180, width: 300, height: 50))
+        presence.text = Configuration.mode == nil ? "absent" : "present"
+        presence.accessibilityIdentifier = "mode-presence"
+        controller.view.addSubview(presence)''')
+    app_source = app_source.replace('window.contentView!.addSubview(label)', '''window.contentView!.addSubview(label)
+        let presence = NSTextField(labelWithString: Configuration.mode == nil ? "absent" : "present")
+        presence.setAccessibilityIdentifier("mode-presence")
+        presence.frame = NSRect(x: 30, y: 40, width: 300, height: 30)
+        window.contentView!.addSubview(presence)''')
+    source.write_text(app_source)
     for name, path in [('Launch.swift', 'App/Common.swift'), ('Settings.swift', 'App/Sharing.swift'),
                        ('Journeys.swift', 'CheckoutUITests/CheckoutUITests.swift')]:
         shutil.copyfile(FIXTURE / name, app / path)
@@ -88,11 +99,12 @@ def main():
                        sourceLocationPolicy='diagnosticLineColumn', features=[
                            dict(name='launch', symbols=['**fixtureText**'], tests=[PREFIX.rstrip('/')]),
                            dict(name='settings', sources=['App/Sharing.swift'],
-                                tests=[PREFIX + 'settings()', PREFIX + 'relaunch()'])],
+                                tests=[PREFIX + 'settings()', PREFIX + 'relaunch()',
+                                       PREFIX + 'removeAfterRelaunch()'])],
                        launchEnvironmentRules=[dict(target='CheckoutUITests', applicationTarget='ImpactDemo',
                            source='App/Common.swift', sourceBlob=run('git', 'hash-object', 'App/Common.swift'),
                            declaration='Configuration.mode', key='MODE',
-                           rationale='Every explicit launch override is compiler-bound; absence stays unknown.')])
+                           rationale='Literal overrides and explicit removals are compiler-bound; unmodified keys stay unknown.')])
         (app / '.swift-test-selection.json').write_text(json.dumps(mapping, indent=2) + '\n')
         changed = app / 'App/Sharing.swift'
         original = changed.read_text()
@@ -120,11 +132,15 @@ def main():
     decision = decisions[0]
     assert decision['valuesByTest'] == {PREFIX + 'settings()': ['settings'],
                                       PREFIX + 'notes()': ['notes'],
-                                      PREFIX + 'relaunch()': ['notes', 'settings']}, decision
+                                      PREFIX + 'relaunch()': ['notes', 'settings'],
+                                      PREFIX + 'removeAfterRelaunch()': ['settings'],
+                                      PREFIX + 'removed()': []}, decision
+    assert decision['absentValueTests'] == [PREFIX + 'removeAfterRelaunch()', PREFIX + 'removed()'], decision
     assert list(decision['unprovenTests']) == [PREFIX + 'unknown()'], decision
     feature = sorted(e['test'] for e in capture['explanations']
                      if e['kind'] == 'explicitMapping' and e['path'][0] == 'launch')
-    assert feature == [PREFIX + 'relaunch()', PREFIX + 'settings()', PREFIX + 'unknown()'], feature
+    assert feature == [PREFIX + 'relaunch()', PREFIX + 'removeAfterRelaunch()',
+                       PREFIX + 'settings()', PREFIX + 'unknown()'], feature
     # Independent resource/startup/registration/callback uncertainty cannot be
     # cleared by a launch value. Retain whatever other selectors still require.
     fallback = sorted({t for d in capture['diagnostics'] for t in d['tests']})

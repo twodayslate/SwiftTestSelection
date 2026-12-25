@@ -37,7 +37,8 @@ private func launchProof(_ body: String) throws -> LaunchEnvironmentSyntax.Proof
     "let app = XCUIApplication(); app.launch(); app.launchEnvironment[\"MODE\"] = \"settings\"",
     "let app = XCUIApplication(); if enabled { app.launchEnvironment[\"MODE\"] = \"settings\" }; app.launch()",
     "let app = XCUIApplication(); app.launchEnvironment[\"MODE\"] = \"settings\"; if enabled { app.launch() }",
-    "let app = XCUIApplication(); app.launchEnvironment[\"MODE\"] = nil; app.launch()",
+    "let app = XCUIApplication(); app.launchEnvironment[\"MODE\"] = optionalMode; app.launch()",
+    "let app = XCUIApplication(); if enabled { app.launchEnvironment[\"MODE\"] = nil }; app.launch()",
     "let app = XCUIApplication(); app.launchEnvironment = [\"MODE\": \"settings\"]; app.launch()",
     "let app = XCUIApplication(); app.launchEnvironment[dynamicKey] = \"settings\"; app.launch()",
     "let app = XCUIApplication(); let alias = app; app.launchEnvironment[\"MODE\"] = \"settings\"; alias.launch()",
@@ -49,6 +50,32 @@ private func launchProof(_ body: String) throws -> LaunchEnvironmentSyntax.Proof
     "let app = XCUIApplication(); app.launchEnvironment[\"MODE\"] = \"settings\"; app.perform(selector); app.launch()",
 ]) func launchEnvironmentUnknownOrUnsupportedPathsRefuseProof(_ body: String) throws {
     #expect(try launchProof(body) == nil)
+}
+
+@Test func launchEnvironmentExplicitRemovalPreservesAbsentAndLiteralSessions() throws {
+    let removed = try #require(try launchProof("""
+        let app = XCUIApplication()
+        app.launchEnvironment["MODE"] = "settings"
+        app.launchEnvironment["MODE"] = nil
+        app.launch()
+        """))
+    #expect(Array(removed.launches.values) == [.absent])
+    let relaunched = try #require(try launchProof("""
+        let app = XCUIApplication()
+        app.launchEnvironment["MODE"] = nil
+        app.launch()
+        app.terminate()
+        app.launchEnvironment["MODE"] = "settings"
+        app.launch()
+        app.terminate()
+        app.launchEnvironment["MODE"] = nil
+        app.launch()
+        """))
+    #expect(relaunched.launches.count == 3)
+    #expect(Set(relaunched.launches.values) == [.absent, .text("settings")])
+    #expect(LaunchEnvironmentValue.absent.compilerValue == .none)
+    #expect(LaunchEnvironmentValue.text("").compilerValue == .some(.text("")))
+    #expect(LaunchEnvironmentValue.absent.key != LaunchEnvironmentValue.text("absent").key)
 }
 
 @Test func immutableEnvironmentInputRequiresTheEntireLookupShape() {

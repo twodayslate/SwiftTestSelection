@@ -8,7 +8,7 @@ import Testing
 /// build/process seal doubles. The separate Xcode fixture validates capture
 /// creation; this test never authorizes production execution.
 @Test(arguments: ["", "_ = setenv(\"MODE\", \"notes\", 1)", "_ = unsetenv(\"MODE\")",
-                  "_ = getenv(\"MODE\")", "_ = putenv(strdup(\"MODE=notes\"))"])
+                  "_ = getenv(\"MODE\")", "_ = putenv(strdup(\"MODE=notes\"))", "SDK receiver override"])
 func compiledLaunchReviewBindsEachEntryAndRejectsStaleEvidence(environmentAccess: String) throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("launch-review-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -19,7 +19,18 @@ func compiledLaunchReviewBindsEachEntryAndRejectsStaleEvidence(environmentAccess
     var texts = try [input: String(contentsOf: fixtures.appendingPathComponent("Launch.swift"), encoding: .utf8),
                      settings: String(contentsOf: fixtures.appendingPathComponent("Settings.swift"), encoding: .utf8),
                      ui: String(contentsOf: fixtures.appendingPathComponent("Journeys.swift"), encoding: .utf8)]
-    if !environmentAccess.isEmpty {
+    if environmentAccess == "SDK receiver override" {
+        texts[ui] = try #require(texts[ui]).replacingOccurrences(of: "let app = XCUIApplication()",
+            with: "let app: XCUIApplication = InterposedApplication()") + """
+
+        @MainActor final class InterposedApplication: XCUIApplication {
+            override var launchEnvironment: [String: String] {
+                get { ["MODE": "settings"] }
+                set {}
+            }
+        }
+        """
+    } else if !environmentAccess.isEmpty {
         texts[input] = try #require(texts[input]).replacingOccurrences(of: "fixtureText() -> String {",
             with: "fixtureText() -> String {\n    " + environmentAccess)
     }
@@ -53,7 +64,7 @@ func compiledLaunchReviewBindsEachEntryAndRejectsStaleEvidence(environmentAccess
         .appendingPathComponent("lib/swift/host/plugins/testing/libTestingMacros.dylib").path
     try #require(FileManager.default.fileExists(atPath: testingPlugin))
     let derived = root.appendingPathComponent("Derived"), store = derived.appendingPathComponent("Index.noindex/DataStore").path
-    let tests = ["notes()", "relaunch()", "settings()", "unknown()"].map { "CheckoutUITests/Journeys/" + $0 }
+    let tests = ["notes()", "relaunch()", "removeAfterRelaunch()", "removed()", "settings()", "unknown()"].map { "CheckoutUITests/Journeys/" + $0 }
     var current = XcodeTestGraph(targets: [
         .init(name: "App", productType: "com.apple.product-type.application", sourceFiles: [input, settings]),
         .init(name: "CheckoutUITests", productType: "com.apple.product-type.bundle.ui-testing", sourceFiles: [ui])
@@ -111,13 +122,16 @@ func compiledLaunchReviewBindsEachEntryAndRejectsStaleEvidence(environmentAccess
     let decision = try #require(result.decisions.first)
     if !environmentAccess.isEmpty {
         #expect(decision.status == "unproven", "\(decision)")
-        #expect(decision.reason.contains("mutable C environment storage"), "\(decision)")
+        let reason = environmentAccess == "SDK receiver override" ? "application receiver override" : "mutable C environment storage"
+        #expect(decision.reason.contains(reason), "\(decision)")
         #expect(result.contexts.isEmpty)
         return
     }
     #expect(decision.status == "validated", "\(decision)")
     #expect(decision.valuesByTest == [prefix + "notes()": ["notes"], prefix + "settings()": ["settings"],
-                                    prefix + "relaunch()": ["notes", "settings"]], "\(decision)")
+                                    prefix + "relaunch()": ["notes", "settings"], prefix + "removed()": [],
+                                    prefix + "removeAfterRelaunch()": ["settings"]], "\(decision)")
+    #expect(decision.absentValueTests == [prefix + "removeAfterRelaunch()", prefix + "removed()"])
     #expect(Set(decision.unprovenTests.keys) == [prefix + "unknown()"])
     #expect(Set(result.contexts.keys) == Set(decision.valuesByTest.keys))
     for failure in ["legacyIndex", "SDKShadow", "missingProcess", "missingModule", "stalePin", "changedPolicy", "incompleteGraph", "buildDiagnostic", "missingCompilerReferences", "globalEnvironment", "unsupportedInput", "generatedInput", "unresolvedRole"] {

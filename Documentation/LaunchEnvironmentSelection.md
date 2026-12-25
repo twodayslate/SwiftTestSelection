@@ -39,8 +39,12 @@ immutable application binding and a direct literal assignment such as
 `app.launchEnvironment["MODE"] = "settings"` before **every** direct `app.launch()`.
 Both operations need exact SDK compiler index and SIL/source location bindings.
 Every launch is evaluated separately, so a relaunch with a different value
-retains both contexts. Removing an override or omitting it is unknown: the app
-can inherit its environment. Conditional assignments/launches, aliases, escaped
+retains both contexts. A direct `app.launchEnvironment["MODE"] = nil` is a
+distinct absent-value context, after the same SDK/compiler binding checks.
+Apple documents that this dictionary is the environment passed by Xcode and
+supports removing variables; this is not `Process`'s override API.
+An unmodified key remains unknown. SDK-type shadows and compatible project
+receiver overrides refuse narrowing at both review revisions. Conditional assignments/launches, aliases, escaped
 application handles, dynamic keys, whole-dictionary access, additional system
 entry points and transitive tracked-input mutations retain the original graph.
 The application source and reachable launch-source files must be unchanged,
@@ -58,7 +62,7 @@ refuse pruning. The raw captured graph is preserved.
 Only indirect UI feature paths use the resulting projection. Direct source
 ownership, registration changes, `dependsOn`, other tests and unrelated
 startup/discovery/runtime/resource fallbacks remain in force. A report's
-`launchEnvironmentDecisions` lists verified values and per-entry refusal
+`launchEnvironmentDecisions` lists verified literal values, `absentValueTests`, and per-entry refusal
 reasons. `validated` describes the input binding; it does not mean the complete
 selection is exact or that a runtime callback is isolated. One rule per test
 target is supported; correlated multiple inputs require a joint proof rather
@@ -117,3 +121,14 @@ entry was excluded from the settings feature path; independent fallbacks still
 selected all five methods. A separate back-deployment/symbol-extension build was
 refused by the generated-input contract, as intended. Neither result establishes
 complete consumer accuracy or CI savings.
+
+The removal fixture adds two native methods: one removes a configured literal
+before launch; the other launches with that literal, terminates, removes the
+key and launches again. Both assert the application-side environment is absent,
+not merely that the test runner's dictionary lacks a key. One captured head
+supplied all seven native methods, which passed with retained verification
+before and after execution. The settings feature excludes both the notes-only
+and absence-only entries and keeps the relaunch that previously used settings.
+Independent fallbacks still select every method. Six compiler-backed variants
+also cover a project subclass overriding the SDK environment property: even
+through a statically SDK-typed receiver, that implementation refuses narrowing.
