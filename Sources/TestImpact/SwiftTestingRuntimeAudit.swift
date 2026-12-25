@@ -37,6 +37,7 @@ public struct SwiftTestingRuntimeAudit: Encodable, Sendable {
         var argumentElementTypes: [String: String]?
         var argumentConformanceInventoryComplete: Bool?
         var argumentTypesAuthenticated: Bool?
+        var argumentAuthenticationFailures: [String: String]?
     }
     public struct ClangInputs: Encodable, Sendable {
         var verified: Bool
@@ -81,7 +82,8 @@ public struct SwiftTestingRuntimeAudit: Encodable, Sendable {
                 witnesses: witnesses, argumentProviders: node.swiftTestingRuntimeArguments?.providers,
                 argumentElementTypes: node.swiftTestingRuntimeArguments?.elementTypes,
                 argumentConformanceInventoryComplete: node.swiftTestingRuntimeArguments?.conformanceInventoryComplete,
-                argumentTypesAuthenticated: node.swiftTestingRuntimeArguments?.typesAuthenticated)
+                argumentTypesAuthenticated: node.swiftTestingRuntimeArguments?.typesAuthenticated,
+                argumentAuthenticationFailures: node.swiftTestingRuntimeArguments?.authenticationFailures)
         }
         var callbacks: [String: Callback] = [:]
         struct Context: Hashable {

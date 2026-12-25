@@ -10,6 +10,7 @@ public struct SILModule: Codable, Sendable {
     static let scopeConformancePrefix = "@testing-scope-conformance:"
     static let testingRecordPrefix = "@testing-record:"
     static let argumentEnumPrefix = "@testing-argument-enum:"
+    static let argumentProtocolPrefix = "@testing-argument-protocol:"
     static let argumentConformancePrefix = "@testing-argument-conformance:"
     static let argumentInventoryPrefix = "@testing-argument-inventory:"
     static let testVTablePrefix = "@xctest-vtable:"

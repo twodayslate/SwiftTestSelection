@@ -461,8 +461,9 @@ earlier scalar/string proof: a project can give `Swift.String` or `Swift.Bool` a
 retroactive `CustomTestArgumentEncodable` implementation. Editing that witness
 previously selected no tests even though Testing dynamically invokes it for the
 parameterized consumer. Both native counterexamples now retain that consumer.
-Project scalar conformances currently retain conservative uncertainty; this is
-not a claim that arbitrary encoders have exact, case-local effects.
+Unsupported project scalar conformances retain conservative uncertainty; this is
+not a claim that arbitrary encoders have exact, case-local effects. The separate
+consumer-defined protocol contract below distinguishes unrelated conformances.
 
 Native controls exercise independent method edits, enum edits, custom metadata
 callbacks, mixed enum/Boolean providers and both archive formats. Missing type
@@ -475,3 +476,40 @@ The focused native/parser matrix passes 11 functions / 73 cases in 54.990
 seconds. A separate enum/scalar/UUID/captured-actor run passes seven functions /
 48 cases in 40.662 seconds, including the selected-SDK equality/hash check.
 These overlapping runs are correctness controls, not CI speed benchmarks.
+
+## Consumer-defined argument protocols and computed getters
+
+A blanket rejection of project scalar conformances over-selected string argument
+tests in the presence of SnapshotTesting's `String: AnySnapshotStringConvertible`.
+Testing cannot call a protocol owned solely by the consumer merely because its
+argument adopts it. Precision now requires the native compiler's complete
+conformance inventory, the local get-only protocol declaration, exact witness
+slots, full demangled protocol/conformance ownership and captured witness nodes.
+The bounded declaration has only `String` getter requirements, with no inherited
+protocols, associated types, setters, methods or attributes. An SDK protocol with
+the same name cannot substitute for this evidence. Protocols and conformances
+may live in an imported, retained helper framework; their origin remains qualified.
+
+This contract does not require or claim that the getter is pure. Its ordinary
+dependency edges, state effects and explicit readers remain. Native controls use
+an effectful getter and independently require exactly its explicit reader for a
+getter-body edit, and exactly the edited method for an unrelated test-body edit.
+These expectations survive both archive formats and a colliding protocol in a
+second module. Encoders, reflection, inherited or ambiguous protocol requirements
+remain conservative. The audit reports authentication failures per provider,
+including providers after an earlier failure in a Cartesian-product test.
+
+The source comparison also separates an explicitly typed get-only property's
+executable body from its written name, type, modifiers, accessor signature and
+enclosing declaration. Those header changes remain structural. Setters, wrappers,
+opaque or inferred types, macro invocations and unreviewed enclosing attributes
+retain the complete declaration boundary. This classification grants no purity
+or historical-effects waiver: both current and removed shared-state effects must
+retain their observers.
+
+Argument proof versions 1 and 2 cannot authorize this contract. Version 3 requires
+one authenticated scalar or enum element record for every provider, with no
+overlap, missing entries or contradictory authentication failure. Source parser
+version 87, module fragment version 84 and Testing-record cache version 52 require
+regenerated evidence. Fresh consumer capture, independent exact-set controls and
+retained test execution remain necessary before claiming application accuracy.

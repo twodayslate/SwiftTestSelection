@@ -54,7 +54,12 @@ enum SwiftTestingArgumentEnums {
                     inherited[name, default: []].formUnion(inheritance(item.inheritanceClause))
                     scan(item.memberBlock.members.map(\.decl), prefix: name + ".", generic: generic || item.genericWhereClause != nil)
                     group = nil
-                } else { group = nil }
+                } else {
+                    if prefix.isEmpty, !generic, let item = declaration.as(ProtocolDeclSyntax.self) {
+                        SwiftTestingArgumentProtocols.declaration(item, module: module, into: &tables)
+                    }
+                    group = nil
+                }
                 if let (name, body, generic) = group {
                     scan(body.members.map(\.decl), prefix: prefix + name + ".", generic: generic)
                 }

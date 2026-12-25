@@ -81,7 +81,11 @@ enum SwiftTestingDiscoveryRoots {
         }
         let argumentReferences = Set(argumentProviders.flatMap { graph.functions[$0]?.compilerReferences ?? [] })
             .subtracting(SwiftTestingDiscoveryEffects.metadataCallees)
-        let names = SILOwnership.demangledNames(producers.union(targets).union(argumentProviders).union(argumentReferences).sorted(), compiler: compiler)
+        let scalarWitnesses = Set(tables.filter { key, _ in
+            guard key.hasPrefix(SILGenericDispatch.witnessPrefix), let receiver = key.components(separatedBy: "@witness:").last else { return false }
+            return SwiftTestingRuntimeProof.nativeArgumentScalars.contains(receiver.hasPrefix("Swift.") ? receiver : "Swift." + receiver)
+        }.values.flatMap { $0 })
+        let names = SILOwnership.demangledNames(producers.union(targets).union(argumentProviders).union(argumentReferences).union(scalarWitnesses).sorted(), compiler: compiler)
         let scalarArray = try! NSRegularExpression(pattern: #"^closure #\d+ @Sendable \(\) async(?: throws)? -> \[Swift\.(Bool|U?Int(?:8|16|32|64)?|Float|Double|String)\] in "#)
         let nominalArray = try! NSRegularExpression(pattern: #"^closure #\d+ @Sendable \(\) async(?: throws)? -> \[([A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)+)\] in "#)
         let capturedModules = Set(graph.functions.values.flatMap { $0.captureModules ?? [] })
@@ -90,31 +94,37 @@ enum SwiftTestingDiscoveryRoots {
         }
         for (id, node) in graph.functions where node.swiftTestingRuntimeArguments != nil {
             var enums: [String: SwiftTestingArgumentEnums.Element] = [:]
+            var scalars: [String: SwiftTestingArgumentProtocols.Element] = [:]
             var elementTypes: [String: String] = [:]
-            let authenticated = node.swiftTestingRuntimeArguments?.providers.allSatisfy { symbol in
-                guard let name = names[symbol] else { return false }
-                if let scalar = Pattern.groups(scalarArray, in: name)?.first {
-                    elementTypes[symbol] = "Swift." + scalar
-                    return completeConformances && !tables.contains { key, _ in
-                        guard key.hasPrefix(SILModule.argumentConformancePrefix) else { return false }
-                        let parts = key.dropFirst(SILModule.argumentConformancePrefix.count).split(separator: ":", maxSplits: 1)
-                        guard parts.count == 2, capturedModules.contains(String(parts[0])), parts[0] != "Swift" else { return false }
-                        return parts[1] == scalar || parts[1] == "Swift." + scalar
+            var failures: [String: String] = [:]
+            for symbol in node.swiftTestingRuntimeArguments?.providers ?? [] {
+                do {
+                    guard let name = names[symbol] else { throw ImpactError("Missing compiler argument-provider identity") }
+                    guard completeConformances else { throw ImpactError("Incomplete captured argument conformance inventory") }
+                    if let scalar = Pattern.groups(scalarArray, in: name)?.first {
+                        let type = "Swift." + scalar
+                        let element = try SwiftTestingArgumentProtocols.element(type: type,
+                            capturedModules: capturedModules, graph: graph, tables: tables, names: names)
+                        elementTypes[symbol] = type; scalars[symbol] = element
+                        continue
                     }
-                }
-                guard let type = Pattern.groups(nominalArray, in: name)?.first,
-                      let provider = graph.functions[symbol],
-                      let element = SwiftTestingArgumentEnums.element(type: type, module: provider.module,
-                          provider: provider, graph: graph, tables: tables, names: names) else { return false }
-                enums[symbol] = element
-                elementTypes[symbol] = type
-                return true
-            } == true
-            graph.functions[id]?.swiftTestingRuntimeArguments?.typesAuthenticated = authenticated && completeConformances
+                    guard let type = Pattern.groups(nominalArray, in: name)?.first,
+                          let provider = graph.functions[symbol],
+                          let element = SwiftTestingArgumentEnums.element(type: type, module: provider.module,
+                              provider: provider, graph: graph, tables: tables, names: names) else {
+                        throw ImpactError("Unverified argument element declaration, conformance or provider effects: " + name)
+                    }
+                    enums[symbol] = element
+                    elementTypes[symbol] = type
+                } catch { failures[symbol] = String(describing: error) }
+            }
+            graph.functions[id]?.swiftTestingRuntimeArguments?.typesAuthenticated = failures.isEmpty && completeConformances
+            graph.functions[id]?.swiftTestingRuntimeArguments?.authenticationFailures = failures.isEmpty ? nil : failures
             graph.functions[id]?.swiftTestingRuntimeArguments?.conformanceInventoryComplete = completeConformances
             graph.functions[id]?.swiftTestingRuntimeArguments?.elementTypes = elementTypes
-            graph.functions[id]?.swiftTestingRuntimeArguments?.version = 2
+            graph.functions[id]?.swiftTestingRuntimeArguments?.version = 3
             graph.functions[id]?.swiftTestingRuntimeArguments?.enumElements = enums.isEmpty ? nil : enums
+            graph.functions[id]?.swiftTestingRuntimeArguments?.scalarElements = scalars.isEmpty ? nil : scalars
         }
         let prefixes = protocols.map { "protocol witness for Testing." + $0 + "." }
         var witnesses: [String: Set<String>] = [:]
