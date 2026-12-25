@@ -78,7 +78,7 @@ func compiledScopesDistinguishSetupFailureFromSkippedExecution(scenario: String)
         let restored = try #require(GraphArchive.decode(data).dependencies)
         #expect(SwiftTestingRuntimeProof.continuationBounded(implementation.id, in: restored) == bounded, "\(scenario)")
         if bounded {
-            #expect(restored.functions[implementation.id]?.swiftTestingScopeFlow?.version == 3)
+            #expect(restored.functions[implementation.id]?.swiftTestingScopeFlow?.version == 4)
             for fault in ["missing", "version", "callee", "errorBounds", "errorPropagation"] {
                 var changed = restored
                 switch fault {

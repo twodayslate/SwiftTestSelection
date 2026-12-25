@@ -120,13 +120,22 @@ archive formats retain rejection of incomplete evidence. This adds continuation
 ownership support only. It does not close SnapshotTesting's configuration,
 counter, value-destruction or shared-state effect contracts.
 
-Continuation-flow version 3 recognizes compiler `unreachable` successors emitted
+Continuation-flow versions 3 and 4 recognize compiler `unreachable` successors emitted
 by a throwing generic `#require(functionCall())` helper. These successors cannot
 return normally; every returning path must still invoke once, and an always-
 throwing/trapping scope without a verified invocation remains unsupported.
 Aborting paths grant no ordinary effect exemption. Native controls cover required
 setup with deferred shared writes, propagated/swallowed errors and repeated or
 skipped execution; shared writes retain their independent fallback.
+
+Version 4 also follows a single borrowed callback through the compiler's stack-
+allocated TaskLocal adapter. The capture, dependence marker, noescape conversion,
+SDK operation slot and all returning/error paths must match. The captured SDK
+wrapper, implementation and key bodies are independently authenticated; absent,
+shadowed or changed evidence refuses the proof. Nested scopes retain the same
+one-invocation and error-propagation obligations. Filesystem setup and custom
+payloads may have this ownership proof while their effect contracts remain open.
+Escaping tasks, skipped/repeated calls and swallowed early failures stay refused.
 
 The native runtime proof separately authenticates executor-only `MainActor`
 singleton lifetimes. The exact SDK getter and metatype must acquire one owned

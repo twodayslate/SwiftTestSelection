@@ -321,8 +321,8 @@ def linked_input_snapshot(log, root):
                     if word == flag:
                         auxiliary = pathlib.Path(words[pos + 1])
                         files[str(auxiliary)] = hashlib.sha256(auxiliary.read_bytes()).hexdigest()
-            # ld embeds section bytes directly. Entitlements/DER inputs do not
-            # appear in its object map, but must be sealed just like objects.
+            # ld embeds section bytes directly. Entitlements/DER inputs are not
+            # ordinary objects and must be sealed even when absent from its map.
             # Capturing a section is not authorization for its runtime effects;
             # the native consumer independently validates supported sections.
             for pos, word in enumerate(words):
