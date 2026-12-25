@@ -85,9 +85,9 @@ public struct SourceUnit: Codable, Sendable {
     public var syntaxFingerprint: String? = nil
     /// A surviving body can be compared without assuming old compiler edges.
     public var headOnlyBodySupported: Bool? = nil
-    /// An explicitly typed stored initializer is executable code, while its
-    /// field name/type/modifiers remain a separate, unchanged declaration.
-    var isExecutableBody: Bool { kind == "function" || kind == "storedInitializer" }
+    /// Explicitly typed initializers and get-only computed properties separate
+    /// executable code from the unchanged name, type, modifiers and signature.
+    var isExecutableBody: Bool { kind == "function" || kind == "storedInitializer" || kind == "computedGetter" }
     /// Physical member-token positions when every possible file access can be checked against a compiler binding.
     var fileObservationAppendSites: Set<UInt64>? = nil
     /// Spelled Array type names whose primary-file references must also bind to Swift.Array.
@@ -290,7 +290,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Bump when parsing or supplemental syntax evidence changes; nil archives
     /// must be reparsed from Git rather than substituted for historical syntax.
     var indexedActor: IndexedActorLocations?
-    static let currentParserVersion = 86
+    static let currentParserVersion = 87
     /// Older snapshots can recover this inventory from Git while retaining their original parser version.
     var macroInputVersion: Int? = nil
     /// Ordinary module imports can only look up publicly visible Swift macros.
@@ -925,7 +925,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
             let values = locationValues(node)
             let semantic = SourceUnit.withLocations(values, syntax: syntax)
             var bodySupported = false, testingBodyCandidate = false, testingHelperBodyCandidate = false
-            if kind == "storedInitializer" { bodySupported = true }
+            if kind == "storedInitializer" || kind == "computedGetter" { bodySupported = true }
             if let function = node.as(FunctionDeclSyntax.self) {
                 // Optional, tuple and generic wrappers can hide an opaque result
                 // whose inferred type changes callers without a surviving call edge.
@@ -1288,6 +1288,9 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
             } else if let value = node.as(VariableDeclSyntax.self),
                       let header = StoredInitializerSyntax.header(value, scope: scope) {
                 add(node, header: Syntax(header), kind: "storedInitializer", scope: scope)
+            } else if let value = node.as(VariableDeclSyntax.self),
+                      let header = ComputedGetterSyntax.header(value, scope: scope) {
+                add(node, header: Syntax(header), kind: "computedGetter", scope: scope)
             } else if node.is(InitializerDeclSyntax.self) || node.is(DeinitializerDeclSyntax.self) || node.is(VariableDeclSyntax.self) || node.is(SubscriptDeclSyntax.self) {
                 add(node, header: node, kind: "state", scope: scope)
             } else if let imported = node.as(ImportDeclSyntax.self) {

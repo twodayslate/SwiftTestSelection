@@ -38,6 +38,9 @@ enum SwiftTestingRuntimeProof {
         /// Complete compiler declaration/conformance inventory for a payload-free
         /// enum. Scalar/String providers need no enum record.
         var enumElements: [String: SwiftTestingArgumentEnums.Element]? = nil
+        var scalarElements: [String: SwiftTestingArgumentProtocols.Element]? = nil
+        /// Diagnostic only; failed authentication never grants a runtime boundary.
+        var authenticationFailures: [String: String]? = nil
     }
 
     /// Native arrays of compiler-authenticated Swift scalars and literal strings
@@ -45,17 +48,22 @@ enum SwiftTestingRuntimeProof {
     /// independently; a native result type alone does not establish locality.
     static func arguments(_ node: FunctionNode, in graph: DependencyGraph) -> Bool {
         if node.swiftTestingDeferredProviderCount == 0 { return true }
-        guard let proof = node.swiftTestingRuntimeArguments, proof.version == 2,
+        guard let proof = node.swiftTestingRuntimeArguments, proof.version == 3,
               proof.conformanceInventoryComplete == true,
+              proof.authenticationFailures?.isEmpty != false,
               let types = proof.elementTypes, Set(types.keys) == Set(proof.providers),
               proof.typesAuthenticated == true, !proof.providers.isEmpty,
               node.swiftTestingDeferredProviderCount == proof.providers.count else { return false }
         if let elements = proof.enumElements, !Set(elements.keys).isSubset(of: Set(proof.providers)) { return false }
+        let scalarIDs = Set(proof.scalarElements?.keys.map { $0 } ?? [])
+        let enumIDs = Set(proof.enumElements?.keys.map { $0 } ?? [])
+        guard scalarIDs.isDisjoint(with: enumIDs), scalarIDs.union(enumIDs) == Set(proof.providers) else { return false }
         return proof.providers.allSatisfy { id in
             if let element = proof.enumElements?[id] {
                 return types[id] == element.type && SwiftTestingArgumentEnums.provider(id, element: element, in: graph)
             }
-            guard let type = types[id], nativeArgumentScalars.contains(type) else { return false }
+            guard let type = types[id], let element = proof.scalarElements?[id], element.type == type,
+                  SwiftTestingArgumentProtocols.verified(element, in: graph) else { return false }
             guard let provider = graph.functions[id], let refs = provider.compilerReferences else { return false }
             return provider.hasModeledDiscoveryInstructions == true && provider.mayDestroyValue == false &&
                 provider.stateAccesses == [] && provider.dynamicDeclarations.isEmpty &&
