@@ -40,7 +40,8 @@ import Testing
         #expect(node.dependencies == ["callback"])
         #expect(node.dynamicDeclarations == ["Example.helper"])
         #expect(node.uncertainties == ["Dynamic dispatch: class_method Example.helper", "Indirect function invocation", "Global state access", "Shared state access"])
-        #expect(parsed.dispatchTargets == ["Example.helper": ["helper"]])
+        #expect(parsed.dispatchTargets == ["Example.helper": ["helper"],
+            SILModule.argumentInventoryPrefix + "Tests": ["version:1"]])
     }
 }
 

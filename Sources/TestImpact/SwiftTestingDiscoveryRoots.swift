@@ -79,13 +79,42 @@ enum SwiftTestingDiscoveryRoots {
                   protocols.contains(owner) else { continue }
             targets.formUnion(symbols)
         }
-        let names = SILOwnership.demangledNames(producers.union(targets).union(argumentProviders).sorted(), compiler: compiler)
-        let scalarArray = try! NSRegularExpression(pattern: #"^closure #\d+ @Sendable \(\) async(?: throws)? -> \[Swift\.(?:Bool|U?Int(?:8|16|32|64)?|Float|Double|String)\] in "#)
+        let argumentReferences = Set(argumentProviders.flatMap { graph.functions[$0]?.compilerReferences ?? [] })
+            .subtracting(SwiftTestingDiscoveryEffects.metadataCallees)
+        let names = SILOwnership.demangledNames(producers.union(targets).union(argumentProviders).union(argumentReferences).sorted(), compiler: compiler)
+        let scalarArray = try! NSRegularExpression(pattern: #"^closure #\d+ @Sendable \(\) async(?: throws)? -> \[Swift\.(Bool|U?Int(?:8|16|32|64)?|Float|Double|String)\] in "#)
+        let nominalArray = try! NSRegularExpression(pattern: #"^closure #\d+ @Sendable \(\) async(?: throws)? -> \[([A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)+)\] in "#)
+        let capturedModules = Set(graph.functions.values.flatMap { $0.captureModules ?? [] })
+        let completeConformances = !capturedModules.isEmpty && capturedModules.allSatisfy {
+            tables[SILModule.argumentInventoryPrefix + $0] == ["version:1"]
+        }
         for (id, node) in graph.functions where node.swiftTestingRuntimeArguments != nil {
-            graph.functions[id]?.swiftTestingRuntimeArguments?.typesAuthenticated =
-                node.swiftTestingRuntimeArguments?.providers.allSatisfy {
-                    names[$0].map { Pattern.groups(scalarArray, in: $0) != nil } ?? false
-                } == true
+            var enums: [String: SwiftTestingArgumentEnums.Element] = [:]
+            var elementTypes: [String: String] = [:]
+            let authenticated = node.swiftTestingRuntimeArguments?.providers.allSatisfy { symbol in
+                guard let name = names[symbol] else { return false }
+                if let scalar = Pattern.groups(scalarArray, in: name)?.first {
+                    elementTypes[symbol] = "Swift." + scalar
+                    return completeConformances && !tables.contains { key, _ in
+                        guard key.hasPrefix(SILModule.argumentConformancePrefix) else { return false }
+                        let parts = key.dropFirst(SILModule.argumentConformancePrefix.count).split(separator: ":", maxSplits: 1)
+                        guard parts.count == 2, capturedModules.contains(String(parts[0])), parts[0] != "Swift" else { return false }
+                        return parts[1] == scalar || parts[1] == "Swift." + scalar
+                    }
+                }
+                guard let type = Pattern.groups(nominalArray, in: name)?.first,
+                      let provider = graph.functions[symbol],
+                      let element = SwiftTestingArgumentEnums.element(type: type, module: provider.module,
+                          provider: provider, graph: graph, tables: tables, names: names) else { return false }
+                enums[symbol] = element
+                elementTypes[symbol] = type
+                return true
+            } == true
+            graph.functions[id]?.swiftTestingRuntimeArguments?.typesAuthenticated = authenticated && completeConformances
+            graph.functions[id]?.swiftTestingRuntimeArguments?.conformanceInventoryComplete = completeConformances
+            graph.functions[id]?.swiftTestingRuntimeArguments?.elementTypes = elementTypes
+            graph.functions[id]?.swiftTestingRuntimeArguments?.version = 2
+            graph.functions[id]?.swiftTestingRuntimeArguments?.enumElements = enums.isEmpty ? nil : enums
         }
         let prefixes = protocols.map { "protocol witness for Testing." + $0 + "." }
         var witnesses: [String: Set<String>] = [:]
