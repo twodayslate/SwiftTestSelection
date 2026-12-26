@@ -209,49 +209,15 @@ struct LiteralInputReview {
         var decision = LiteralInputDecision(path: path, status: "unproven", reason: "", kind: rule.kind,
             consumers: [], sourceDigest: policy.sourceDigest)
         do {
-            guard review.source.hasAuditedCallerInputs, review.source.unverifiedScopedProcesses.isEmpty,
-                  current.targets.filter({ $0.sourceFiles.contains(path) }).count == 1,
-                  current.modules[target.name] == String(unit.key.prefix { $0 != ":" }),
-                  let file = current.sources[unit.qualifiedSourcePath], let prior = review.source.base[unit.qualifiedSourcePath],
-                  prior.diagnostics.isEmpty, prior.units.map(\.key) == file.units.map(\.key),
-                  prior.units.filter({ $0.key == unit.key }).count == 1 else {
-                throw ImpactError("Incomplete source ownership for the changed declaration")
-            }
-            let files = try TestFileInputReview(current: current, source: review.source, baseRevision: review.baseRevision,
-                buildFailure: review.buildFailure).verifiedFiles(literalSource: path)
-            guard let before = try files.base.sourceTree(), let after = try files.head.sourceTree(),
-                  [before,after].contains(where: { ReviewedLiteralInputs.digest($0.regularBlobs) == policy.sourceDigest })
-            else { throw ImpactError("The reviewed source, launch and build inventory has changed") }
-            let tree = try files.tree(path)
-            let token = try LiteralSyntax.changedToken(files.tree(path, historical: true), tree)
-            let line = token.startLocation(converter: SourceLocationConverter(fileName: path, tree: tree)).line
-            guard (unit.region.startLine...unit.region.endLine).contains(line) else {
-                throw ImpactError("Literal is outside the compiled declaration")
-            }
+            try verifyOwnership(unit: unit, target: target)
+            let (tree, token) = try verifiedLiteral(unit: unit, digest: policy.sourceDigest)
             let inventory = Set(current.tests)
             let paths = review.index.paths(to: review.affected)
             let callers = inventory.filter { paths.path(from: review.graph.tests[$0] ?? []) != nil }
             var readers = Set<String>(), guardedEdges = [String: Set<String>]()
             switch rule.kind {
             case .testDiagnostic, .scopeDiagnostic:
-                guard target.isTest, unit.kind == "function",
-                      let module = current.modules[target.name], let artifact = current.buildArtifact,
-                      let macros = artifact.macroDeclarations, macros.matches(artifact),
-                      let names = macros.unmodeledNames(module: module, source: file),
-                      macros.namesByModule[module]?.contains("expect") == true, !names.contains("expect"),
-                      file.ordinaryMacroImports?.contains("Testing") == true,
-                      let function = LiteralSyntax.diagnostic(token) else {
-                    throw ImpactError("Expected a standalone Swift Testing diagnostic")
-                }
-                if rule.kind == .testDiagnostic {
-                    readers.insert(try LiteralSyntax.entry(function, target: target.name, inventory: inventory))
-                } else {
-                    guard function.name.text == rule.member,
-                          function.enclosing(StructDeclSyntax.self)?.inheritanceClause?.inheritedTypes.contains(where: {
-                              $0.type.trimmedDescription == "TestScoping"
-                          }) == true else { throw ImpactError("Missing reviewed scope implementation") }
-                    readers = inventory.filter { $0.hasPrefix(target.name + "/") }
-                }
+                readers = try diagnosticReaders(rule, target: target, unit: unit, token: token, inventory: inventory)
             case .privateCounter:
                 guard target.isTest, unit.kind == "storedInitializer" else { throw ImpactError("Expected a stored test initializer") }
                 readers = try LiteralSyntax.constructors(token, tree: tree, rule: rule, inventory: inventory)
@@ -272,6 +238,59 @@ struct LiteralInputReview {
             decision.reason = String(describing: error)
             return Result(decision: decision)
         }
+    }
+
+    private func verifyOwnership(unit: SourceUnit, target: XcodeTarget) throws {
+        let path = unit.region.path
+        guard review.source.hasAuditedCallerInputs, review.source.unverifiedScopedProcesses.isEmpty,
+              review.current.targets.filter({ $0.sourceFiles.contains(path) }).count == 1,
+              review.current.modules[target.name] == String(unit.key.prefix { $0 != ":" }),
+              let file = review.current.sources[unit.qualifiedSourcePath], let prior = review.source.base[unit.qualifiedSourcePath],
+              prior.diagnostics.isEmpty, prior.units.map(\.key) == file.units.map(\.key),
+              prior.units.filter({ $0.key == unit.key }).count == 1 else {
+            throw ImpactError("Incomplete source ownership for the changed declaration")
+        }
+    }
+
+    private func verifiedLiteral(unit: SourceUnit, digest: String) throws -> (SourceFileSyntax, TokenSyntax) {
+        let path = unit.region.path
+        let files = try TestFileInputReview(current: review.current, source: review.source, baseRevision: review.baseRevision,
+            buildFailure: review.buildFailure).verifiedFiles(literalSource: path)
+        guard let before = try files.base.sourceTree(), let after = try files.head.sourceTree(),
+              [before,after].contains(where: { ReviewedLiteralInputs.digest($0.regularBlobs) == digest })
+        else { throw ImpactError("The reviewed source, launch and build inventory has changed") }
+        let tree = try files.tree(path)
+        let token = try LiteralSyntax.changedToken(files.tree(path, historical: true), tree)
+        let line = token.startLocation(converter: SourceLocationConverter(fileName: path, tree: tree)).line
+        guard (unit.region.startLine...unit.region.endLine).contains(line) else {
+            throw ImpactError("Literal is outside the compiled declaration")
+        }
+        return (tree, token)
+    }
+
+    private func diagnosticReaders(_ rule: ReviewedLiteralInputs.Rule, target: XcodeTarget, unit: SourceUnit,
+                                   token: TokenSyntax, inventory: Set<String>) throws -> Set<String> {
+        var readers = Set<String>()
+        guard target.isTest, unit.kind == "function",
+              let file = review.current.sources[unit.qualifiedSourcePath],
+              let module = review.current.modules[target.name], let artifact = review.current.buildArtifact,
+              let macros = artifact.macroDeclarations, macros.matches(artifact),
+              let names = macros.unmodeledNames(module: module, source: file),
+              macros.namesByModule[module]?.contains("expect") == true, !names.contains("expect"),
+              file.ordinaryMacroImports?.contains("Testing") == true,
+              let function = LiteralSyntax.diagnostic(token) else {
+            throw ImpactError("Expected a standalone Swift Testing diagnostic")
+        }
+        if rule.kind == .testDiagnostic {
+            readers.insert(try LiteralSyntax.entry(function, target: target.name, inventory: inventory))
+        } else {
+            guard function.name.text == rule.member,
+                  function.enclosing(StructDeclSyntax.self)?.inheritanceClause?.inheritedTypes.contains(where: {
+                      $0.type.trimmedDescription == "TestScoping"
+                  }) == true else { throw ImpactError("Missing reviewed scope implementation") }
+            readers = inventory.filter { $0.hasPrefix(target.name + "/") }
+        }
+        return readers
     }
 
     private func fixture(_ rule: ReviewedLiteralInputs.Rule, token: TokenSyntax, inventory: Set<String>) throws

@@ -172,32 +172,56 @@ private func captureBoundaryFixture(root: URL, storedInitializer: Bool, scopedTe
                  current: current, changes: changes, source: source)
 }
 
+// Keep each group in its own frame. In particular the indexed-actor checks
+// enter the selector without the graphs and reports for later Git mutations
+// still on the Swift Testing worker's stack.
 private func verifyCompiledBoundaryFixture(_ fixture: CompiledBoundaryFixture, scopedTesting: Bool,
                                            actorIsolated: Bool) throws {
-    let root = fixture.root, files = fixture.files, base = fixture.base, head = fixture.head
-    let platform = fixture.platform, changes = fixture.changes, source = fixture.source
-    var current = fixture.current
-    let graph = try #require(current.dependencies), artifact = try #require(current.buildArtifact)
-    let policy = try #require(current.mappings)
-    func git(_ args: [String]) throws -> String { try CommandRunner.run("git", args, at: root).text.trimmingCharacters(in: .whitespacesAndNewlines) }
-    func select(_ candidate: XcodeTestGraph, _ old: XcodeHeadOnlySources = source, revision: String? = nil) -> ImpactReport {
-        XcodeHeadOnlySelector.select(current: candidate, source: old, changes: changes, baseRevision: revision ?? base)
-    }
-    let narrowed = select(current)
-    #expect(narrowed.selectedTests == [current.tests[1]], "\(narrowed.diagnostics)")
-    #expect(narrowed.runtimeBoundaryDecisions?.first?.status == "validated")
-    #expect(narrowed.runtimeBoundaryDecisions?.first?.boundedUncertaintyTests == [current.tests[0]])
+    let expected = fixture.verifyNarrowing()
     if actorIsolated {
-        try verifyActorBoundaryCounterexamples(current: current, source: source, changes: changes,
-            base: base, scopedTesting: scopedTesting)
+        try verifyActorBoundaryCounterexamples(current: fixture.current, source: fixture.source,
+            changes: fixture.changes, base: fixture.base, scopedTesting: scopedTesting)
     }
-    let unchangedSource = try XcodeHeadOnlySources.read(current: current, changes: [], base: head, root: root,
-        mappingPath: ".swift-test-selection.json")
-    let unchanged = XcodeHeadOnlySelector.select(current: current, source: unchangedSource, changes: [], baseRevision: head)
-    #expect(unchanged.selectedTests.isEmpty)
-    #expect(unchanged.diagnostics.isEmpty, "\(unchanged.diagnostics)")
-    #expect(unchanged.runtimeBoundaryDecisions?.isEmpty != false)
+    try fixture.verifyUnchangedComparison()
     if scopedTesting {
+        try fixture.verifyScopedFailures()
+        try fixture.verifyHostedEntryChange()
+    }
+    try fixture.verifyOverlay(expected)
+    let documented = try fixture.verifyDocumentation(expected)
+    try fixture.verifyComments(documented, expected)
+    try fixture.verifyEvidenceFailures()
+    try fixture.verifyScopedBuildInput()
+}
+
+private extension CompiledBoundaryFixture {
+    func git(_ args: [String]) throws -> String {
+        try CommandRunner.run("git", args, at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func select(_ candidate: XcodeTestGraph, _ old: XcodeHeadOnlySources? = nil, revision: String? = nil) -> ImpactReport {
+        XcodeHeadOnlySelector.select(current: candidate, source: old ?? source, changes: changes, baseRevision: revision ?? base)
+    }
+
+    func verifyNarrowing() -> [String] {
+        let narrowed = select(current)
+        #expect(narrowed.selectedTests == [current.tests[1]], "\(narrowed.diagnostics)")
+        #expect(narrowed.runtimeBoundaryDecisions?.first?.status == "validated")
+        #expect(narrowed.runtimeBoundaryDecisions?.first?.boundedUncertaintyTests == [current.tests[0]])
+        return narrowed.selectedTests
+    }
+
+    func verifyUnchangedComparison() throws {
+        let unchangedSource = try XcodeHeadOnlySources.read(current: current, changes: [], base: head, root: root,
+            mappingPath: ".swift-test-selection.json")
+        let unchanged = XcodeHeadOnlySelector.select(current: current, source: unchangedSource, changes: [], baseRevision: head)
+        #expect(unchanged.selectedTests.isEmpty)
+        #expect(unchanged.diagnostics.isEmpty, "\(unchanged.diagnostics)")
+        #expect(unchanged.runtimeBoundaryDecisions?.isEmpty != false)
+    }
+
+    func verifyScopedFailures() throws {
+        let artifact = try #require(current.buildArtifact)
         for failure in ["missing-linked", "old-linked", "extra-eager", "missing-entry", "other-diagnostic", "missing-role", "wrong-role", "hosted", "missing-macro", "stale-macro", "foreign-macro", "missing-plugin", "shadowed-macro"] {
             var candidate = current
             switch failure {
@@ -223,11 +247,14 @@ private func verifyCompiledBoundaryFixture(_ fixture: CompiledBoundaryFixture, s
             #expect(report.selectedTests.contains(current.tests[0]), "\(failure): \(report.diagnostics)")
             #expect(report.runtimeBoundaryDecisions?.first?.status == "unproven", "\(failure)")
         }
+    }
+
+    func verifyHostedEntryChange() throws {
         // An entry-only edit in another process needs the same closed boundary;
         // purity of the Core trait is neither assumed nor required.
         var entry = current
         let path = root.appendingPathComponent("Hosted.swift")
-        let changedTest = files["Hosted"]!.replacingOccurrences(of: "XCTAssertFalse(label().isEmpty)",
+        let changedTest = try #require(files["Hosted"]).replacingOccurrences(of: "XCTAssertFalse(label().isEmpty)",
             with: "XCTAssertFalse(label().isEmpty, \"updated\")")
         try Data(changedTest.utf8).write(to: path)
         _ = try git(["add", "Hosted.swift"])
@@ -251,101 +278,120 @@ private func verifyCompiledBoundaryFixture(_ fixture: CompiledBoundaryFixture, s
         // Restore the Git fixture for the existing historical-input controls.
         _ = try git(["reset", "--hard", head])
     }
-    var overlay = policy
-    overlay.helperOwnershipRules = [.init(target: "UI", source: "Fixture.swift", declaration: "Fixture.check",
-        callers: ["UI/Fixture/testSource()"], sharedState: [], excluding: ["UI/Fixture/testOther()"], rationale: "Independent UI fixture")]
-    var candidate = current
-    candidate.mappings = overlay
-    let reviewed = try XcodeHeadOnlySources.read(current: candidate, changes: changes, base: base, root: root,
-        mappingPath: ".swift-test-selection.json", reviewPolicy: overlay)
-    #expect(reviewed.runtimeBoundaryEvidence?.archiveFailure != nil)
-    #expect(select(candidate, reviewed).selectedTests == narrowed.selectedTests)
-    #expect(select(candidate, reviewed).runtimeBoundaryDecisions?.first?.status == "validated")
-    // The same captured code plus authenticated documentation must compose with
-    // a closed boundary, including a scope that only sees the App change.
-    try Data("Documentation only\n".utf8).write(to: root.appendingPathComponent("AGENTS.md"))
-    _ = try git(["add", "AGENTS.md"])
-    _ = try git(["-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-qm", "docs"])
-    var documented = current
-    documented.buildArtifact?.revision = try git(["rev-parse", "HEAD"])
-    documented.buildArtifact?.headOnlyBuildEvidence?.documentation = ["AGENTS.md"]
-    let withDocs = try GitChanges.readComparison(base: base, head: documented.buildArtifact!.revision, at: root)
-    let docsSource = try XcodeHeadOnlySources.read(current: documented, changes: withDocs, base: base, root: root, mappingPath: ".swift-test-selection.json")
-    let mixed = XcodeHeadOnlySelector.select(current: documented, source: docsSource, changes: withDocs, baseRevision: base, documentation: ["AGENTS.md"])
-    #expect(mixed.ignoredChanges == ["AGENTS.md"])
-    #expect(mixed.selectedTests == narrowed.selectedTests)
-    #expect(mixed.runtimeBoundaryDecisions?.first?.status == "validated")
-    #expect(select(documented, docsSource).selectedTests == narrowed.selectedTests)
-    for condition in ["build-input", "uncertain-build", "changed-policy", "missing-policy", "stale-head"] {
-        var candidate = documented
-        switch condition {
-        case "build-input": candidate.buildArtifact?.headOnlyBuildEvidence?.documentation = []
-        case "uncertain-build": candidate.buildArtifact?.headOnlyBuildEvidence?.uncertainty = "Unknown build task"
-        case "changed-policy": candidate.mappings?.ignoredDocumentation = ["AGENTS.md"]
-        case "missing-policy": candidate.mappings?.ignoredDocumentation = nil
-        case "stale-head": candidate.buildArtifact?.revision = head
-        default: break
+
+    func verifyOverlay(_ expected: [String]) throws {
+        let policy = try #require(current.mappings)
+        var overlay = policy
+        overlay.helperOwnershipRules = [.init(target: "UI", source: "Fixture.swift", declaration: "Fixture.check",
+            callers: ["UI/Fixture/testSource()"], sharedState: [], excluding: ["UI/Fixture/testOther()"], rationale: "Independent UI fixture")]
+        var candidate = current
+        candidate.mappings = overlay
+        let reviewed = try XcodeHeadOnlySources.read(current: candidate, changes: changes, base: base, root: root,
+            mappingPath: ".swift-test-selection.json", reviewPolicy: overlay)
+        #expect(reviewed.runtimeBoundaryEvidence?.archiveFailure != nil)
+        #expect(select(candidate, reviewed).selectedTests == expected)
+        #expect(select(candidate, reviewed).runtimeBoundaryDecisions?.first?.status == "validated")
+    }
+
+    func verifyDocumentation(_ expected: [String]) throws -> XcodeTestGraph {
+        // The same captured code plus authenticated documentation must compose with
+        // a closed boundary, including a scope that only sees the App change.
+        try Data("Documentation only\n".utf8).write(to: root.appendingPathComponent("AGENTS.md"))
+        _ = try git(["add", "AGENTS.md"])
+        _ = try git(["-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-qm", "docs"])
+        var documented = current
+        documented.buildArtifact?.revision = try git(["rev-parse", "HEAD"])
+        documented.buildArtifact?.headOnlyBuildEvidence?.documentation = ["AGENTS.md"]
+        let withDocs = try GitChanges.readComparison(base: base, head: documented.buildArtifact!.revision, at: root)
+        let docsSource = try XcodeHeadOnlySources.read(current: documented, changes: withDocs, base: base, root: root, mappingPath: ".swift-test-selection.json")
+        let mixed = XcodeHeadOnlySelector.select(current: documented, source: docsSource, changes: withDocs, baseRevision: base, documentation: ["AGENTS.md"])
+        #expect(mixed.ignoredChanges == ["AGENTS.md"])
+        #expect(mixed.selectedTests == expected)
+        #expect(mixed.runtimeBoundaryDecisions?.first?.status == "validated")
+        #expect(select(documented, docsSource).selectedTests == expected)
+        for condition in ["build-input", "uncertain-build", "changed-policy", "missing-policy", "stale-head"] {
+            var candidate = documented
+            switch condition {
+            case "build-input": candidate.buildArtifact?.headOnlyBuildEvidence?.documentation = []
+            case "uncertain-build": candidate.buildArtifact?.headOnlyBuildEvidence?.uncertainty = "Unknown build task"
+            case "changed-policy": candidate.mappings?.ignoredDocumentation = ["AGENTS.md"]
+            case "missing-policy": candidate.mappings?.ignoredDocumentation = nil
+            case "stale-head": candidate.buildArtifact?.revision = head
+            default: break
+            }
+            #expect(select(candidate, docsSource).selectedTests.contains(current.tests[0]), "\(condition)")
         }
-        #expect(select(candidate, docsSource).selectedTests.contains(current.tests[0]), "\(condition)")
+        return documented
     }
-    // A trailing comment changes bytes without changing native syntax or any
-    // semantic source location. String literals and caller location shifts do.
-    for suffix in [" // trailing comment", "\n// another comment"] {
-        let text = files["Core"]! + suffix
-        try Data(text.utf8).write(to: root.appendingPathComponent("Core.swift"))
-        _ = try git(["add", "Core.swift"])
-        _ = try git(["-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-qm", "comment"])
-        var candidate = documented
-        candidate.buildArtifact?.revision = try git(["rev-parse", "HEAD"])
-        candidate.sources["Core:Core.swift"] = .parse(text, path: "Core.swift", module: "Core")
-        let full = try GitChanges.readComparison(base: base, head: candidate.buildArtifact!.revision, at: root)
-        let old = try XcodeHeadOnlySources.read(current: candidate, changes: full, base: base, root: root, mappingPath: ".swift-test-selection.json")
-        let report = XcodeHeadOnlySelector.select(current: candidate, source: old, changes: full, baseRevision: base, documentation: ["AGENTS.md"])
-        #expect(report.selectedTests == narrowed.selectedTests, "\(report.diagnostics)")
-        #expect(report.runtimeBoundaryDecisions?.first?.status == "validated")
-    }
-    for failure in ["build", "inputs", "base", "source", "byte-identity", "contract", "host", "edge", "imports", "unowned", "unowned-bytes", "unowned-syntax", "unowned-parser", "lifecycle", "macro", "body", "generated"] {
-        var candidate = current, old = source
-        switch failure {
-        case "build": candidate.buildArtifact?.headOnlyBuildEvidence = nil
-        case "inputs": candidate.buildArtifact?.helperBindingBuild?.inputFiles = [:]
-        case "base": old.runtimeBoundaryEvidence = nil
-        case "source": old.base.removeValue(forKey: "Core:Core.swift")
-        case "byte-identity": candidate.sources["Core:Core.swift"]?.sourceBlobIDs = nil
-        case "contract": old.mappings?.testRuntimeBoundaries?[0].rationale += "changed"
-        case "host": candidate.runtimeInventory?.hosts["CoreTests"]?.insert("App")
-        case "edge":
-            let caller = try #require(graph.tests[current.tests[0]]?.first)
-            let app = try #require(graph.functions.values.first { $0.module == "App" && $0.name == "label()" })
-            candidate.dependencies?.functions[caller]?.dependencies.insert(app.id)
-            candidate.dependencies?.functions[caller]?.compilerReferences = [app.id]
-        case "imports": candidate.runtimeInventory?.imports["Core"] = ["App"]
-        case "unowned": old.unownedBaseSources["Deleted.swift"] = .parse("func hidden() {}", path: "Deleted.swift", module: "")
-        case "unowned-bytes": old.unownedBaseSources["Maintenance.swift"]?.sourceBlobIDs = nil
-        case "unowned-syntax": old.unownedBaseSources["Maintenance.swift"] = .parse("func {", path: "Maintenance.swift", module: "")
-        case "unowned-parser": old.unownedBaseSources["Maintenance.swift"]?.parserVersion = -1
-        case "lifecycle": candidate.dependencies?.testDiagnostics[current.tests[0]] = ["Missing inherited setup"]
-        case "macro": candidate.sources["Core:Core.swift"]?.helperDeclarationsComplete = false
-        case "body": candidate.sources["Core:Core.swift"]?.units[1].fingerprint += "changed body"
-        case "generated": candidate.unsupportedSourceInputs = ["Core": ["Unowned generated source"]]
-        default: break
+
+    func verifyComments(_ documented: XcodeTestGraph, _ expected: [String]) throws {
+        // A trailing comment changes bytes without changing native syntax or any
+        // semantic source location. String literals and caller location shifts do.
+        for suffix in [" // trailing comment", "\n// another comment"] {
+            let text = try #require(files["Core"]) + suffix
+            try Data(text.utf8).write(to: root.appendingPathComponent("Core.swift"))
+            _ = try git(["add", "Core.swift"])
+            _ = try git(["-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-qm", "comment"])
+            var candidate = documented
+            candidate.buildArtifact?.revision = try git(["rev-parse", "HEAD"])
+            candidate.sources["Core:Core.swift"] = .parse(text, path: "Core.swift", module: "Core")
+            let full = try GitChanges.readComparison(base: base, head: candidate.buildArtifact!.revision, at: root)
+            let old = try XcodeHeadOnlySources.read(current: candidate, changes: full, base: base, root: root, mappingPath: ".swift-test-selection.json")
+            let report = XcodeHeadOnlySelector.select(current: candidate, source: old, changes: full, baseRevision: base, documentation: ["AGENTS.md"])
+            #expect(report.selectedTests == expected, "\(report.diagnostics)")
+            #expect(report.runtimeBoundaryDecisions?.first?.status == "validated")
         }
-        let report = select(candidate, old)
-        #expect(report.selectedTests.contains(current.tests[0]), "\(failure): \(report.diagnostics)")
-        #expect(report.runtimeBoundaryDecisions?.first?.status == "unproven", "\(failure)")
     }
-    #expect(select(current, revision: "stale-base").runtimeBoundaryDecisions?.first?.status == "unproven")
-    // Scope filtering must never conceal a changed build input in the full diff.
-    try Data("changed host".utf8).write(to: root.appendingPathComponent("Config.xcconfig"))
-    _ = try git(["add", "Config.xcconfig"])
-    _ = try git(["-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-qm", "config"])
-    current.buildArtifact?.revision = try git(["rev-parse", "HEAD"])
-    current.buildArtifact?.headOnlyBuildEvidence?.documentation = ["AGENTS.md"]
-    let scopedSource = try XcodeHeadOnlySources.read(current: current, changes: changes, base: base, root: root, mappingPath: ".swift-test-selection.json")
-    #expect(scopedSource.runtimeBoundaryEvidence?.failure != nil)
-    let scoped = select(current, scopedSource)
-    #expect(scoped.selectedTests.contains(current.tests[0]))
-    #expect(scoped.runtimeBoundaryDecisions?.first?.failures?.first?.contains("Config.xcconfig") == true)
+
+    func verifyEvidenceFailures() throws {
+        let graph = try #require(current.dependencies)
+        for failure in ["build", "inputs", "base", "source", "byte-identity", "contract", "host", "edge", "imports", "unowned", "unowned-bytes", "unowned-syntax", "unowned-parser", "lifecycle", "macro", "body", "generated"] {
+            var candidate = current, old = source
+            switch failure {
+            case "build": candidate.buildArtifact?.headOnlyBuildEvidence = nil
+            case "inputs": candidate.buildArtifact?.helperBindingBuild?.inputFiles = [:]
+            case "base": old.runtimeBoundaryEvidence = nil
+            case "source": old.base.removeValue(forKey: "Core:Core.swift")
+            case "byte-identity": candidate.sources["Core:Core.swift"]?.sourceBlobIDs = nil
+            case "contract": old.mappings?.testRuntimeBoundaries?[0].rationale += "changed"
+            case "host": candidate.runtimeInventory?.hosts["CoreTests"]?.insert("App")
+            case "edge":
+                let caller = try #require(graph.tests[current.tests[0]]?.first)
+                let app = try #require(graph.functions.values.first { $0.module == "App" && $0.name == "label()" })
+                candidate.dependencies?.functions[caller]?.dependencies.insert(app.id)
+                candidate.dependencies?.functions[caller]?.compilerReferences = [app.id]
+            case "imports": candidate.runtimeInventory?.imports["Core"] = ["App"]
+            case "unowned": old.unownedBaseSources["Deleted.swift"] = .parse("func hidden() {}", path: "Deleted.swift", module: "")
+            case "unowned-bytes": old.unownedBaseSources["Maintenance.swift"]?.sourceBlobIDs = nil
+            case "unowned-syntax": old.unownedBaseSources["Maintenance.swift"] = .parse("func {", path: "Maintenance.swift", module: "")
+            case "unowned-parser": old.unownedBaseSources["Maintenance.swift"]?.parserVersion = -1
+            case "lifecycle": candidate.dependencies?.testDiagnostics[current.tests[0]] = ["Missing inherited setup"]
+            case "macro": candidate.sources["Core:Core.swift"]?.helperDeclarationsComplete = false
+            case "body": candidate.sources["Core:Core.swift"]?.units[1].fingerprint += "changed body"
+            case "generated": candidate.unsupportedSourceInputs = ["Core": ["Unowned generated source"]]
+            default: break
+            }
+            let report = select(candidate, old)
+            #expect(report.selectedTests.contains(current.tests[0]), "\(failure): \(report.diagnostics)")
+            #expect(report.runtimeBoundaryDecisions?.first?.status == "unproven", "\(failure)")
+        }
+        #expect(select(current, revision: "stale-base").runtimeBoundaryDecisions?.first?.status == "unproven")
+    }
+
+    func verifyScopedBuildInput() throws {
+        var current = self.current
+        // Scope filtering must never conceal a changed build input in the full diff.
+        try Data("changed host".utf8).write(to: root.appendingPathComponent("Config.xcconfig"))
+        _ = try git(["add", "Config.xcconfig"])
+        _ = try git(["-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "-qm", "config"])
+        current.buildArtifact?.revision = try git(["rev-parse", "HEAD"])
+        current.buildArtifact?.headOnlyBuildEvidence?.documentation = ["AGENTS.md"]
+        let scopedSource = try XcodeHeadOnlySources.read(current: current, changes: changes, base: base, root: root, mappingPath: ".swift-test-selection.json")
+        #expect(scopedSource.runtimeBoundaryEvidence?.failure != nil)
+        let scoped = select(current, scopedSource)
+        #expect(scoped.selectedTests.contains(current.tests[0]))
+        #expect(scoped.runtimeBoundaryDecisions?.first?.failures?.first?.contains("Config.xcconfig") == true)
+    }
 }
 
 private func verifyUncompiledBoundaryCounterexamples(_ fixture: CompiledBoundaryFixture) throws {
