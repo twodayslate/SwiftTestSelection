@@ -102,7 +102,7 @@ struct LaunchEnvironmentReview {
         return result
     }
 
-    private func binding(_ rule: LaunchEnvironmentRule) throws -> (TestingReviewFiles, String) {
+    func binding(_ rule: LaunchEnvironmentRule) throws -> (TestingReviewFiles, String) {
         if let failure = source.reviewFailure ?? buildFailure { throw ImpactError(failure) }
         guard current.mappings?.launchEnvironmentRules == source.mappings?.launchEnvironmentRules else {
             throw ImpactError("Launch environment policy differs between review revisions")

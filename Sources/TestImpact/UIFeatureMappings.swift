@@ -61,12 +61,13 @@ public struct UIFeatureMappings: Codable, Sendable {
         case helperFormattingContracts, fixtureStates, testRuntimeBoundaries, fixtures, features
         case swiftTestingDiscoveryRules, swiftTestingScopeRules
         case launchEnvironmentRules
-        case testFileInputs
+        case testFileInputs, literalInputs
         case ownershipEntries = "helperOwnershipRules"
     }
     public var swiftTestingDiscoveryRules: [SwiftTestingDiscoveryRule]? = nil
     public var swiftTestingScopeRules: [SwiftTestingScopeRule]? = nil
     public var launchEnvironmentRules: [LaunchEnvironmentRule]? = nil
+    public var literalInputs: ReviewedLiteralInputs? = nil
     public var testFileInputs: [TestFileInput]? = nil
     private var ownershipEntries: [HelperOwnershipRuleEntry]?
     public var helperOwnershipRules: [HelperOwnershipRule]? {
@@ -89,6 +90,7 @@ public struct UIFeatureMappings: Codable, Sendable {
         try validateTestingEffects()
         try validateLaunchEnvironmentRules()
         try validateTestFileInputs()
+        try literalInputs?.validate(in: self)
         for pattern in ignoredDocumentation ?? [] {
             guard !pattern.hasPrefix("/"), pattern.hasSuffix(".md"),
                   !pattern.split(separator: "/").contains("..") else {

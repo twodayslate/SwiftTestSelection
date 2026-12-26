@@ -121,7 +121,7 @@ struct TestFileInputReview {
         return result
     }
 
-    private func verifiedFiles() throws -> TestingReviewFiles {
+    func verifiedFiles(literalSource: String? = nil) throws -> TestingReviewFiles {
         if let failure = source.reviewFailure ?? buildFailure { throw ImpactError(failure) }
         guard let files = source.reviewFiles, let head = current.mappings, let base = source.mappings else {
             throw ImpactError("Missing captured Git comparison or reference policies")
@@ -155,10 +155,18 @@ struct TestFileInputReview {
         let documentation = HeadOnlyRuntimeSourceEvidence.reviewedDocumentation(captured: build.documentation, current: head, historical: base,
             owned: Set(current.targets.flatMap(\.sourceFiles)))
         let paths = files.evidence.changedPaths.subtracting(documentation)
-        let contracts = head.testFileInputs ?? []
-        guard !paths.isEmpty, paths.isSubset(of: Set(contracts.filter { input in
-            base.testFileInputs?.filter({ $0.path == input.path }) == [input]
-        }.map(\.path))) else { throw ImpactError("The complete comparison contains code, configuration, policy or unregistered reference changes") }
+        if let literalSource {
+            guard paths == [literalSource], literalSource.hasSuffix(".swift"),
+                  let policy = head.literalInputs, base.literalInputs == policy,
+                  files.evidence.ownershipValidationFailure(ignoringDocumentation: documentation) == nil else {
+                throw ImpactError("Expected one reviewed Swift input across the complete comparison")
+            }
+        } else {
+            let contracts = head.testFileInputs ?? []
+            guard !paths.isEmpty, paths.isSubset(of: Set(contracts.filter { input in
+                base.testFileInputs?.filter({ $0.path == input.path }) == [input]
+            }.map(\.path))) else { throw ImpactError("The complete comparison contains code, configuration, policy or unregistered reference changes") }
+        }
         if let failure = build.resourceValidationFailure(for: paths) { throw ImpactError(failure) }
         guard let before = try files.base.sourceTree(), let after = try files.head.sourceTree() else { throw ImpactError("Missing source trees") }
         guard paths.allSatisfy({ before.regularBlobs[$0] != nil && after.regularBlobs[$0] != nil }) else {
@@ -175,8 +183,10 @@ struct TestFileInputReview {
         for (key, file) in current.sources {
             guard file.parserVersion == SwiftSourceSnapshot.currentParserVersion,
                   let id = file.sourceIdentity(storedAs: key), file.diagnostics.isEmpty,
-                  let blob = before.regularBlobs[id.path], after.regularBlobs[id.path] == blob,
-                  file.sourceBlobIDs?.contains(blob) == true else { throw ImpactError("Changed or unauthenticated compiled source " + key) }
+                  let blob = after.regularBlobs[id.path], let prior = before.regularBlobs[id.path],
+                  file.sourceBlobIDs?.contains(blob) == true,
+                  prior == blob || (id.path == literalSource && source.base[key]?.sourceBlobIDs?.contains(prior) == true)
+            else { throw ImpactError("Changed or unauthenticated compiled source " + key) }
         }
         // Package manifests and maintenance scripts can be tracked Swift without
         // belonging to a compiled target. Their mere presence is not a reader

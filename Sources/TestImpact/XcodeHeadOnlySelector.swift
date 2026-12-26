@@ -88,7 +88,7 @@ struct XcodeHeadOnlySources {
         let hasBindingContracts = !(current.mappings?.helperBindingContracts?.isEmpty ?? true) || !(result.mappings?.helperBindingContracts?.isEmpty ?? true)
         let hasContracts = hasBindingContracts || !HelperFormattingContracts.declarations(current.sources, current.mappings).isEmpty || !(result.mappings?.helperFormattingContracts?.isEmpty ?? true)
         let hasOwnershipRules = [current.mappings, result.mappings].contains { $0?.helperOwnershipRules?.isEmpty == false }
-        let reviewsFileInputs = [current.mappings, result.mappings].contains { $0?.testFileInputs?.isEmpty == false || $0?.features.contains { !($0.when?.filePatterns.isEmpty ?? true) } == true }
+        let reviewsFileInputs = [current.mappings, result.mappings].contains { $0?.literalInputs != nil || $0?.testFileInputs?.isEmpty == false || $0?.features.contains { !($0.when?.filePatterns.isEmpty ?? true) } == true }
         let reviewsTesting = [current.mappings, result.mappings].contains { $0?.reviewsTestingEffects == true || $0?.launchEnvironmentRules?.isEmpty == false }
         var auditCallers = reviewsTesting || reviewsFileInputs || hasOwnershipRules || !callerModules.isEmpty || hasContracts || !(current.mappings?.testRuntimeBoundaries?.isEmpty ?? true)
         if !auditCallers {
@@ -702,6 +702,7 @@ enum XcodeHeadOnlySelector {
                 }
             }
         }
+        var literalDecision: LiteralInputDecision?
         var mappingIndex: MappingIndex?
         var runtimeDecisions: [RuntimeBoundaryDecision] = []
         func applyCompilerDependencies(_ graph: DependencyGraph) {
@@ -768,12 +769,20 @@ enum XcodeHeadOnlySelector {
             fallbackUnits = changed + excludedChanges
             let testingReview = SwiftTestingReview(current: current, source: source, graph: graph, index: index,
                 baseRevision: baseRevision, buildFailure: buildEvidenceFailure, changed: changed, affected: affected)
+            // Close only the changed value's observation boundary. The
+            // contract never certifies whole processes or callback lifetimes.
+            let literal = mappingIndex.flatMap { mappings in
+                diagnostics.isEmpty && excludedChanges.isEmpty && excludedTestEntries.isEmpty
+                    ? LiteralInputReview(review: testingReview, mappings: mappings).evaluate() : nil
+            }
+            literalDecision = literal?.decision
+            let valueBounded = literal?.validated == true
             let affectedPaths = index.paths(to: affected)
             let opaque = index.paths(to: Set(graph.functions.values.filter(\.hasOpaqueRuntimeDependency).map(\.id)))
             var boundedTargets = Set<String>()
             let changedModules = Set(changed.map { String($0.key.prefix { $0 != ":" }) })
             let hasRuntimeChange = !changed.isEmpty || !excludedChanges.isEmpty || registrations.hasSemanticChanges
-            for boundary in hasRuntimeChange ? current.mappings?.testRuntimeBoundaries ?? [] : [] {
+            for boundary in hasRuntimeChange && !valueBounded ? current.mappings?.testRuntimeBoundaries ?? [] : [] {
                 let failure = boundary.headOnlyValidationFailure(current: current, source: source,
                     baseRevision: baseRevision, buildEvidenceFailure: buildEvidenceFailure)
                 let eligible = failure == nil && boundary.modules.isDisjoint(with: changedModules)
@@ -817,11 +826,11 @@ enum XcodeHeadOnlySelector {
                         fallback("head_only_unresolved_test", "Missing or incomplete compiled head entry for \(test)", tests: [test])
                     }
                     for message in graph.testDiagnostics[test] ?? [] {
-                        if boundedTargets.contains(target(test)),
+                        if valueBounded || boundedTargets.contains(target(test)),
                            SwiftTestingDiscoveryRoots.runtimeDiagnostics.contains(message) || message == SwiftTestingDiscoveryRoots.unresolvedEffects {
-                            // Complete native startup plus the unchanged closed
-                            // module contract bounds these effects for an edit
-                            // outside that process. Keep direct compiler paths.
+                            // Either the reviewed input cannot be observed outside
+                            // its verified consumers, or the closed process does
+                            // not load the edited module. Keep compiler paths.
                             continue
                         }
                         if message == SwiftTestingDiscoveryRoots.unresolvedEffects { uncertainDiscoveryTests.insert(test) }
@@ -845,7 +854,7 @@ enum XcodeHeadOnlySelector {
                 fallback("swift_testing_discovery_effects", SwiftTestingDiscoveryRoots.unresolvedEffects, tests: uncertainDiscoveryTests)
             }
             let entriesOnly = !changed.isEmpty && changed.allSatisfy { isolatedHelpers.contains($0.key) || XcodeFineSelector.isTestEntry($0, in: current) }
-            if !changed.isEmpty && !entriesOnly {
+            if !changed.isEmpty && !entriesOnly && !valueBounded {
                 var reviewedExclusions = Set<String>()
                 if let unit = changed.first, let declaration = unit.ownershipDeclaration,
                    let rule = ownershipRules.first(where: { $0.swiftTestingRuntime == true &&
@@ -881,7 +890,7 @@ enum XcodeHeadOnlySelector {
                     }
                 }
             }
-            if !production.isEmpty {
+            if !production.isEmpty && !valueBounded {
                 // Head host metadata is truthful. Never label an app-hosted or
                 // unresolved test host as hostless using source imports/contracts.
                 for group in Dictionary(grouping: inventory.subtracting(uiTests), by: target).sorted(by: { $0.key < $1.key }) {
@@ -907,7 +916,8 @@ enum XcodeHeadOnlySelector {
                         if feature.when != nil { continue }
                         for unit in production {
                             let ids = Set((index.byFile[unit.region.path] ?? []).filter { id in graph.functions[id]!.regions.contains { $0.intersects(unit.region) } }).intersection(affected)
-                            let chain = index.paths(to: ids).path(from: mi.roots[feature.name] ?? [])
+                            let chain = index.paths(to: ids, excludingEdges: literal?.guardedEdges ?? [:])
+                                .path(from: mi.roots[feature.name] ?? [])
                             let direct = (feature.sources ?? []).contains(where: { UIFeatureMappings.matches(unit.region.path, pattern: $0) })
                             if direct || chain != nil {
                                 covered.insert(unit.key)
@@ -966,6 +976,10 @@ enum XcodeHeadOnlySelector {
                 "Focused selection supports surviving function bodies with unchanged headers and private test helpers whose nonescaping source callers and compiler bindings prove isolation. Head dependency paths are evidence; absent old edges are never treated as proof for structural changes.",
                 "Tests are assumed independent. Non-UI runtime isolation is not inferred from base source imports; app-hosted and opaque runtime effects retain explicit fallbacks.",
                 "UI feature mappings are explicit dependency contracts, not measured coverage. Validate selections with full runs."])
+        report.literalInputDecision = literalDecision
+        if literalDecision?.status == "validated" {
+            report.limitations.append("Reviewed literal ownership relies on the declared runtime observers for the sealed source inventory. Compiler paths, direct feature ownership and raw file readers remain additive.")
+        }
         report.uiConditionDecisions = conditionDecisions.isEmpty ? nil : conditionDecisions
         report.swiftTestingReviewDecisions = testingDecisions.isEmpty ? nil : testingDecisions
         report.launchEnvironmentDecisions = launchDecisions.isEmpty ? nil : launchDecisions
