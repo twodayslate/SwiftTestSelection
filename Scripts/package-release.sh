@@ -34,7 +34,10 @@ done
 
 binary="$stage/package/bin/swift-test-impact"
 xcrun lipo -create "$stage/arm64" "$stage/x86_64" -output "$binary"
-xcrun lipo "$binary" -verify_arch arm64 x86_64
+# Xcode 27.3 lipo parses a second architecture as another input file.
+for architecture in arm64 x86_64; do
+    xcrun lipo "$binary" -verify_arch "$architecture"
+done
 xcrun strip -S "$binary"
 # Ad-hoc signing preserves Apple Silicon execution after lipo/strip. It is not
 # Developer ID signing or notarization and requires no secrets on the runner.

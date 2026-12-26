@@ -121,13 +121,15 @@ class PackagedCaptureTests(unittest.TestCase):
                        check=True, stdout=subprocess.DEVNULL)
         with tempfile.TemporaryDirectory(prefix='impact-packaged-capture-') as temporary:
             work = Path(temporary).resolve()
-            compiler = subprocess.check_output(['xcrun', '--find', 'swiftc'], text=True).strip()
+            compiler = subprocess.check_output(['xcrun', '--sdk', 'macosx', '--find', 'swiftc'], text=True).strip()
+            # Running the toolchain executable directly bypasses xcrun's SDK selection.
+            sdk = subprocess.check_output(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], text=True).strip()
             setup = json.loads(subprocess.check_output([
                 sys.executable, str(scripts / 'Experimental/prepare_sil_capture.py'),
                 '--compiler', compiler, '--output', str(work / 'wrapper')], cwd=work, text=True))
             source = work / 'Smoke.swift'
             source.write_text('public func answer() -> Int { 42 }\n')
-            subprocess.run([compiler, '-c', '-Onone', '-module-name', 'ReleaseSmoke',
+            subprocess.run([compiler, '-sdk', sdk, '-c', '-Onone', '-module-name', 'ReleaseSmoke',
                             str(source), '-o', str(work / 'Smoke.o'), *setup['additionalSwiftFlags']],
                            cwd=work, env={**os.environ, **setup['environment']}, check=True)
             manifests = list(Path(setup['environment']['IMPACT_SIL_CAPTURE']).glob('*/manifest.json'))
