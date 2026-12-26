@@ -15,10 +15,12 @@ concurrency:
 
 jobs:
   build:
-    # Only trusted pushes/manual runs use the persistent runner; no fork PR code.
-    runs-on: [self-hosted, macOS, ARM64]
-    # Allow six hours of queueing plus serial tests and universal packaging.
-    timeout-minutes: 540
+    # Match the standard Apple Silicon image and Xcode used by tests.yml.
+    runs-on: macos-26
+    # Allow a cold release build, serial compiler tests and both CLI slices.
+    timeout-minutes: 180
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -41,14 +43,14 @@ jobs:
             version="dev-${GITHUB_SHA:0:12}"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Check toolchain, test and package in the shared Mac queue
-        shell: bash .github/scripts/ci-heavy.sh bash -eo pipefail {0}
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
+      - name: Check toolchain
         run: |
           xcodebuild -version
           swift --version
           python3 --version
+      - name: Test
+        shell: bash
+        run: |
           # Keep compiler-spawning tests serial, as in the hosted suite.
           options=(-c release --scratch-path .build/binary-release --triple arm64-apple-macosx13.0)
           bin_dir=$(swift build "${options[@]}" --show-bin-path)
@@ -56,7 +58,10 @@ jobs:
           swift test "${options[@]}" --jobs 3 --no-parallel
           python3 Scripts/capture_build_test.py
           python3 Scripts/Experimental/test_macro_inputs.py
-          bash Scripts/package-release.sh "$VERSION"
+      - name: Package and test universal executable
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: bash Scripts/package-release.sh "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: swift-test-impact-${{ steps.version.outputs.version }}

@@ -111,9 +111,9 @@ swift build -c release
 
 ### Build and publish releases
 
-The [Build and release CLI workflow](.github/workflows/binaries.yml) uses the
-attached macOS runner with labels `self-hosted`, `macOS`, and `ARM64`. It requires
-full Xcode selected with `xcode-select`, Swift 6+, and Python 3. It runs the Swift
+The [Build and release CLI workflow](.github/workflows/binaries.yml) uses
+GitHub's standard Apple Silicon `macos-26` runner with Xcode 26.6, matching
+the [Tests workflow](.github/workflows/tests.yml). It runs the Swift
 tests and capture-script tests, builds both architectures, checks the executable's
 runtime dependencies, and runs the SwiftPM integration suite and installation
 regressions against the extracted archive. It also compiles a Swift fixture through
@@ -130,11 +130,11 @@ git tag vX.Y.Z <reviewed-commit>
 git push origin vX.Y.Z
 ```
 
-The publishing job runs on a GitHub-hosted runner with `contents: write`; the
-build job has read-only repository permissions. Pull requests do not execute on
-the persistent self-hosted runner. A failed publish can be rerun while the release
-is still a draft. Published assets are never overwritten; use a new version for
-changes. A manual run on a version tag follows the same publishing rules.
+The macOS build job has read-only repository permissions. Only the tag-triggered
+publishing job on GitHub-hosted Ubuntu gets `contents: write`. A failed publish
+can be rerun while the release is still a draft. Published assets are never
+overwritten. Use a new version for changes. A manual run on a version tag
+follows the same publishing rules.
 
 To reproduce the packaging and integration checks locally:
 
