@@ -17,7 +17,8 @@ jobs:
   build:
     # Only trusted pushes/manual runs use the persistent runner; no fork PR code.
     runs-on: [self-hosted, macOS, ARM64]
-    timeout-minutes: 420
+    # Allow six hours of queueing plus serial tests and universal packaging.
+    timeout-minutes: 540
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
