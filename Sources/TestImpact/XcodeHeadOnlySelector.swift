@@ -439,75 +439,83 @@ enum XcodeHeadOnlySelector {
         var changed: [SourceUnit] = []
         var semanticPaths = policyPaths.union(HelperFormattingContracts.changedPolicyPaths(base: source.base, head: current.sources))
         semanticPaths.formUnion(registrations.semanticPaths)
-        // Delegate only authenticated SDK expression macros inside surviving
-        // test/helper bodies. Changed imports, headers, enclosing declarations,
-        // foreign/shadowed macros and unverified captures retain the inventory.
-        var macroImports = source.verifiedMacroImports
-        var supportedMacroHelpers = Set<String>()
-        var verifiedTestingSourceLocations = Set<String>()
-        if let inventory = current.buildArtifact?.macroDeclarations {
-            for key in source.verifiedMacroImports.keys {
-                guard let before = source.base[key], let after = current.sources[key],
-                      let id = after.sourceIdentity(storedAs: key),
-                      let names = inventory.unmodeledNames(module: id.module, source: after) else { continue }
-                if let priorID = before.sourceIdentity(storedAs: key), priorID == id,
-                   before.ordinaryMacroImports == after.ordinaryMacroImports,
-                   after.ordinaryMacroImports?.contains("Testing") == true,
-                   inventory.authenticatesTestingSourceLocation(module: id.module, source: after) {
-                    verifiedTestingSourceLocations.insert(key)
-                }
-                let helpers = Set(after.comparisonUnits.compactMap { unit -> String? in
-                    guard unit.isSwiftTestingHelperBodyCandidate,
-                          old[unit.key]?.count == 1, new[unit.key]?.count == 1,
-                          let prior = old[unit.key]?.first, prior.isSwiftTestingHelperBodyCandidate,
-                          prior.region.path == unit.region.path, prior.conditionalBranch == unit.conditionalBranch,
-                          prior.fingerprint != unit.fingerprint,
-                          names.isDisjoint(with: ["expect", "require"]) else { return nil }
-                    return unit.key
-                })
-                guard !helpers.isEmpty || after.comparisonUnits.contains(where: { registrations.supportedBodies.contains($0.key) }) else { continue }
-                // A mixed bundle can edit a plain XCTest entry in the same file.
-                // Its unchanged header and macro-free body are checked separately.
-                func isEntryEdit(_ unit: SourceUnit) -> Bool {
-                    if registrations.supportedBodies.contains(unit.key) || helpers.contains(unit.key) { return true }
-                    guard unit.headOnlyBodySupported == true, old[unit.key]?.count == 1,
-                          new[unit.key]?.count == 1, let a = old[unit.key]?.first, let b = new[unit.key]?.first,
-                          a.fingerprint != b.fingerprint, a.region.path == b.region.path,
-                          a.conditionalBranch == b.conditionalBranch else { return false }
-                    return XcodeFineSelector.isTestEntry(b, in: current)
-                }
-                if comparison.equivalent(before.comparisonUnits.filter { !isEntryEdit($0) },
-                                         after.comparisonUnits.filter { !isEntryEdit($0) }) {
-                    macroImports[key] = names
-                    supportedMacroHelpers.formUnion(helpers)
+
+        // Keep phase-local temporaries off the worker stack during nested
+        // ownership queries and scoped graph replay, especially in debug builds.
+        func checkMacroAndLocationInputs() -> Set<String> {
+            // Delegate only authenticated SDK expression macros inside surviving
+            // test/helper bodies. Changed imports, headers, enclosing declarations,
+            // foreign/shadowed macros and unverified captures retain the inventory.
+            var macroImports = source.verifiedMacroImports
+            var supportedMacroHelpers = Set<String>()
+            var verifiedTestingSourceLocations = Set<String>()
+            if let inventory = current.buildArtifact?.macroDeclarations {
+                for key in source.verifiedMacroImports.keys {
+                    guard let before = source.base[key], let after = current.sources[key],
+                          let id = after.sourceIdentity(storedAs: key),
+                          let names = inventory.unmodeledNames(module: id.module, source: after) else { continue }
+                    if let priorID = before.sourceIdentity(storedAs: key), priorID == id,
+                       before.ordinaryMacroImports == after.ordinaryMacroImports,
+                       after.ordinaryMacroImports?.contains("Testing") == true,
+                       inventory.authenticatesTestingSourceLocation(module: id.module, source: after) {
+                        verifiedTestingSourceLocations.insert(key)
+                    }
+                    let helpers = Set(after.comparisonUnits.compactMap { unit -> String? in
+                        guard unit.isSwiftTestingHelperBodyCandidate,
+                              old[unit.key]?.count == 1, new[unit.key]?.count == 1,
+                              let prior = old[unit.key]?.first, prior.isSwiftTestingHelperBodyCandidate,
+                              prior.region.path == unit.region.path, prior.conditionalBranch == unit.conditionalBranch,
+                              prior.fingerprint != unit.fingerprint,
+                              names.isDisjoint(with: ["expect", "require"]) else { return nil }
+                        return unit.key
+                    })
+                    guard !helpers.isEmpty || after.comparisonUnits.contains(where: { registrations.supportedBodies.contains($0.key) }) else { continue }
+                    // A mixed bundle can edit a plain XCTest entry in the same file.
+                    // Its unchanged header and macro-free body are checked separately.
+                    func isEntryEdit(_ unit: SourceUnit) -> Bool {
+                        if registrations.supportedBodies.contains(unit.key) || helpers.contains(unit.key) { return true }
+                        guard unit.headOnlyBodySupported == true, old[unit.key]?.count == 1,
+                              new[unit.key]?.count == 1, let a = old[unit.key]?.first, let b = new[unit.key]?.first,
+                              a.fingerprint != b.fingerprint, a.region.path == b.region.path,
+                              a.conditionalBranch == b.conditionalBranch else { return false }
+                        return XcodeFineSelector.isTestEntry(b, in: current)
+                    }
+                    if comparison.equivalent(before.comparisonUnits.filter { !isEntryEdit($0) },
+                                             after.comparisonUnits.filter { !isEntryEdit($0) }) {
+                        macroImports[key] = names
+                        supportedMacroHelpers.formUnion(helpers)
+                    }
                 }
             }
-        }
-        let macroPaths = AttachedMacroInputs.changedPaths(base: source.base, head: current.sources,
-            unowned: source.unownedBaseSources, historicalNames: source.historicalMacroNames,
-            uncertainImports: source.uncertainMacroImports, verifiedImports: macroImports,
-            verifiedTestingSourceLocations: verifiedTestingSourceLocations, touching: paths)
-        if !macroPaths.isEmpty {
-            semanticPaths.formUnion(macroPaths)
-            fallback("attached_macro_inputs", AttachedMacroInputs.reason(macroPaths))
-        }
-        if comparison.locationPolicy != .diagnostic {
-            let incomplete = SwiftSourceSnapshot.legacyCallerLocationPaths(in: current.sources, touching: paths)
-                .union(SwiftSourceSnapshot.legacyCallerLocationPaths(in: source.base, touching: paths))
-            if !incomplete.isEmpty {
-                semanticPaths.formUnion(incomplete)
-                fallback("incomplete_caller_locations", "Saved snapshots lack invocation locations for " + incomplete.sorted().joined(separator: ", ") + ". Recapture the graph.")
+            let macroPaths = AttachedMacroInputs.changedPaths(base: source.base, head: current.sources,
+                unowned: source.unownedBaseSources, historicalNames: source.historicalMacroNames,
+                uncertainImports: source.uncertainMacroImports, verifiedImports: macroImports,
+                verifiedTestingSourceLocations: verifiedTestingSourceLocations, touching: paths)
+            if !macroPaths.isEmpty {
+                semanticPaths.formUnion(macroPaths)
+                fallback("attached_macro_inputs", AttachedMacroInputs.reason(macroPaths))
             }
+            if comparison.locationPolicy != .diagnostic {
+                let incomplete = SwiftSourceSnapshot.legacyCallerLocationPaths(in: current.sources, touching: paths)
+                    .union(SwiftSourceSnapshot.legacyCallerLocationPaths(in: source.base, touching: paths))
+                if !incomplete.isEmpty {
+                    semanticPaths.formUnion(incomplete)
+                    fallback("incomplete_caller_locations", "Saved snapshots lack invocation locations for " + incomplete.sorted().joined(separator: ", ") + ". Recapture the graph.")
+                }
+            }
+            if !builders.incompletePaths.isEmpty {
+                semanticPaths.formUnion(builders.incompletePaths)
+                fallback("incomplete_caller_locations", "Saved snapshots lack result-builder locations for " + builders.incompletePaths.sorted().joined(separator: ", ") + ". Recapture the graph.")
+            }
+            let legacyConditionalPaths = SwiftSourceSnapshot.legacyConditionalPaths(in: current.sources, touching: paths)
+            if !legacyConditionalPaths.isEmpty {
+                semanticPaths.formUnion(legacyConditionalPaths)
+                fallback("head_only_conditional_metadata", "Saved head snapshot lacks conditional branch membership for " + legacyConditionalPaths.sorted().joined(separator: ", ") + ". Recapture the head graph.")
+            }
+            return supportedMacroHelpers
         }
-        if !builders.incompletePaths.isEmpty {
-            semanticPaths.formUnion(builders.incompletePaths)
-            fallback("incomplete_caller_locations", "Saved snapshots lack result-builder locations for " + builders.incompletePaths.sorted().joined(separator: ", ") + ". Recapture the graph.")
-        }
-        let legacyConditionalPaths = SwiftSourceSnapshot.legacyConditionalPaths(in: current.sources, touching: paths)
-        if !legacyConditionalPaths.isEmpty {
-            semanticPaths.formUnion(legacyConditionalPaths)
-            fallback("head_only_conditional_metadata", "Saved head snapshot lacks conditional branch membership for " + legacyConditionalPaths.sorted().joined(separator: ", ") + ". Recapture the head graph.")
-        }
+        let supportedMacroHelpers = checkMacroAndLocationInputs()
+
         for key in Set(old.keys).union(new.keys).sorted() {
             if replacedEntryKeys.contains(key) { continue }
             let before = old[entryEdits[key] ?? key] ?? [], after = new[key] ?? []
@@ -622,86 +630,96 @@ enum XcodeHeadOnlySelector {
             changed.append(b)
         }
         fallbackUnits = []
-        let owned = Set(current.targets.flatMap(\.sourceFiles))
-        let confirmed = FileChange.confirmedImplementations(base: current.manifestNamedImplementations(in: source.base),
-            head: current.manifestNamedImplementations(in: current.sources), changes: changes)
-        func onlyContractMappingChange() -> Bool {
-            guard var before = source.mappings, var after = originalCurrent.mappings else { return false }
-            before.helperFormattingContracts = nil; after.helperFormattingContracts = nil
-            before.helperBindingContracts = nil; after.helperBindingContracts = nil
-            let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
-            return (try? encoder.encode(before)) == (try? encoder.encode(after))
-        }
-        let analyzed = Set(current.sources.keys.map { key in
-            key.firstIndex(of: ":").map { String(key[key.index(after: $0)...]) } ?? key
-        })
-        let referenceInputs = TestFileInputReview(current: current, source: source, baseRevision: baseRevision,
-            buildFailure: buildEvidenceFailure).evaluate(changes: changes)
-        for change in changes {
-            if change.path == source.mappingPath, onlyContractMappingChange(), oldContracts != newContracts || oldBindings != newBindings {
-                // The affected helpers above are semantic change roots, even if
-                // only the directive changed. Never ignore a mapping dependency edit.
-                continue
-            } else if change.previousPath != nil {
-                fallback("head_only_move", "Moved source/file identity lacks old compiler ownership: \(change.previousPath!) → \(change.path)")
-            } else if let consumers = referenceInputs.accepted[change.path] {
-                include(consumers, kind: "explicitMapping", reason: "Complete reviewed test-case reference input: " + change.path)
-            } else if FileChange.isSwiftImplementation(change.path, confirmed: confirmed), owned.contains(change.path), analyzed.contains(change.path) {
-                if !semanticPaths.contains(change.path) { ignored.insert(change.path) }
-            } else if change.path.hasSuffix(".md"), documentation.contains(change.path), !owned.contains(change.path),
-                      [current.mappings, source.mappings].allSatisfy({ $0?.ignoredDocumentation?.contains { UIFeatureMappings.matches(change.path, pattern: $0) } == true }) {
-                ignored.insert(change.path)
-            } else {
-                let referenceFailure = referenceInputs.decisions.first { $0.path == change.path && $0.status == "unproven" }
-                    .map { "; case-only reference contract remains unproven: " + $0.reason } ?? ""
-                fallback("head_only_build_input", "Resource, build setting, mapping, generated input or unowned source requires full coverage without base build evidence: \(change.path)" + referenceFailure)
+
+        func evaluateFileInputs() -> TestFileInputReview.Result {
+            let owned = Set(current.targets.flatMap(\.sourceFiles))
+            let confirmed = FileChange.confirmedImplementations(base: current.manifestNamedImplementations(in: source.base),
+                head: current.manifestNamedImplementations(in: current.sources), changes: changes)
+            func onlyContractMappingChange() -> Bool {
+                guard var before = source.mappings, var after = originalCurrent.mappings else { return false }
+                before.helperFormattingContracts = nil; after.helperFormattingContracts = nil
+                before.helperBindingContracts = nil; after.helperBindingContracts = nil
+                let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+                return (try? encoder.encode(before)) == (try? encoder.encode(after))
             }
-        }
-        if !changes.isEmpty {
-            for error in source.diagnostics { fallback("head_only_source_unavailable", error) }
-            for error in current.diagnostics + current.sources.values.flatMap(\.diagnostics) + source.base.values.flatMap(\.diagnostics) + (current.dependencies?.diagnostics ?? []) {
-                fallback("head_only_incomplete_graph", error)
+            let analyzed = Set(current.sources.keys.map { key in
+                key.firstIndex(of: ":").map { String(key[key.index(after: $0)...]) } ?? key
+            })
+            let referenceInputs = TestFileInputReview(current: current, source: source, baseRevision: baseRevision,
+                buildFailure: buildEvidenceFailure).evaluate(changes: changes)
+            for change in changes {
+                if change.path == source.mappingPath, onlyContractMappingChange(), oldContracts != newContracts || oldBindings != newBindings {
+                    // The affected helpers above are semantic change roots, even if
+                    // only the directive changed. Never ignore a mapping dependency edit.
+                    continue
+                } else if change.previousPath != nil {
+                    fallback("head_only_move", "Moved source/file identity lacks old compiler ownership: \(change.previousPath!) → \(change.path)")
+                } else if let consumers = referenceInputs.accepted[change.path] {
+                    include(consumers, kind: "explicitMapping", reason: "Complete reviewed test-case reference input: " + change.path)
+                } else if FileChange.isSwiftImplementation(change.path, confirmed: confirmed), owned.contains(change.path), analyzed.contains(change.path) {
+                    if !semanticPaths.contains(change.path) { ignored.insert(change.path) }
+                } else if change.path.hasSuffix(".md"), documentation.contains(change.path), !owned.contains(change.path),
+                          [current.mappings, source.mappings].allSatisfy({ $0?.ignoredDocumentation?.contains { UIFeatureMappings.matches(change.path, pattern: $0) } == true }) {
+                    ignored.insert(change.path)
+                } else {
+                    let referenceFailure = referenceInputs.decisions.first { $0.path == change.path && $0.status == "unproven" }
+                        .map { "; case-only reference contract remains unproven: " + $0.reason } ?? ""
+                    fallback("head_only_build_input", "Resource, build setting, mapping, generated input or unowned source requires full coverage without base build evidence: \(change.path)" + referenceFailure)
+                }
             }
-            if let buildEvidenceFailure { fallback("head_only_build_evidence", buildEvidenceFailure) }
+            if !changes.isEmpty {
+                for error in source.diagnostics { fallback("head_only_source_unavailable", error) }
+                for error in current.diagnostics + current.sources.values.flatMap(\.diagnostics) + source.base.values.flatMap(\.diagnostics) + (current.dependencies?.diagnostics ?? []) {
+                    fallback("head_only_incomplete_graph", error)
+                }
+                if let buildEvidenceFailure { fallback("head_only_build_evidence", buildEvidenceFailure) }
+            }
+            return referenceInputs
         }
-        let sourcePaths = Set((Array(current.sources) + Array(source.base)).map { key, snapshot in
-            snapshot.sourceIdentity(storedAs: key)?.path ?? key
-        })
-        let conditionFailure = current.dependencies == nil || current.unsupportedSourceInputs?.values.contains(where: { !$0.isEmpty }) == true || !source.diagnostics.isEmpty || !source.unownedBaseSources.isEmpty ||
-            !current.diagnostics.isEmpty || !(current.dependencies?.diagnostics.isEmpty ?? false) ||
-            (Array(current.sources.values) + Array(source.base.values)).contains(where: { !$0.diagnostics.isEmpty })
-        var fileInputs: FileInputConditionContext?, fileInputFailure: String?
-        if [current.mappings, source.mappings].contains(where: { $0?.features.contains { !($0.when?.filePatterns.isEmpty ?? true) } == true }) {
-            do {
-                fileInputs = try FileInputConditionContext.verified(current: current, source: source, baseRevision: baseRevision,
-                    changes: changes, buildFailure: buildEvidenceFailure)
-            } catch { fileInputFailure = String(describing: error) }
-        }
-        let conditionContext = HeadOnlySourceConditions(knownPaths: sourcePaths, semanticPaths: semanticPaths,
-            failure: conditionFailure ? "Incomplete head compiler or historical Git source evidence" : nil,
-            fileInputs: fileInputs, fileInputFailure: fileInputFailure)
-        for (revision, mappings) in [("base", source.mappings), ("head", current.mappings)] {
-            guard let mappings else { continue }
-            do { try mappings.validate() }
-            catch { fallback("invalid_ui_mappings", "\(revision): \(error)"); continue }
-            for feature in mappings.features {
-                guard let condition = feature.when else { continue }
-                let tests = inventory.filter { test in mappings.selectors(for: feature).contains {
-                    UIFeatureMappings.selects(test, selector: $0)
-                } }
-                let result = conditionContext.evaluate(condition)
-                conditionDecisions.append(.init(feature: feature.name, revision: revision, result: result))
-                switch result.status {
-                case .matched:
-                    include(tests, kind: "explicitCondition", reason: "\(revision): \(feature.name): \(result.explanation)")
-                case .notMatched: break
-                case .unresolved:
-                    // A condition may own non-UI source readers too. Preserve
-                    // those declared candidates as well as the UI fallback.
-                    fallback("head_only_unsupported_condition", "\(revision): \(feature.name): \(result.explanation)", tests: uiTests.union(tests))
+        let referenceInputs = evaluateFileInputs()
+
+        func evaluateConditions() {
+            let sourcePaths = Set((Array(current.sources) + Array(source.base)).map { key, snapshot in
+                snapshot.sourceIdentity(storedAs: key)?.path ?? key
+            })
+            let conditionFailure = current.dependencies == nil || current.unsupportedSourceInputs?.values.contains(where: { !$0.isEmpty }) == true || !source.diagnostics.isEmpty || !source.unownedBaseSources.isEmpty ||
+                !current.diagnostics.isEmpty || !(current.dependencies?.diagnostics.isEmpty ?? false) ||
+                (Array(current.sources.values) + Array(source.base.values)).contains(where: { !$0.diagnostics.isEmpty })
+            var fileInputs: FileInputConditionContext?, fileInputFailure: String?
+            if [current.mappings, source.mappings].contains(where: { $0?.features.contains { !($0.when?.filePatterns.isEmpty ?? true) } == true }) {
+                do {
+                    fileInputs = try FileInputConditionContext.verified(current: current, source: source, baseRevision: baseRevision,
+                        changes: changes, buildFailure: buildEvidenceFailure)
+                } catch { fileInputFailure = String(describing: error) }
+            }
+            let conditionContext = HeadOnlySourceConditions(knownPaths: sourcePaths, semanticPaths: semanticPaths,
+                failure: conditionFailure ? "Incomplete head compiler or historical Git source evidence" : nil,
+                fileInputs: fileInputs, fileInputFailure: fileInputFailure)
+            for (revision, mappings) in [("base", source.mappings), ("head", current.mappings)] {
+                guard let mappings else { continue }
+                do { try mappings.validate() }
+                catch { fallback("invalid_ui_mappings", "\(revision): \(error)"); continue }
+                for feature in mappings.features {
+                    guard let condition = feature.when else { continue }
+                    let tests = inventory.filter { test in mappings.selectors(for: feature).contains {
+                        UIFeatureMappings.selects(test, selector: $0)
+                    } }
+                    let result = conditionContext.evaluate(condition)
+                    conditionDecisions.append(.init(feature: feature.name, revision: revision, result: result))
+                    switch result.status {
+                    case .matched:
+                        include(tests, kind: "explicitCondition", reason: "\(revision): \(feature.name): \(result.explanation)")
+                    case .notMatched: break
+                    case .unresolved:
+                        // A condition may own non-UI source readers too. Preserve
+                        // those declared candidates as well as the UI fallback.
+                        fallback("head_only_unsupported_condition", "\(revision): \(feature.name): \(result.explanation)", tests: uiTests.union(tests))
+                    }
                 }
             }
         }
+        evaluateConditions()
+
         var literalDecision: LiteralInputDecision?
         var mappingIndex: MappingIndex?
         var runtimeDecisions: [RuntimeBoundaryDecision] = []
@@ -973,85 +991,89 @@ enum XcodeHeadOnlySelector {
         } else if !changes.isEmpty {
             fallback("head_only_incomplete_graph", "Missing head compiler graph")
         }
-        var report = ImpactReport(baseRevision: baseRevision, totalTests: inventory.count, selectedTests: selected.sorted(), explanations: explanations,
-            fullRunReasons: fullReasons.sorted(), changedFiles: changes.map(\.path).sorted(), unreferencedChanges: [], limitations: [
-                "Head-only mode has no base compiler graph. Except for proven isolated private test helper additions and verified case-only reference contracts, added/deleted/moved declarations, signature, dispatch, state, resource and configuration changes conservatively select all head tests.",
-                "Focused selection supports surviving function bodies with unchanged headers and private test helpers whose nonescaping source callers and compiler bindings prove isolation. Head dependency paths are evidence; absent old edges are never treated as proof for structural changes.",
-                "Tests are assumed independent. Non-UI runtime isolation is not inferred from base source imports; app-hosted and opaque runtime effects retain explicit fallbacks.",
-                "UI feature mappings are explicit dependency contracts, not measured coverage. Validate selections with full runs."])
-        report.literalInputDecision = literalDecision
-        if literalDecision?.status == "validated" {
-            report.limitations.append("Reviewed literal ownership relies on the declared runtime observers for the sealed source inventory. Compiler paths, direct feature ownership and raw file readers remain additive.")
-        }
-        report.uiConditionDecisions = conditionDecisions.isEmpty ? nil : conditionDecisions
-        report.swiftTestingReviewDecisions = testingDecisions.isEmpty ? nil : testingDecisions
-        report.launchEnvironmentDecisions = launchDecisions.isEmpty ? nil : launchDecisions
-        report.testFileInputDecisions = referenceInputs.decisions.isEmpty ? nil : referenceInputs.decisions
-        if !referenceInputs.accepted.isEmpty {
-            report.limitations.append("Case-only reference consumers are complete reviewed dependency declarations, not inferred coverage. The full comparison must preserve all code and build inputs; unknown or changed ownership retains the resource fallback.")
-        }
-        report.helperOwnershipDecisions = ownershipDecisions.isEmpty ? nil : ownershipDecisions
-        report.runtimeBoundaryDecisions = runtimeDecisions.isEmpty ? nil : runtimeDecisions.sorted { $0.target < $1.target }
-        report.headOnlyDeclarationChanges = declarationChanges.isEmpty ? nil : declarationChanges
-        report.schemaVersion = 2; report.analysisMode = "head-only-git-syntax"
-        report.onlyTestingArguments = report.selectedTests.map { "-only-testing:" + $0 }
-        report.ignoredChanges = ignored.sorted()
-        report.diagnostics = diagnostics.sorted { ($0.code, $0.message) < ($1.code, $1.message) }
-        report.explanations.sort { ($0.test, $0.kind, $0.reason) < ($1.test, $1.kind, $1.reason) }
-        let mapped = Set(mappingIndex?.tests.values.flatMap { $0 } ?? [])
-        report.uiMappingCoverage = .init(mappingFilePresent: mappingFilePresent,
-            mappedTests: uiTests.intersection(mapped).sorted(), unmappedTests: uiTests.subtracting(mapped).sorted())
-        if let mi = mappingIndex, let mappings = current.mappings {
-            report.uiMappingCoverage?.unresolvedBoundaries = mappings.features.filter {
-                (!($0.sources ?? []).isEmpty || !($0.symbols ?? []).isEmpty) && (mi.roots[$0.name]?.isEmpty ?? true)
-            }.map(\.name).sorted()
-            report.uiMappingCoverage?.unmatchedSelectors = mi.unmatched.flatMap { name, selectors in selectors.map { name + ": " + $0 } }.sorted()
-        }
-        for i in contractDecisions.indices {
-            let discharged = evaluations.flatMap { $0.discharged[contractDecisions[i].contractID] ?? [] }
-            if !discharged.isEmpty {
-                contractDecisions[i].status = "discharged"
-                contractDecisions[i].dischargedBoundaries = discharged
+
+        func finishReport() -> (report: ImpactReport, hasContracts: Bool) {
+            var report = ImpactReport(baseRevision: baseRevision, totalTests: inventory.count, selectedTests: selected.sorted(), explanations: explanations,
+                fullRunReasons: fullReasons.sorted(), changedFiles: changes.map(\.path).sorted(), unreferencedChanges: [], limitations: [
+                    "Head-only mode has no base compiler graph. Except for proven isolated private test helper additions and verified case-only reference contracts, added/deleted/moved declarations, signature, dispatch, state, resource and configuration changes conservatively select all head tests.",
+                    "Focused selection supports surviving function bodies with unchanged headers and private test helpers whose nonescaping source callers and compiler bindings prove isolation. Head dependency paths are evidence; absent old edges are never treated as proof for structural changes.",
+                    "Tests are assumed independent. Non-UI runtime isolation is not inferred from base source imports; app-hosted and opaque runtime effects retain explicit fallbacks.",
+                    "UI feature mappings are explicit dependency contracts, not measured coverage. Validate selections with full runs."])
+            report.literalInputDecision = literalDecision
+            if literalDecision?.status == "validated" {
+                report.limitations.append("Reviewed literal ownership relies on the declared runtime observers for the sealed source inventory. Compiler paths, direct feature ownership and raw file readers remain additive.")
             }
-        }
-        report.helperContractDecisions = contractDecisions.isEmpty ? nil : contractDecisions
-        if contractDecisions.contains(where: { $0.status == "discharged" }) {
-            report.limitations.append("Exact XCTest failure-formatting boundaries were discharged by reviewed declarations. This trust is separate from compiler-proven isolation and observed coverage; all remaining diagnostics still apply.")
-        }
-        let usedBindings = evaluations.reduce(into: Set<String>()) { $0.formUnion($1.bindingReview?.used ?? []) }
-        for i in bindingDecisions.indices where usedBindings.contains(bindingDecisions[i].id) { bindingDecisions[i].status = "discharged" }
-        report.helperBindingDecisions = bindingDecisions.isEmpty ? nil : bindingDecisions
-        if !usedBindings.isEmpty {
-            report.limitations.append("Scoped source identity boundaries were discharged by reviewed declarations, not compiler-proven isolation. Raw declaration inventories and all independent effect checks remain applicable.")
-        }
-        let boundaries = evaluations.flatMap(\.encountered)
-        report.formattingBoundaries = boundaries.isEmpty ? nil : boundaries
-        if applyHelperContracts && (!declarationAudits.isEmpty || diagnostics.contains(where: { $0.code == "head_only_sdk_helper_boundary" }) || !newBindings.isEmpty) {
-            let contextStart = AnalysisMeasurement()
-            report.helperBindingReviewContext = HelperBindingContracts.context(current: current, source: source, baseRevision: baseRevision, helpers: Set(evaluations.map(\.helper)), digestCache: digestCache)
-            measurement(contextStart.event("helperReviewContext", revision: baseRevision))
-        }
-        if !declarationAudits.isEmpty || !newBindings.isEmpty {
-            let inventories = HelperDeclarationInventory.boundaries(current: current.sources, base: source.base, unownedBase: source.unownedBaseSources)
-            if !inventories.isEmpty {
-                report.helperDeclarationInventories = inventories
-                report.helperDeclarationAudits = declarationAudits.isEmpty ? nil : declarationAudits
+            report.uiConditionDecisions = conditionDecisions.isEmpty ? nil : conditionDecisions
+            report.swiftTestingReviewDecisions = testingDecisions.isEmpty ? nil : testingDecisions
+            report.launchEnvironmentDecisions = launchDecisions.isEmpty ? nil : launchDecisions
+            report.testFileInputDecisions = referenceInputs.decisions.isEmpty ? nil : referenceInputs.decisions
+            if !referenceInputs.accepted.isEmpty {
+                report.limitations.append("Case-only reference consumers are complete reviewed dependency declarations, not inferred coverage. The full comparison must preserve all code and build inputs; unknown or changed ownership retains the resource fallback.")
             }
-        }
-        report.finishFallbackEvidence()
-        if !boundaries.isEmpty || !newContracts.isEmpty {
-            var helperSymbols: [String: [String]] = [:]
-            for key in Set(boundaries.map(\.helper)).union(newContracts.map(\.helper)) {
-                let units = current.sources.values.flatMap(\.units).filter { $0.key == key }
-                helperSymbols[key] = digestCache.helperSymbols(
-                    module: String(key.prefix { $0 != ":" }), regions: units.map(\.region))
+            report.helperOwnershipDecisions = ownershipDecisions.isEmpty ? nil : ownershipDecisions
+            report.runtimeBoundaryDecisions = runtimeDecisions.isEmpty ? nil : runtimeDecisions.sorted { $0.target < $1.target }
+            report.headOnlyDeclarationChanges = declarationChanges.isEmpty ? nil : declarationChanges
+            report.schemaVersion = 2; report.analysisMode = "head-only-git-syntax"
+            report.onlyTestingArguments = report.selectedTests.map { "-only-testing:" + $0 }
+            report.ignoredChanges = ignored.sorted()
+            report.diagnostics = diagnostics.sorted { ($0.code, $0.message) < ($1.code, $1.message) }
+            report.explanations.sort { ($0.test, $0.kind, $0.reason) < ($1.test, $1.kind, $1.reason) }
+            let mapped = Set(mappingIndex?.tests.values.flatMap { $0 } ?? [])
+            report.uiMappingCoverage = .init(mappingFilePresent: mappingFilePresent,
+                mappedTests: uiTests.intersection(mapped).sorted(), unmappedTests: uiTests.subtracting(mapped).sorted())
+            if let mi = mappingIndex, let mappings = current.mappings {
+                report.uiMappingCoverage?.unresolvedBoundaries = mappings.features.filter {
+                    (!($0.sources ?? []).isEmpty || !($0.symbols ?? []).isEmpty) && (mi.roots[$0.name]?.isEmpty ?? true)
+                }.map(\.name).sorted()
+                report.uiMappingCoverage?.unmatchedSelectors = mi.unmatched.flatMap { name, selectors in selectors.map { name + ": " + $0 } }.sorted()
             }
-            report.helperContractReviewContext = .init(baseRevision: baseRevision,
-                baseSources: HelperFormattingContracts.fingerprint(source.base, unowned: source.unownedBaseSources),
-                headSources: HelperFormattingContracts.fingerprint(current.sources),
-                toolchain: current.buildArtifact?.toolchain ?? current.dependencies?.toolchain ?? "",
-                buildContext: HelperFormattingContracts.buildContext(current), helperSymbols: helperSymbols)
+            for i in contractDecisions.indices {
+                let discharged = evaluations.flatMap { $0.discharged[contractDecisions[i].contractID] ?? [] }
+                if !discharged.isEmpty {
+                    contractDecisions[i].status = "discharged"
+                    contractDecisions[i].dischargedBoundaries = discharged
+                }
+            }
+            report.helperContractDecisions = contractDecisions.isEmpty ? nil : contractDecisions
+            if contractDecisions.contains(where: { $0.status == "discharged" }) {
+                report.limitations.append("Exact XCTest failure-formatting boundaries were discharged by reviewed declarations. This trust is separate from compiler-proven isolation and observed coverage; all remaining diagnostics still apply.")
+            }
+            let usedBindings = evaluations.reduce(into: Set<String>()) { $0.formUnion($1.bindingReview?.used ?? []) }
+            for i in bindingDecisions.indices where usedBindings.contains(bindingDecisions[i].id) { bindingDecisions[i].status = "discharged" }
+            report.helperBindingDecisions = bindingDecisions.isEmpty ? nil : bindingDecisions
+            if !usedBindings.isEmpty {
+                report.limitations.append("Scoped source identity boundaries were discharged by reviewed declarations, not compiler-proven isolation. Raw declaration inventories and all independent effect checks remain applicable.")
+            }
+            let boundaries = evaluations.flatMap(\.encountered)
+            report.formattingBoundaries = boundaries.isEmpty ? nil : boundaries
+            if applyHelperContracts && (!declarationAudits.isEmpty || diagnostics.contains(where: { $0.code == "head_only_sdk_helper_boundary" }) || !newBindings.isEmpty) {
+                let contextStart = AnalysisMeasurement()
+                report.helperBindingReviewContext = HelperBindingContracts.context(current: current, source: source, baseRevision: baseRevision, helpers: Set(evaluations.map(\.helper)), digestCache: digestCache)
+                measurement(contextStart.event("helperReviewContext", revision: baseRevision))
+            }
+            if !declarationAudits.isEmpty || !newBindings.isEmpty {
+                let inventories = HelperDeclarationInventory.boundaries(current: current.sources, base: source.base, unownedBase: source.unownedBaseSources)
+                if !inventories.isEmpty {
+                    report.helperDeclarationInventories = inventories
+                    report.helperDeclarationAudits = declarationAudits.isEmpty ? nil : declarationAudits
+                }
+            }
+            report.finishFallbackEvidence()
+            if !boundaries.isEmpty || !newContracts.isEmpty {
+                var helperSymbols: [String: [String]] = [:]
+                for key in Set(boundaries.map(\.helper)).union(newContracts.map(\.helper)) {
+                    let units = current.sources.values.flatMap(\.units).filter { $0.key == key }
+                    helperSymbols[key] = digestCache.helperSymbols(
+                        module: String(key.prefix { $0 != ":" }), regions: units.map(\.region))
+                }
+                report.helperContractReviewContext = .init(baseRevision: baseRevision,
+                    baseSources: HelperFormattingContracts.fingerprint(source.base, unowned: source.unownedBaseSources),
+                    headSources: HelperFormattingContracts.fingerprint(current.sources),
+                    toolchain: current.buildArtifact?.toolchain ?? current.dependencies?.toolchain ?? "",
+                    buildContext: HelperFormattingContracts.buildContext(current), helperSymbols: helperSymbols)
+            }
+            return (report, !newContracts.isEmpty || !newBindings.isEmpty)
         }
-        return (report, !newContracts.isEmpty || !newBindings.isEmpty)
+        return finishReport()
     }
 }
