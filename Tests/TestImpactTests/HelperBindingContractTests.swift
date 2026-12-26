@@ -314,10 +314,13 @@ private func verifyInvalidBindingReviews(current: XcodeTestGraph, source: XcodeH
     // head. No Xcode project/build is available in this fixture.
     let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     #if DEBUG
-    let tool = repository.appendingPathComponent(".build/debug/swift-test-impact")
+    let defaultTool = repository.appendingPathComponent(".build/debug/swift-test-impact")
     #else
-    let tool = repository.appendingPathComponent(".build/release/swift-test-impact")
+    let defaultTool = repository.appendingPathComponent(".build/release/swift-test-impact")
     #endif
+    // The binary release job builds in an isolated scratch directory.
+    let tool = ProcessInfo.processInfo.environment["SWIFT_TEST_IMPACT"]
+        .map { URL(fileURLWithPath: $0) } ?? defaultTool
     let args = ["select", "--project", configuration.path.path, "--scheme", "Fixture", "--destination", "fixture", "--head-only", "--base", base, "--head", head,
         "--head-graph", graphPath.path, "--helper-binding-reviews", policyPath.path, "--format", "json", "--strict-mappings"]
     let output = try CommandRunner.run(tool.path, args, at: root)

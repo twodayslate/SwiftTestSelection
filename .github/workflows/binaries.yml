@@ -48,7 +48,11 @@ jobs:
           xcodebuild -version
           swift --version
           python3 --version
-          swift test -c release --scratch-path .build/binary-release --triple arm64-apple-macosx13.0
+          # Keep compiler-spawning tests serial, as in the hosted suite.
+          options=(-c release --scratch-path .build/binary-release --triple arm64-apple-macosx13.0)
+          bin_dir=$(swift build "${options[@]}" --show-bin-path)
+          export SWIFT_TEST_IMPACT="$bin_dir/swift-test-impact"
+          swift test "${options[@]}" --jobs 3 --no-parallel
           python3 Scripts/capture_build_test.py
           python3 Scripts/Experimental/test_macro_inputs.py
           bash Scripts/package-release.sh "$VERSION"
