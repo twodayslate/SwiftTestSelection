@@ -5,6 +5,13 @@ import Foundation
 
 public enum XcodeFineSelector {
     public static func select(current: XcodeTestGraph, previous: XcodeTestGraph?, changes: [FileChange], baseRevision: String, additionalFallbacks: [String] = []) -> ImpactReport {
+        SelectionStack.run {
+            selectOnCurrentStack(current: current, previous: previous, changes: changes,
+                baseRevision: baseRevision, additionalFallbacks: additionalFallbacks)
+        }
+    }
+
+    private static func selectOnCurrentStack(current: XcodeTestGraph, previous: XcodeTestGraph?, changes: [FileChange], baseRevision: String, additionalFallbacks: [String]) -> ImpactReport {
         let mappingFilePresent = current.mappings != nil
         let headInline = InlineUIMappings.resolve(current)
         let baseInline = previous.map(InlineUIMappings.resolve)
@@ -470,25 +477,35 @@ public enum XcodeFineSelector {
             var unverifiedProductionCopies = Set<String>()
             let physicalModules = revision == "base" ? registrations.basePhysicalModules : registrations.headPhysicalModules
             for unit in units {
-                if (unit.kind == "function" || unit.scope.isEmpty), unit.hasUnverifiedCompilerLocation(in: physicalModules) {
+                if (unit.isExecutableBody || unit.scope.isEmpty), unit.hasUnverifiedCompilerLocation(in: physicalModules) {
                     unverifiedLocations.insert("\(unit.region.path):\(unit.region.startLine)")
                     continue
                 }
                 let owners = snapshot.targets.filter { $0.sourceFiles.contains(unit.region.path) }
                 let production = owners.isEmpty || owners.contains { !$0.isTest }
-                let candidates = unit.kind != "function" && !unit.scope.isEmpty
+                if unit.kind == "storedInitializer", graph.functions.values.contains(where: { node in
+                    node.module == String(unit.key.prefix { $0 != ":" }) && node.instructionSourceLines == nil &&
+                        node.regions.contains { region in owners.contains { $0.sourceFiles.contains(region.path) } }
+                }) {
+                    fallback("initializer_locations", "Incomplete captured instruction locations for stored initializer ownership; recapture the graph", tests: inventory)
+                    continue
+                }
+                let candidates = !unit.isExecutableBody && !unit.scope.isEmpty
                     ? owners.reduce(into: Set<String>()) { $0.formUnion(index.byModule[snapshot.modules[$1.name] ?? ""] ?? []) }
                     : index.byFile[unit.region.path] ?? []
                 let nodes = candidates.compactMap { graph.functions[$0] }.filter { node in
                     guard !node.regions.isEmpty else { return false }
-                    if unit.kind != "function", !unit.scope.isEmpty {
+                    if unit.kind == "storedInitializer" {
+                        return unit.containsCompilerLocation(of: node, physicalModules: physicalModules)
+                    }
+                    if !unit.isExecutableBody, !unit.scope.isEmpty {
                         return node.name.contains(unit.scope + ".") && owners.contains { snapshot.modules[$0.name] == node.module }
                     }
                     // Imported and inlined bodies can carry this source location
                     // in another module. Verify the emitting module as well.
                     guard node.regions.contains(where: { region in
                         guard region.path == unit.region.path else { return false }
-                        return unit.kind != "function" || (region.startLine >= unit.region.startLine && region.startLine <= unit.region.endLine)
+                        return !unit.isExecutableBody || (region.startLine >= unit.region.startLine && region.startLine <= unit.region.endLine)
                     }) else { return false }
                     guard physicalModules.contains(node.module) else {
                         unverifiedCopies.insert(node.id)
@@ -500,10 +517,10 @@ public enum XcodeFineSelector {
                 let ids = Set(nodes.map(\.id))
                 affected.formUnion(ids)
                 if production { productionUnits.append(unit); productionAffected.formUnion(ids) }
-                if production && unit.scope.isEmpty && unit.kind != "function" {
+                if production && unit.scope.isEmpty && !unit.isExecutableBody {
                     fallback("file_level_change", "Changed production initialization, configuration or file-level declaration: \(unit.region.path)")
                 }
-                if unit.kind != "function", !production {
+                if !unit.isExecutableBody, !production {
                     // Type layout, stored state, imports and lifecycle declarations
                     // can affect implicit execution outside the explicit call graph.
                     var tests = Set<String>()

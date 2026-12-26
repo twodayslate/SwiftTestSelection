@@ -33,14 +33,31 @@ jobs:
           xcodebuild -version
           swift --version
           python3 --version
-      - name: Swift unit tests
+      - name: Compiler compatibility controls
+        id: compiler-compatibility
         # Several tests launch compiler processes; keep memory bounded on the
         # standard hosted runner while still running the entire test suite.
-        run: swift test --jobs 3 --no-parallel
+        env:
+          IMPACT_COMPILER_FIXTURE_DIRECTORY: ${{ runner.temp }}/compiler-fixtures
+        run: swift test --jobs 3 --no-parallel --filter 'compiledUnrelatedEnumSwitchPreservesAllPayloadPaths|compiledOptionalStringGuardRetainsExactlyReachableReferences|compiledStaticEnvironmentAddressorBindsItsExactInput|optionalSinglePayloadProjectionPreservesBranchPrecision|compiledEnumTestingArgumentProviders'
+      - name: Swift unit tests
+        id: swift-tests
+        env:
+          IMPACT_COMPILER_FIXTURE_DIRECTORY: ${{ runner.temp }}/compiler-fixtures
+        run: swift test --jobs 3 --no-parallel --skip-build
+      - name: Preserve compiler compatibility fixtures
+        if: always() && (steps.compiler-compatibility.outcome == 'failure' || steps.swift-tests.outcome == 'failure')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: compiler-compatibility-fixtures
+          path: ${{ runner.temp }}/compiler-fixtures
+          if-no-files-found: warn
       - name: Python unit tests
         run: |
           python3 Scripts/capture_build_test.py
+          python3 Scripts/launch_inputs_control_test.py
           python3 Scripts/Experimental/test_macro_inputs.py
+          python3 Scripts/Experimental/test_macro_launcher.py
           python3 Scripts/Experimental/test_clang_inputs.py
           python3 Scripts/xcode_arguments_cli_test.py --tool .build/debug/swift-test-impact
           python3 Scripts/xcode_saved_graph_cli_test.py --tool .build/debug/swift-test-impact

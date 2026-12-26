@@ -250,7 +250,7 @@ public struct XcodeAnalysis {
             let text = try String(contentsOf: sourceRoot.appendingPathComponent(path), encoding: .utf8)
             return (module + ":" + path, SwiftSourceSnapshot.parse(text, path: path, module: module))
         }) { sources[key] = snapshot }
-        CompilerMacroInputs.annotate(&sources, invocations: compilerInvocations, root: sourceRoot, freshDerived: freshIndex ? derived : nil)
+        CompilerMacroInputs.annotate(&sources, invocations: compilerInvocations, root: sourceRoot, freshDerived: freshIndex ? derived : nil, captured: captured)
         measurement("headSourceReadParse", Date().timeIntervalSince(sourceStart))
         // Preserve active lists that neither settings nor compiler invocations
         // could classify, especially files shared with tests.

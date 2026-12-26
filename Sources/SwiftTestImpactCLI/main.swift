@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
 import Foundation
+import CryptoKit
 import TestImpact
 #if canImport(Darwin)
 import Darwin
@@ -28,7 +29,7 @@ USAGE
                            [--base-graph FILE --changes FILE.json] [--output FILE]
   swift-test-impact mapping-review --graph HEAD.json --mappings PROPOSED.json
                            --repository DIR --base REV [--base-graph FILE] [--selection-scopes FILE]
-                           [--before-tiers FILE --after-tiers FILE] [--output FILE]
+                           [--before-tiers FILE --after-tiers FILE] [--expectations FILE] [--output FILE]
   swift-test-impact runtime-audit --graph FILE [--output FILE]
   swift-test-impact inline-audit --graph FILE [--output FILE]
   swift-test-impact inline-proposal --source FILE --module MODULE --suite CLASS
@@ -595,11 +596,14 @@ if arguments.isEmpty || analyzerArguments.contains("--help") || analyzerArgument
             var cursor = 1
             while cursor < arguments.count {
                 let key = arguments[cursor]
-                guard ["--graph", "--mappings", "--base-graph", "--changes", "--repository", "--base", "--selection-scopes", "--before-tiers", "--after-tiers", "--output"].contains(key),
+                guard ["--graph", "--mappings", "--base-graph", "--changes", "--repository", "--base", "--selection-scopes", "--before-tiers", "--after-tiers", "--expectations", "--output"].contains(key),
                       values[key] == nil, cursor + 1 < arguments.count else { throw ImpactError("Invalid mapping-review option: " + key) }
                 values[key] = arguments[cursor + 1]; cursor += 2
             }
             guard let path = values["--graph"] else { throw ImpactError("mapping-review requires --graph") }
+            if values["--expectations"] != nil, values["--repository"] == nil {
+                throw ImpactError("Selection expectations require repository-backed mapping review with resolved revisions")
+            }
             if values["--repository"] == nil, (values["--base-graph"] == nil) != (values["--changes"] == nil) {
                 throw ImpactError("mapping-review requires --graph and both --base-graph/--changes for a comparison")
             }
@@ -607,10 +611,11 @@ if arguments.isEmpty || analyzerArguments.contains("--help") || analyzerArgument
                 throw ImpactError("Repository-backed mapping review reads changes from Git. Omit --changes.")
             }
             func data(_ path: String) throws -> Data { try Data(contentsOf: URL(fileURLWithPath: path)) }
-            let graph = try GraphArchive.decode(data(path))
+            let graphData = try data(path)
+            let graph = try GraphArchive.decode(graphData)
             let base = try values["--base-graph"].map { try GraphArchive.decode(data($0)) }
             if let output = values["--output"] {
-                let fileOptions = ["--graph", "--mappings", "--base-graph", "--changes", "--selection-scopes", "--before-tiers", "--after-tiers"]
+                let fileOptions = ["--graph", "--mappings", "--base-graph", "--changes", "--selection-scopes", "--before-tiers", "--after-tiers", "--expectations"]
                 var inputs = fileOptions.compactMap { values[$0] }.map { URL(fileURLWithPath: $0) }
                 if let repository = values["--repository"], let mappings = graph.buildArtifact?.context["mappings"] {
                     let root = try GitChanges.repositoryRoot(at: URL(fileURLWithPath: repository))
@@ -639,9 +644,10 @@ if arguments.isEmpty || analyzerArguments.contains("--help") || analyzerArgument
                     }
                 }
             }
-            let proposed = try values["--mappings"].map { try JSONDecoder().decode(UIFeatureMappings.self, from: data($0)) }
+            let proposedData = try values["--mappings"].map(data)
+            let proposed = try proposedData.map { try JSONDecoder().decode(UIFeatureMappings.self, from: $0) }
             let changes = try values["--changes"].map { try JSONDecoder().decode([FileChange].self, from: data($0)) }
-            let review: MappingMaintenance
+            var review: MappingMaintenance
             if let repository = values["--repository"] {
                 guard let revision = values["--base"], let proposed,
                       (values["--before-tiers"] == nil) == (values["--after-tiers"] == nil) else {
@@ -659,9 +665,14 @@ if arguments.isEmpty || analyzerArguments.contains("--help") || analyzerArgument
                 }
                 review = MappingMaintenance.review(current: graph, proposed: proposed, previous: base, changes: changes)
             }
+            if let path = values["--expectations"], let proposedData {
+                let expected = try JSONDecoder().decode(MappingSelectionExpectations.self, from: data(path))
+                func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+                try review.checkSelection(expected, graphDigest: digest(graphData), mappingsDigest: digest(proposedData), inventory: graph.tests)
+            }
             let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
             try write(encoder.encode(review), to: values["--output"])
-            exit(0)
+            exit(review.selectionAccuracy?.passed == false ? 2 : 0)
         }
         if arguments.first == "inline-audit" || arguments.first == "runtime-audit" {
             let command = arguments[0]

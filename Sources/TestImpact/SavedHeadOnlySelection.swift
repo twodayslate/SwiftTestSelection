@@ -121,7 +121,7 @@ extension XcodeAnalysis {
         }
         var current = headGraph.comparisonGraph
         if let reviewPolicy { current.applyReviewMappings(reviewPolicy) }
-        let needsResourceAudit = current.mappings?.helperOwnershipRules?.isEmpty == false ||
+        let needsResourceAudit = current.mappings?.literalInputs != nil || current.mappings?.helperOwnershipRules?.isEmpty == false || current.mappings?.testFileInputs?.isEmpty == false ||
             current.mappings?.reviewsTestingEffects == true
         if needsResourceAudit,
            proof.version < 4 || proof.resourceCoverage == .unverifiedLinkCommand {
@@ -264,6 +264,7 @@ extension XcodeTestGraph {
                 archived.macroInputVersion = parsed.macroInputVersion
                 archived.ordinaryMacroImports = parsed.ordinaryMacroImports
                 archived.attachedAttributeInputs = parsed.attachedAttributeInputs
+                archived.testingSourceLocationInputs = parsed.testingSourceLocationInputs
             }
             var matched = Set<Int>()
             var restoredInvocations = true

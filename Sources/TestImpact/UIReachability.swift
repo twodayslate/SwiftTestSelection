@@ -201,7 +201,7 @@ public enum UIReachabilityPreparation {
             guard snapshot.diagnostics.isEmpty else { throw ImpactError("Cannot parse \(revision):\(path): \(snapshot.diagnostics)") }
             inlineSyntax[key] = snapshot.inlineMappings
             let lines = text.components(separatedBy: "\n")
-            let result: [UIReachabilityInput.Fragment] = snapshot.units.filter { ["function", "state", "declaration"].contains($0.kind) }.compactMap { unit in
+            let result: [UIReachabilityInput.Fragment] = snapshot.units.filter { $0.isExecutableBody || ["state", "declaration"].contains($0.kind) }.compactMap { unit in
                 let r = unit.region
                 guard r.startLine > 0, r.endLine <= lines.count else { return nil }
                 let members = (unit.helperDeclaredMembers ?? []).sorted().joined(separator: ", ")

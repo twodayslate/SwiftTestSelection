@@ -11,6 +11,9 @@ enum SwiftTestingRuntimeProof {
         /// nil: no callback input; "invoke": invoke the input once; otherwise
         /// the exact direct function receiving that same borrowed input.
         var scopeForwarding: String?
+        /// Only native executor-only SDK singleton lifetimes. Missing and
+        /// unknown versions cannot authorize a release or an SDK call.
+        var mainActorLifetimeVersion: Int? = nil
     }
 
     struct Traits: Codable, Equatable, Sendable {
@@ -29,18 +32,38 @@ enum SwiftTestingRuntimeProof {
         var kind: String
         var providers: [String]
         var typesAuthenticated: Bool? = nil
+        var conformanceInventoryComplete: Bool? = nil
+        var elementTypes: [String: String]? = nil
         var metadataCleanup: Bool
+        /// Complete compiler declaration/conformance inventory for a payload-free
+        /// enum. Scalar/String providers need no enum record.
+        var enumElements: [String: SwiftTestingArgumentEnums.Element]? = nil
+        var scalarElements: [String: SwiftTestingArgumentProtocols.Element]? = nil
+        /// Diagnostic only; failed authentication never grants a runtime boundary.
+        var authenticationFailures: [String: String]? = nil
     }
 
-    /// Native arrays of compiler-authenticated Swift scalars have no project
-    /// Collection witnesses or element destruction. Provider effects are checked
+    /// Native arrays of compiler-authenticated Swift scalars and literal strings
+    /// have no project Collection witnesses or element destruction. Provider effects are checked
     /// independently; a native result type alone does not establish locality.
     static func arguments(_ node: FunctionNode, in graph: DependencyGraph) -> Bool {
         if node.swiftTestingDeferredProviderCount == 0 { return true }
-        guard let proof = node.swiftTestingRuntimeArguments, proof.version == 1,
+        guard let proof = node.swiftTestingRuntimeArguments, proof.version == 3,
+              proof.conformanceInventoryComplete == true,
+              proof.authenticationFailures?.isEmpty != false,
+              let types = proof.elementTypes, Set(types.keys) == Set(proof.providers),
               proof.typesAuthenticated == true, !proof.providers.isEmpty,
               node.swiftTestingDeferredProviderCount == proof.providers.count else { return false }
+        if let elements = proof.enumElements, !Set(elements.keys).isSubset(of: Set(proof.providers)) { return false }
+        let scalarIDs = Set(proof.scalarElements?.keys.map { $0 } ?? [])
+        let enumIDs = Set(proof.enumElements?.keys.map { $0 } ?? [])
+        guard scalarIDs.isDisjoint(with: enumIDs), scalarIDs.union(enumIDs) == Set(proof.providers) else { return false }
         return proof.providers.allSatisfy { id in
+            if let element = proof.enumElements?[id] {
+                return types[id] == element.type && SwiftTestingArgumentEnums.provider(id, element: element, in: graph)
+            }
+            guard let type = types[id], let element = proof.scalarElements?[id], element.type == type,
+                  SwiftTestingArgumentProtocols.verified(element, in: graph) else { return false }
             guard let provider = graph.functions[id], let refs = provider.compilerReferences else { return false }
             return provider.hasModeledDiscoveryInstructions == true && provider.mayDestroyValue == false &&
                 provider.stateAccesses == [] && provider.dynamicDeclarations.isEmpty &&
@@ -49,6 +72,10 @@ enum SwiftTestingRuntimeProof {
                 refs.allSatisfy { graph.functions[$0]?.hasProjectRuntimeContext != true }
         }
     }
+
+    static let nativeArgumentScalars: Set<String> = Set(
+        ["Bool", "Int", "UInt", "Int8", "UInt8", "Int16", "UInt16", "Int32", "UInt32", "Int64", "UInt64", "Float", "Double", "String"]
+            .map { "Swift." + $0 })
 
     private static let ref = try! NSRegularExpression(pattern: #"^(%\d+) = function_ref @([^ ]+) : "#)
     private static let input = try! NSRegularExpression(pattern: #"(%\d+) : \$@noescape @Sendable @async @callee_guaranteed \(\) -> @error any Error"#)
@@ -142,37 +169,54 @@ enum SwiftTestingRuntimeProof {
         suiteScopeProvider,
     ]
 
+    static func hasMainActorLifetime(_ node: FunctionNode, in graph: DependencyGraph) -> Bool {
+        node.swiftTestingRuntimeBody?.mainActorLifetimeVersion == 1 &&
+            node.compilerReferences?.contains(SwiftTestingMainActorLifetime.getter) == true &&
+            graph.functions[SwiftTestingMainActorLifetime.getter]?.hasProjectRuntimeContext != true
+    }
+
     static func bounded(_ roots: Set<String>, in graph: DependencyGraph, scope: Bool = false) -> Bool {
-        var active = Set<String>(), complete = Set<String>()
+        struct Context: Hashable {
+            var symbol: String
+            var scope: Bool
+        }
+        var active = Set<Context>(), complete = Set<Context>()
         func visit(_ id: String, scope: Bool) -> Bool {
             if defaults.contains(id) { return !scope && graph.functions[id]?.hasProjectRuntimeContext != true }
-            if complete.contains(id) { return true }
-            guard active.insert(id).inserted, let node = graph.functions[id] else { return false }
+            // Forwarding a borrowed callback and executing ordinary code have
+            // different obligations, even when both reference the same symbol.
+            let context = Context(symbol: id, scope: scope)
+            if complete.contains(context) { return true }
+            guard active.insert(context).inserted, let node = graph.functions[id] else { return false }
             if scope, let callback = SwiftTestingTaskLocalProof.continuation(node, in: graph) {
                 guard visit(callback, scope: true) else { return false }
-                active.remove(id); complete.insert(id); return true
+                active.remove(context); complete.insert(context); return true
             }
+            let actorLifetime = hasMainActorLifetime(node, in: graph)
+            guard node.swiftTestingRuntimeBody?.mainActorLifetimeVersion == nil || actorLifetime else { return false }
             guard
                   let body = node.swiftTestingRuntimeBody, [1, 2, 3].contains(body.version),
                   (body.scopeForwarding != nil) == scope,
                   let refs = node.compilerReferences, node.stateAccesses == [],
-                  node.dynamicDeclarations.isEmpty, node.mayDestroyValue == false,
+                  node.dynamicDeclarations.isEmpty, node.mayDestroyValue != nil,
+                  node.mayDestroyValue == false || actorLifetime,
                   node.dependencies == refs,
                   node.uncertainties.subtracting(scope ? ["Indirect function invocation"] : []).isEmpty else { return false }
+            let ordinary = actorLifetime ? refs.subtracting([SwiftTestingMainActorLifetime.getter]) : refs
             if body.version == 2 {
-                guard scope, let flow = node.swiftTestingScopeFlow, flow.version == 1, flow.modeledOperations,
+                guard scope, let flow = node.swiftTestingScopeFlow, [1, 2, 3, 4].contains(flow.version), flow.modeledOperations,
                       continuationBounded(id, in: graph),
                       flow.forwards.keys.allSatisfy({ visit($0, scope: true) }),
-                      refs.subtracting(flow.forwards.keys).allSatisfy({ visit($0, scope: false) }) else { return false }
+                      ordinary.subtracting(flow.forwards.keys).allSatisfy({ visit($0, scope: false) }) else { return false }
             } else if let forwarding = body.scopeForwarding, forwarding != "invoke" {
-                guard refs == [forwarding],
+                guard ordinary == [forwarding],
                       graph.functions[forwarding]?.swiftTestingRuntimeBody?.version != 2 ||
                         graph.functions[forwarding]?.swiftTestingScopeFlow?.parameter == 2,
                       visit(forwarding, scope: true) else { return false }
             } else {
-                guard refs.allSatisfy({ visit($0, scope: false) }) else { return false }
+                guard ordinary.allSatisfy({ visit($0, scope: false) }) else { return false }
             }
-            active.remove(id); complete.insert(id)
+            active.remove(context); complete.insert(context)
             return true
         }
         return !roots.isEmpty && roots.allSatisfy { visit($0, scope: scope) }

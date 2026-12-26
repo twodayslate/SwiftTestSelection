@@ -32,11 +32,16 @@ public enum GraphArchive {
         var dynamicDeclarationModules: [String: [String: Set<String>]]?
         var modeledDiscoveryBodies: Set<Int>?
         var nominalTypeContexts: [String: String]?
+        var instructionSourceLines: [String: [String: Set<Int>]]?
+        var independentDependencies: [String: Set<String>]?
+        var branchReferences: [String: SILBranchReferences.Body]?
+        var processEnvironment: [String: SILProcessEnvironment.Evidence]?
         /// Optional for archives written before factory-effect evidence existed.
         var testVTableEntries: [String: Set<String>]?
         var swiftTestingEntryRoots: [String: [Int]]?
         var swiftTestingProcessInventoryVersion: Int?
         var swiftTestingProcessFailures: [String: String]?
+        var swiftTestingSDKRunnerTargets: Set<String>?
         var swiftTestingFactoriesByTarget: [String: Set<String>]?
         var swiftTestingCasesByTarget: [String: Set<XCTestDiscoveryCase>]?
         var swiftTestingLinkedRecordsVerified: Bool?
@@ -48,6 +53,7 @@ public enum GraphArchive {
         var swiftTestingRuntimeBodies: [String: SwiftTestingRuntimeProof.Body]?
         var swiftTestingTaskLocals: [String: SwiftTestingTaskLocalProof.Evidence]?
         var genericDispatch: [String: SILGenericDispatch.Body]?
+        var swiftTestingCaseProviders: [String: SwiftTestingCaseProviderProof.Evidence]?
         var swiftTestingScopeFlows: [String: SwiftTestingRuntimeProof.ScopeFlow]?
         var swiftTestingRuntimeArguments: [String: SwiftTestingRuntimeProof.Arguments]?
         var swiftTestingRuntimeTraits: [String: SwiftTestingRuntimeProof.Traits]?
@@ -100,9 +106,14 @@ public enum GraphArchive {
             })
             modeledDiscoveryBodies = Set(graph.functions.values.filter { $0.hasModeledDiscoveryInstructions == true }.map { ids[$0.id]! })
             nominalTypeContexts = graph.functions.compactMapValues(\.nominalTypeContext)
+            instructionSourceLines = graph.functions.compactMapValues(\.instructionSourceLines)
+            independentDependencies = graph.functions.compactMapValues(\.independentDependencies)
+            branchReferences = graph.functions.compactMapValues(\.branchReferences)
+            processEnvironment = graph.functions.compactMapValues(\.processEnvironment)
             testVTableEntries = graph.testVTableEntries
             swiftTestingProcessInventoryVersion = graph.swiftTestingProcessInventoryVersion
             swiftTestingProcessFailures = graph.swiftTestingProcessFailures
+            swiftTestingSDKRunnerTargets = graph.swiftTestingSDKRunnerTargets
             swiftTestingFactoriesByTarget = graph.swiftTestingFactoriesByTarget
             swiftTestingCasesByTarget = graph.swiftTestingCasesByTarget
             swiftTestingLinkedRecordsVerified = graph.swiftTestingLinkedRecordsVerified
@@ -114,6 +125,7 @@ public enum GraphArchive {
             swiftTestingRuntimeBodies = graph.functions.compactMapValues(\.swiftTestingRuntimeBody)
             swiftTestingTaskLocals = graph.functions.compactMapValues(\.swiftTestingTaskLocal)
             genericDispatch = graph.functions.compactMapValues(\.genericDispatch)
+            swiftTestingCaseProviders = graph.functions.compactMapValues(\.swiftTestingCaseProvider)
             swiftTestingScopeFlows = graph.functions.compactMapValues(\.swiftTestingScopeFlow)
             swiftTestingRuntimeArguments = graph.functions.compactMapValues(\.swiftTestingRuntimeArguments)
             swiftTestingRuntimeTraits = graph.functions.compactMapValues(\.swiftTestingRuntimeTraits)
@@ -137,6 +149,7 @@ public enum GraphArchive {
             graph.testVTableEntries = testVTableEntries
             graph.swiftTestingProcessInventoryVersion = swiftTestingProcessInventoryVersion
             graph.swiftTestingProcessFailures = swiftTestingProcessFailures
+            graph.swiftTestingSDKRunnerTargets = swiftTestingSDKRunnerTargets
             graph.swiftTestingFactoriesByTarget = swiftTestingFactoriesByTarget
             graph.swiftTestingCasesByTarget = swiftTestingCasesByTarget
             graph.swiftTestingLinkedRecordsVerified = swiftTestingLinkedRecordsVerified
@@ -216,12 +229,17 @@ public enum GraphArchive {
                 guard cursor == row.count, graph.functions[node.id] == nil else { throw ImpactError("Invalid compact graph node record") }
                 if modeledDiscoveryBodies?.contains(row[0]) == true { node.hasModeledDiscoveryInstructions = true }
                 node.nominalTypeContext = nominalTypeContexts?[node.id]
+                node.instructionSourceLines = instructionSourceLines?[node.id]
+                node.independentDependencies = independentDependencies?[node.id]
+                node.branchReferences = branchReferences?[node.id]
+                node.processEnvironment = processEnvironment?[node.id]
                 node.swiftTestingFormattingRequirements = swiftTestingFormattingRequirements?[node.id]
                 node.swiftTestingDiscoveryReferences = swiftTestingDiscoveryReferences?[node.id]
                 node.swiftTestingTraitProducers = swiftTestingTraitProducers?[node.id]
                 node.swiftTestingRuntimeBody = swiftTestingRuntimeBodies?[node.id]
                 node.swiftTestingTaskLocal = swiftTestingTaskLocals?[node.id]
                 node.genericDispatch = genericDispatch?[node.id]
+                node.swiftTestingCaseProvider = swiftTestingCaseProviders?[node.id]
                 node.swiftTestingScopeFlow = swiftTestingScopeFlows?[node.id]
                 node.swiftTestingRuntimeArguments = swiftTestingRuntimeArguments?[node.id]
                 node.swiftTestingRuntimeTraits = swiftTestingRuntimeTraits?[node.id]

@@ -412,10 +412,14 @@ struct SwiftTestingRegistrationComparison {
             let matches = Set((entries[fileKey] ?? []).compactMap { $0.0.intersects(unit.region) ? $0.1 : nil })
             guard matches.count == 1, let test = matches.first,
                   graph.testDiagnostics[test]?.contains(SwiftTestingDiscoveryRoots.missingEvidence) != true else { return nil }
-            let factories = (graph.tests[test] ?? []).compactMap { graph.functions[$0] }.filter {
-                $0.compilerReferences?.contains { $0.hasPrefix("$s7Testing4TestV10__function") } == true
+            // Filter IDs without copying every large FunctionNode onto the
+            // caller's stack. This runs inside nested registration comparisons
+            // on Swift Testing's bounded worker stacks too.
+            let factories = (graph.tests[test] ?? []).filter {
+                graph.functions[$0]?.compilerReferences?.contains { $0.hasPrefix("$s7Testing4TestV10__function") } == true
             }
-            return factories.count == 1 ? factories.first : nil
+            guard factories.count == 1, let id = factories.first else { return nil }
+            return graph.functions[id]
         }
 
         func provesInputs(of unit: SourceUnit, requireMetadataOnly: Bool = false) -> Bool {

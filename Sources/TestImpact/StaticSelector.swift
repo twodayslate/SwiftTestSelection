@@ -36,6 +36,9 @@ public struct ImpactReport: Codable, Sendable {
     public var uiMappingCoverage: UIMappingCoverage?
     public var uiConditionDecisions: [UIConditionDecision]? = nil
     public var swiftTestingReviewDecisions: [SwiftTestingReviewDecision]? = nil
+    public var launchEnvironmentDecisions: [LaunchEnvironmentDecision]? = nil
+    public var literalInputDecision: LiteralInputDecision? = nil
+    public var testFileInputDecisions: [TestFileInputDecision]? = nil
     public var helperOwnershipDecisions: [HelperOwnershipDecision]? = nil
     public var helperContractDecisions: [HelperContractDecision]? = nil
     public var helperBindingReviewContext: HelperBindingReviewContext? = nil

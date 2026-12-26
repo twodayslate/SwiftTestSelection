@@ -8,13 +8,35 @@ import Foundation
 struct XcodeBuildTimeCapture {
     let helper: URL
     let identity: String
+    let bootstrapIdentity: String
 
-    init(helper: URL) throws {
+    init(helper: URL, environment: [String: String] = ProcessInfo.processInfo.environment) throws {
         self.helper = helper.standardizedFileURL.resolvingSymlinksInPath()
         let scripts = [self.helper, self.helper.deletingLastPathComponent().appendingPathComponent("Experimental/prepare_sil_capture.py"),
             self.helper.deletingLastPathComponent().appendingPathComponent("Experimental/capture_swiftc.py"),
-            self.helper.deletingLastPathComponent().appendingPathComponent("Experimental/capture_inputs.py")]
+            self.helper.deletingLastPathComponent().appendingPathComponent("Experimental/capture_inputs.py"),
+            self.helper.deletingLastPathComponent().appendingPathComponent("Experimental/macro_launcher.py")]
         identity = try XcodeGraphCache.key(Dictionary(uniqueKeysWithValues: scripts.map { ($0.lastPathComponent, try ArtifactFiles.digest($0)) }))
+        let requested = environment["IMPACT_CAPTURE_MACRO_TEXT_ENCODING"]
+        let encoding = requested == "inherit" ? environment["__CF_USER_TEXT_ENCODING"] : requested
+        if requested != nil {
+            guard let encoding,
+                  encoding.range(of: #"^0x[0-9a-fA-F]+:0x[0-9a-fA-F]+:0x[0-9a-fA-F]+$"#, options: .regularExpression) == (encoding.startIndex..<encoding.endIndex),
+                  let uid = encoding.split(separator: ":").first,
+                  UInt64(uid.dropFirst(2), radix: 16) == UInt64(getuid()) else {
+                throw ImpactError("Macro text encoding must be an explicit hex triple for the current UID")
+            }
+        }
+        let activity = environment["IMPACT_CAPTURE_MACRO_ACTIVITY_MODE"]
+        for policy in [activity] where policy != nil {
+            guard policy == "disable", encoding != nil else {
+                throw ImpactError("Macro activity mode requires disable and an explicit encoding bootstrap")
+            }
+        }
+        // A cache hit must not substitute a different plugin environment or
+        // bypass malformed policy validation. Helper bytes remain a separate
+        // identity because Python independently authenticates those bytes.
+        bootstrapIdentity = try XcodeGraphCache.key(["encoding": encoding ?? "none", "activity": activity ?? "none"])
     }
 
     struct Result {
@@ -57,8 +79,11 @@ struct XcodeBuildTimeCapture {
                 }
             }
             guard run.status == 0 else { throw ImpactError("Build-time SIL capture failed (exit \(run.status)):\n\(run.text.suffix(8000))") }
+            let freshHelper = try Self(helper: helper)
             guard try sourceFiles == ArtifactFiles.manifest(at: source), try digest == ArtifactFiles.digest(manifest),
-                  try identity == Self(helper: helper).identity else { throw ImpactError("Source export or capture helper changed during build") }
+                  identity == freshHelper.identity, bootstrapIdentity == freshHelper.bootstrapIdentity else {
+                throw ImpactError("Source export, capture helper or macro bootstrap changed during build")
+            }
             let logFile = session.appendingPathComponent("build.log"), settingsFile = session.appendingPathComponent("settings.json")
             let products = derived.appendingPathComponent("Build/Products")
             let runs = try FileManager.default.contentsOfDirectory(at: products, includingPropertiesForKeys: nil).filter { $0.pathExtension == "xctestrun" }

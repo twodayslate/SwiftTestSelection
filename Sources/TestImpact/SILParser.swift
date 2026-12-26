@@ -9,6 +9,10 @@ public struct SILModule: Codable, Sendable {
     static let scopeProviderPrefix = "@testing-scope-provider:"
     static let scopeConformancePrefix = "@testing-scope-conformance:"
     static let testingRecordPrefix = "@testing-record:"
+    static let argumentEnumPrefix = "@testing-argument-enum:"
+    static let argumentProtocolPrefix = "@testing-argument-protocol:"
+    static let argumentConformancePrefix = "@testing-argument-conformance:"
+    static let argumentInventoryPrefix = "@testing-argument-inventory:"
     static let testVTablePrefix = "@xctest-vtable:"
     /// Bodies imported from another module; source locations alone cannot prove
     /// definition ownership when multiple modules compile the same file.
@@ -134,10 +138,14 @@ public enum SILParser {
         static let method = try! NSRegularExpression(pattern: #"\b(class_method|super_method|witness_method|objc_method|objc_super_method)\b.*#([^\s:]+)"#)
         static let witnessType = try! NSRegularExpression(pattern: #"\bwitness_method \$([\w.]+),"#)
         static let classTable = try! NSRegularExpression(pattern: #"^sil_vtable(?: \[[^\]]+\])* ([\w.]+) \{"#)
-        static let witnessTable = try! NSRegularExpression(pattern: #"^sil_witness_table(?: [\w]+)* ([\w.]+): ([\w.]+) module ([\w]+) \{"#)
-        static let baseProtocol = try! NSRegularExpression(pattern: #"^base_protocol ([\w.]+): ([\w.]+): \1 module (\w+)$"#)
-        static let associatedScope = try! NSRegularExpression(pattern: #"^associated_conformance \(TestScopeProvider: TestScoping\): ([\w.]+): TestScoping module ([\w]+)$"#)
-        static let externalWitness = try! NSRegularExpression(pattern: #"^sil_witness_table(?: [\w]+| \[[^\]]+\])* ([\w.]+): ([\w.]+) module ([\w]+)$"#)
+        // Macro-generated nominal identifiers can themselves begin with $s.
+        // Keep their complete literal receiver identity in the inventory; they
+        // are neither native scalar aliases nor permission to ignore effects.
+        static let witnessReceiver = #"([\w.]+|\$s\w+)"#
+        static let witnessTable = try! NSRegularExpression(pattern: #"^sil_witness_table(?: [\w]+| \[[^\]]+\])* "# + witnessReceiver + #": ([\w.]+) module ([\w]+) \{$"#)
+        static let baseProtocol = try! NSRegularExpression(pattern: #"^base_protocol ([\w.]+): "# + witnessReceiver + #": \1 module (\w+)$"#)
+        static let associatedScope = try! NSRegularExpression(pattern: #"^associated_conformance \(TestScopeProvider: TestScoping\): "# + witnessReceiver + #": TestScoping module ([\w]+)$"#)
+        static let externalWitness = try! NSRegularExpression(pattern: #"^sil_witness_table(?: [\w]+| \[[^\]]+\])* "# + witnessReceiver + #": ([\w.]+) module ([\w]+)$"#)
         static let value = try! NSRegularExpression(pattern: #"^(%[\w]+) ="#)
         static let conversion = try! NSRegularExpression(pattern: #"^(%[\w]+) = (?:thin_to_thick_function|convert_function|convert_escape_to_noescape|copy_value|move_value|begin_borrow|partial_apply)(?: \[[^\]]*\])* (%[\w]+)"#)
         static let metatype = try! NSRegularExpression(pattern: #"@(?:thick|thin|objc_metatype) ([^\r\n]+?)\.(?:Type|Protocol)(?=[, )]|$)"#)
@@ -179,15 +187,23 @@ public enum SILParser {
                     if let ids = deallocators[allocation], ids.count == 1, let id = ids.first {
                         bound[caller]?.genericDispatch = nil
                         bound[caller]?.dependencies.insert(id)
+                        bound[caller]?.independentDependencies?.insert(id)
                         bound[caller]?.swiftTestingDiscoveryReferences?.insert(id)
                     }
                 }
             }
+            tables[SILModule.argumentInventoryPrefix + module] = [unparsedValueConformance ? "unparsed" : "version:1"]
             conformances.bind(module: module, into: &tables)
+            SwiftTestingArgumentEnums.declarations(declarationPrefix.joined(separator: "\n"), module: module, into: &tables)
             return SILModule(importedSymbols: importedSymbols, sharedSymbols: sharedSymbols, functions: bound,
                              dispatchTargets: tables, externalWitnesses: externalWitnesses)
         }
 
+
+        private var declarationPrefix: [String] = []
+        private var collectingDeclarations = true
+        private var declarationBytes = 0
+        private var unparsedValueConformance = false
 
         var importedSymbols = Set<String>()
         var sharedSymbols = Set<String>()
@@ -200,6 +216,7 @@ public enum SILParser {
         var taskLocalImmutableStorage = Set<String>()
         var testingRuntimeLines: [String]?
         var genericDispatch: SILGenericDispatch.Builder?
+        var branchReferences: SILBranchReferences.Builder?
         var pendingName = ""
         var pendingLocation: SourceRegion?
         var locations: [String: ClosedRange<Int>] = [:]
@@ -261,6 +278,16 @@ public enum SILParser {
         func consume(_ raw: String) {
             let line = raw.trimmingSILWhitespace()
             guard !line.isEmpty else { return }
+            if collectingDeclarations {
+                if line.hasPrefix("sil ") || line.hasPrefix("sil_global ") || line.hasPrefix("sil_scope ") ||
+                    line.hasPrefix("sil_vtable ") || line.hasPrefix("sil_witness_table ") {
+                    collectingDeclarations = false
+                } else if !line.hasPrefix("sil_stage ") && !line.hasPrefix("//") {
+                    declarationBytes += line.utf8.count
+                    if declarationBytes <= 2_000_000 { declarationPrefix.append(line) }
+                    else { declarationPrefix.removeAll(); collectingDeclarations = false }
+                }
+            }
             if current == nil {
                 if let record = testingRecord {
                     if line == "}" { testingRecord = nil }
@@ -289,6 +316,16 @@ public enum SILParser {
                 if line.hasPrefix("sil_witness_table") {
                     classTable = nil
                     let table = Pattern.groups(Expressions.witnessTable, in: line)
+                    // Generic receivers cannot be a native scalar or one of the
+                    // nongeneric enums admitted by the element contract. Unknown
+                    // monomorphic headers must not look like an empty inventory.
+                    let externalTable = Pattern.groups(Expressions.externalWitness, in: line)
+                    if table == nil && externalTable == nil && !SILGenericWitnessHeader.excludesNativeArgumentReceiver(line) {
+                        unparsedValueConformance = true
+                    }
+                    if let table {
+                        tables[SILModule.argumentConformancePrefix + table[2] + ":" + table[0], default: []].insert(table[1])
+                    }
                     witnessType = table?.first
                     witnessProtocol = table.flatMap { $0[2] == module ? $0[1] : nil }
                     if let witnessType, let witnessProtocol {
@@ -296,7 +333,8 @@ public enum SILParser {
                     }
                     scopeConformance = table.flatMap { $0[1] == "TestScoping" ? SILModule.scopeConformancePrefix + $0[2] + ":" + $0[0] : nil }
                     associatedScope = nil
-                    if let fields = Pattern.groups(Expressions.externalWitness, in: line) {
+                    if let fields = externalTable {
+                        tables[SILModule.argumentConformancePrefix + fields[2] + ":" + fields[0], default: []].insert(fields[1])
                         externalWitnesses[module + ":" + fields[1] + "@witness:" + fields[0], default: []].insert(fields[2])
                     }
                 } else if let witnessType, let witnessProtocol, line.hasPrefix("base_protocol "),
@@ -331,6 +369,9 @@ public enum SILParser {
                     testingFactoryLines = line.hasSuffix("-> @out Test {") ? [] : nil
                     testingRuntimeLines = [line]
                     genericDispatch = SILGenericDispatch.Builder(header: line, module: module)
+                    branchReferences = SILBranchReferences.Builder()
+                    branchReferences?.consume(line)
+                    current!.independentDependencies = []
                     current!.captureModules = [module]
                     current!.fileOperandCallees = []
                     current!.dynamicCallSignatures = []
@@ -341,6 +382,7 @@ public enum SILParser {
                     current!.hasModeledDiscoveryInstructions = true
                     current!.mayDestroyValue = false
                     current!.stateAccesses = []
+                    current!.instructionSourceLines = [:]
                     current!.receiverTypeOrigins = []
                     current!.receiverGenericCalls = []
                     literalMetatypes.removeAll(keepingCapacity: true)
@@ -412,13 +454,19 @@ public enum SILParser {
                     current!.swiftTestingFormattingRequirements = formattingRequirements
                 }
                 current!.compilerReferences = current!.dependencies
+                current!.branchReferences = branchReferences?.finish()
+                current!.processEnvironment = branchReferences?.completeLines.flatMap(SILProcessEnvironment.analyze)
                 current!.genericDispatch = genericDispatch?.finish()
                 current!.swiftTestingTaskLocal = testingRuntimeLines.flatMap { SwiftTestingTaskLocalProof.analyze($0, immutable: taskLocalImmutableStorage) }
-                current!.swiftTestingScopeFlow = testingRuntimeLines.flatMap(SwiftTestingRuntimeProof.scopeFlow)
-                current!.swiftTestingRuntimeBody = testingRuntimeLines.flatMap(SwiftTestingRuntimeProof.analyze)
+                current!.swiftTestingCaseProvider = testingRuntimeLines.flatMap(SwiftTestingCaseProviderProof.analyze)
+                let actorBody = testingRuntimeLines.flatMap(SwiftTestingMainActorLifetime.removingVerifiedOperations)
+                let runtimeBody = actorBody ?? testingRuntimeLines
+                current!.swiftTestingScopeFlow = runtimeBody.flatMap(SwiftTestingRuntimeProof.scopeFlow)
+                current!.swiftTestingRuntimeBody = runtimeBody.flatMap(SwiftTestingRuntimeProof.analyze)
                 if current!.swiftTestingRuntimeBody == nil, current!.swiftTestingScopeFlow?.modeledOperations == true {
                     current!.swiftTestingRuntimeBody = .init(version: 2, trivialResult: false, scopeForwarding: "cfg")
                 }
+                if actorBody != nil { current!.swiftTestingRuntimeBody?.mainActorLifetimeVersion = 1 }
                 if current!.dependencies.contains(where: SwiftTestingFactoryProof.isFactory) {
                     let evidence = SwiftTestingFactoryProof.analyze(testingFactoryLines ?? [],
                         modeledInstructions: current!.hasModeledDiscoveryInstructions == true)
@@ -439,9 +487,15 @@ public enum SILParser {
                 current = nil
                 return
             }
-            if let found = location(line) { addLocation(found) }
+            if let found = location(line) {
+                addLocation(found)
+                if !line.hasPrefix("//") {
+                    current!.instructionSourceLines?[found.path, default: []].insert(found.startLine)
+                }
+            }
             if line.hasPrefix("//") { return }
             genericDispatch?.consume(line)
+            branchReferences?.consume(line)
             if current!.hasModeledDiscoveryInstructions == true,
                !SwiftTestingDiscoveryEffects.models(line, directReferences: directReferences, nilActors: &nilActorValues) {
                 current!.hasModeledDiscoveryInstructions = nil
@@ -629,7 +683,7 @@ public enum SILParser {
                     let signature = String(line[start.upperBound..<end.lowerBound])
                     let call = match[0] + " " + match[1] + signature
                     current!.dynamicCallSignatures?.insert(call)
-                    if ExternalHelperEffects.tracksReceiverCallSite(declaration) || XCTestFoundationCallbacks.coders[declaration] != nil {
+                    if ExternalHelperEffects.tracksReceiverCallSite(declaration) || declaration == "XCUIApplication.launchEnvironment" || XCTestFoundationCallbacks.coders[declaration] != nil {
                         if let point = location(line), let fields = Pattern.groups(Expressions.location, in: line),
                            let column = Int(fields[2]), column > 0 {
                             current!.dynamicCallSites?.insert(call + "\t" + point.path + "\t" + String(point.startLine) + "\t" + String(column))

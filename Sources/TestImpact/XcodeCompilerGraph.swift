@@ -251,7 +251,11 @@ enum XcodeCompilerGraph {
                 verified[target] = Set(image.records.compactMap { inventory.byRecord[$0] })
             }
             graph.swiftTestingFactoriesByTarget = verified
-        } else { graph.swiftTestingFactoriesByTarget = nil }
+            graph.swiftTestingSDKRunnerTargets = Set(records.keys.filter { records[$0]?.sdkUIRunner == true && verified[$0] != nil })
+        } else {
+            graph.swiftTestingFactoriesByTarget = nil
+            graph.swiftTestingSDKRunnerTargets = nil
+        }
         graph.swiftTestingCasesByTarget = linkedTestingRecords?.filter { graph.swiftTestingFactoriesByTarget?[$0.key] != nil }.mapValues(\.cases)
         SwiftTestingDiscoveryRoots.bindTraitWitnesses(graph: &graph, tables: tables, compiler: compiler)
         let localModules = projectModules ?? Set(graph.functions.values.filter { !$0.regions.isEmpty }.map(\.module))
@@ -266,12 +270,15 @@ enum XcodeCompilerGraph {
                     continue
                 }
                 graph.functions[symbol]!.dependencies.formUnion(witnesses)
+                graph.functions[symbol]!.independentDependencies?.formUnion(witnesses)
                 genericEdges?.recordKnown(witnesses)
                 graph.functions[symbol]!.resolvedDynamicDeclarations.insert(requirement)
             }
             for declaration in graph.functions[symbol]!.dynamicDeclarations {
                 if let candidates = tables[declaration], !candidates.isEmpty {
                     graph.functions[symbol]!.dependencies.formUnion(candidates)
+                    graph.functions[symbol]!.independentDependencies?.formUnion(candidates)
+                    graph.functions[symbol]!.independentDependencies?.formUnion(candidates)
                     genericEdges?.record(candidates, for: declaration)
                     graph.functions[symbol]!.resolvedDynamicDeclarations.insert(declaration)
                 } else if let separator = declaration.range(of: "@witness:") {
@@ -296,6 +303,8 @@ enum XcodeCompilerGraph {
                     // Never turn a missing concrete table into proof of no impact.
                     let candidates = tables[general] ?? []
                     graph.functions[symbol]!.dependencies.formUnion(candidates)
+                    graph.functions[symbol]!.independentDependencies?.formUnion(candidates)
+                    graph.functions[symbol]!.independentDependencies?.formUnion(candidates)
                     genericEdges?.record(candidates, for: declaration)
                     graph.functions[symbol]!.uncertainties.insert("Unresolved project dispatch: " + declaration)
                     if !node.hasProjectRuntimeContext {
@@ -434,6 +443,7 @@ enum XcodeCompilerGraph {
                     }
                 }
                 graph.functions[symbol]!.dependencies.formUnion(overrideCandidates)
+                graph.functions[symbol]!.independentDependencies?.formUnion(overrideCandidates)
                 genericEdges?.record(overrideCandidates, for: declaration)
                 if !graph.functions[symbol]!.resolvedDynamicDeclarations.contains(declaration) {
                     // Objective-C entry points (including XCTest initializers)
@@ -442,6 +452,9 @@ enum XcodeCompilerGraph {
                     let candidates = (implementations[declaration] ?? []).union(overrideCandidates)
                     if !candidates.isEmpty {
                         graph.functions[symbol]!.dependencies.formUnion(candidates)
+                        graph.functions[symbol]!.independentDependencies?.formUnion(candidates)
+                    graph.functions[symbol]!.independentDependencies?.formUnion(candidates)
+                    graph.functions[symbol]!.independentDependencies?.formUnion(candidates)
                         genericEdges?.record(candidates, for: declaration)
                         graph.functions[symbol]!.resolvedDynamicDeclarations.insert(declaration)
                         continue

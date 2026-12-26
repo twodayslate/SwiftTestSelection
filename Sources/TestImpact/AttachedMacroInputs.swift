@@ -14,6 +14,24 @@ import CryptoKit
 enum AttachedMacroInputs {
     static let version = 4
 
+    /// Only the authenticated TestingMacros.SourceLocationMacro has this
+    /// coordinate contract. Arbitrary macros can also observe UTF-8 offsets
+    /// and lexical context; their full inputs above must remain unchanged.
+    static func testingSourceLocationInputs(_ tree: SourceFileSyntax, locations: SourceLocationConverter, path: String) -> [String]? {
+        guard !tree.hasError else { return nil }
+        var inputs: [String] = []
+        for token in tree.tokens(viewMode: .sourceAccurate) where token.tokenKind == .pound {
+            guard let node = token.parent?.as(MacroExpansionExprSyntax.self),
+                  node.macroName.text == "_sourceLocation" else { continue }
+            guard ["#_sourceLocation", "#_sourceLocation()"].contains(node.trimmedDescription) else { return nil }
+            let point = locations.location(for: node.positionAfterSkippingLeadingTrivia)
+            // Keep both physical and presumed coordinates. File identity stays
+            // semantic even under diagnosticLineColumn source-location policy.
+            inputs.append("\(path.utf8.count):\(path):\(point.line):\(point.column):\(point.presumedLine):\(point.presumedFile.utf8.count):\(point.presumedFile)")
+        }
+        return inputs
+    }
+
     static func capture(_ tree: SourceFileSyntax, locations: SourceLocationConverter, indexedMainActor: Bool = false) -> [String: [String]] {
         var inputs: [String: [String]] = [:]
         var digests: [SyntaxIdentifier: String] = [:]
@@ -106,7 +124,8 @@ enum AttachedMacroInputs {
 
     static func changedPaths(base: [String: SwiftSourceSnapshot], head: [String: SwiftSourceSnapshot],
                              unowned: [String: SwiftSourceSnapshot] = [:], historicalNames: Set<String> = [],
-                             uncertainImports: Set<String> = [], verifiedImports: [String: Set<String>] = [:], touching paths: Set<String>) -> Set<String> {
+                             uncertainImports: Set<String> = [], verifiedImports: [String: Set<String>] = [:],
+                             verifiedTestingSourceLocations: Set<String> = [], touching paths: Set<String>) -> Set<String> {
         let names = Set([base, head, unowned].flatMap { sources in
             sources.values.flatMap { file in
                 (file.helperDeclarationIssues ?? []).filter { $0.kind == "macro-declaration" }.map {
@@ -133,7 +152,13 @@ enum AttachedMacroInputs {
             else { candidates = usesPlugin ? nil : names }
             if candidates?.isEmpty == true { continue }
             func inputs(_ file: SwiftSourceSnapshot?) -> [String: [String]] {
-                let sites = file?.attachedAttributeInputs ?? [:]
+                var sites = file?.attachedAttributeInputs ?? [:]
+                if verifiedTestingSourceLocations.contains(key), !uncertainImports.contains(id.path),
+                   !names.contains("_sourceLocation"),
+                   let normalized = file?.testingSourceLocationInputs,
+                   normalized.count == (sites["#_sourceLocation"]?.count ?? 0) {
+                    sites["#_sourceLocation"] = normalized.isEmpty ? nil : normalized
+                }
                 guard let candidates else { return sites }
                 return sites.filter { candidates.contains($0.key.hasPrefix("#") ? String($0.key.dropFirst()) : $0.key) }
             }

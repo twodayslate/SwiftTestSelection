@@ -14,6 +14,7 @@ enum SwiftTestingTaskLocalProof {
         var parameter: Int? = nil
         var typesAuthenticated: Bool? = nil
         var valueType: String? = nil
+        var authenticatedValueType: String? = nil
     }
 
     static let withValue = "$ss9TaskLocalC30withValueNonisolatedNonsending_9operation4file4lineqd__x_qd__yYaKYCXESSSutYaKlF"
@@ -21,12 +22,17 @@ enum SwiftTestingTaskLocalProof {
     static let constructor = "$ss9TaskLocalC12wrappedValueAByxGx_tcfC"
     static let key = "$ss9TaskLocalC3keyBpvg"
     static let string = "$sSS21_builtinStringLiteral17utf8CodeUnitCount7isASCIISSBp_BwBi1_tcfC"
+    static let uuid = "$s10Foundation4UUIDVACycfC"
 
     private static let reference = try! NSRegularExpression(pattern: #"function_ref @([^ ]+) : "#)
     private static let global = try! NSRegularExpression(pattern: #"(?:alloc_global|global_addr) @([^ ,]+)"#)
     private static let callback = try! NSRegularExpression(pattern: #"(%\d+) : \$@noescape @Sendable @async @callee_guaranteed \(\) -> @error any Error"#)
     private static let values = try! NSRegularExpression(pattern: #"%\d+"#)
-    private static let optionalPayload = try! NSRegularExpression(pattern: #"TaskLocal<Optional<([A-Za-z_][A-Za-z_0-9]*)>>"#)
+    // Preserve the nominal owner path. The real consumer stores
+    // CloudUploadOutbox.StorageScope; accepting only a top-level identifier
+    // discarded its otherwise identical nil-initialization evidence. Generic,
+    // existential and private-discriminator spellings remain unsupported.
+    private static let optionalPayload = try! NSRegularExpression(pattern: #"TaskLocal<Optional<([A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)*)>>"#)
 
     private static func matches(_ regex: NSRegularExpression, _ text: String) -> [String] {
         regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map {
@@ -86,16 +92,19 @@ enum SwiftTestingTaskLocalProof {
         } else {
             let inputs = matches(callback, entry)
             guard header.contains("@async "), !header.contains("@inout "), inputs.count == 1,
-                  refs.count == 4, refs.contains(withValue), refs.contains(string) else { return nil }
-            let other = refs.filter { $0 != withValue && $0 != string }
+                  refs.contains(withValue), refs.contains(string) else { return nil }
+            let isUUID = optionalType == "UUID" && refs.contains(uuid)
+            guard refs.count == (isUUID ? 5 : 4) else { return nil }
+            let other = refs.filter { $0 != withValue && $0 != string && (!isUUID || $0 != uuid) }
             guard other.count == 2 else { return nil }
-            role = "scope"; links = ["storage": other[0], "callback": other[1]]; input = inputs[0]
+            role = isUUID ? "uuidScope" : "scope"; links = ["storage": other[0], "callback": other[1]]; input = inputs[0]
             let parameters = try! NSRegularExpression(pattern: #"(%\d+) : \$"#)
             parameter = matches(parameters, entry).firstIndex(of: inputs[0])
         }
         let body = optionalType.map { type in raw.map { $0.replacingOccurrences(of: "Optional<" + type + ">", with: "Optional<ReviewedStore>") } } ?? raw
-        guard let template = canonicalTemplates[role],
-              canonical(body, links: links, input: input, sdk: role.hasPrefix("sdk")) == template else { return nil }
+        let expected = [role] + (role == "optionalInitialize" ? ["optionalInitializeLoadable"] : [])
+        let normalized = canonical(body, links: links, input: input, sdk: role.hasPrefix("sdk"))
+        guard expected.contains(where: { canonicalTemplates[$0] == normalized }) else { return nil }
         return Evidence(role: role, links: links, parameter: parameter, valueType: optionalType)
     }
 
@@ -106,9 +115,13 @@ enum SwiftTestingTaskLocalProof {
         let names = SILOwnership.demangledNames(ids, compiler: compiler)
         for id in ids {
             guard let node = graph.functions[id], let e = node.swiftTestingTaskLocal else { continue }
-            let type = e.role == "storage" ? "Swift.Int" : node.module + "." + (e.valueType ?? "") + "?"
+            let foundationUUID = e.role == "optionalStorage" && e.valueType == "UUID" &&
+                names[id]?.hasSuffix(".unsafeMutableAddressor : Swift.TaskLocal<Foundation.UUID?>") == true
+            let payload = foundationUUID ? "Foundation.UUID" : node.module + "." + (e.valueType ?? "")
+            let type = e.role == "storage" ? "Swift.Int" : payload + "?"
             graph.functions[id]?.swiftTestingTaskLocal?.typesAuthenticated =
                 names[id]?.hasSuffix(".unsafeMutableAddressor : Swift.TaskLocal<" + type + ">") == true
+            graph.functions[id]?.swiftTestingTaskLocal?.authenticatedValueType = foundationUUID ? payload : nil
         }
     }
 
@@ -149,20 +162,28 @@ enum SwiftTestingTaskLocalProof {
             case "storage":
                 guard e.links.count == 3, let storage = e.links["storage"], let token = e.links["token"] else { return nil }
                 expectedState = ["global:" + storage, "global:" + token]
-            case "scope": guard e.links.count == 2 else { return nil }; expectedState = []
+            case "scope", "uuidScope": guard e.links.count == 2 else { return nil }; expectedState = []
             default: guard e.links.isEmpty else { return nil }; expectedState = []
             }
             guard n.stateAccesses == expectedState else { return nil }
             return e
         }
-        guard let scope = evidence(node.id, "scope"), scope.parameter != nil,
+        let isUUID = node.swiftTestingTaskLocal?.role == "uuidScope"
+        guard let scope = evidence(node.id, isUUID ? "uuidScope" : "scope"), scope.parameter != nil,
               let storageID = scope.links["storage"], let callbackID = scope.links["callback"],
-              node.compilerReferences == [storageID, callbackID, withValue, string], node.stateAccesses == [],
-              let storage = evidence(storageID, "storage"), storage.typesAuthenticated == true,
+              node.compilerReferences == Set([storageID, callbackID, withValue, string] + (isUUID ? [uuid] : [])), node.stateAccesses == [],
+              let address = graph.functions[storageID] else { return nil }
+        if isUUID {
+            guard scope.valueType == "UUID", address.swiftTestingTaskLocal?.authenticatedValueType == "Foundation.UUID",
+                  optionalStorage(address, store: "UUID", in: graph), graph.functions[uuid]?.hasProjectRuntimeContext != true else { return nil }
+        } else {
+            guard let storage = evidence(storageID, "storage"), storage.typesAuthenticated == true,
               let initializerID = storage.links["initialize"], let initializer = evidence(initializerID, "initialize"),
               initializer.links["storage"] == storage.links["storage"],
               graph.functions[storageID]?.compilerReferences == [initializerID],
-              graph.functions[initializerID]?.compilerReferences == [constructor],
+              graph.functions[initializerID]?.compilerReferences == [constructor] else { return nil }
+        }
+        guard
               evidence(withValue, "sdkWithValue") != nil, evidence(implementation, "sdkImpl") != nil, evidence(key, "sdkKey") != nil,
               graph.functions[withValue]?.compilerReferences == [implementation],
               graph.functions[implementation]?.compilerReferences == [key], graph.functions[key]?.compilerReferences == [],
@@ -171,14 +192,81 @@ enum SwiftTestingTaskLocalProof {
         return callbackID
     }
 
+    /// The SDK operation invokes its borrowed callback once and restores the
+    /// binding on both exits. This narrower proof says nothing about the key's
+    /// initialization, payload, setup, cleanup, state or lifetime effects.
+    static func borrowedOperationIsAuthenticated(in graph: DependencyGraph) -> Bool {
+        for (id, role, refs) in [(withValue, "sdkWithValue", Set([implementation])),
+                                  (implementation, "sdkImpl", Set([key])), (key, "sdkKey", Set<String>())] {
+            guard let node = graph.functions[id], let evidence = node.swiftTestingTaskLocal,
+                  evidence.version == 1, evidence.role == role, evidence.links.isEmpty,
+                  node.compilerReferences == refs, node.dependencies == refs,
+                  node.stateAccesses == [], node.mayDestroyValue != nil,
+                  node.dynamicDeclarations.isEmpty, node.resolvedDynamicDeclarations.isEmpty,
+                  node.dynamicCallSignatures == [], !node.hasProjectRuntimeContext,
+                  node.uncertainties.isSubset(of: ["Global state access", "Shared state access", "Raw pointer operation", "Indirect function invocation"]) else { return false }
+        }
+        return true
+    }
+
     // Whole-body templates captured with Xcode 27.3 / Swift 6.4.4. Literal Int
     // contents and diagnostic file strings are immaterial; their construction
     // and destruction remain checked. SDK bodies include their full signatures.
     private static let canonicalTemplates: [String: String] = Dictionary(uniqueKeysWithValues: templates.map { role, template in
-        (role, canonical(template.components(separatedBy: "\n"), links: [:], input: role == "scope" ? "%0" : nil, sdk: role.hasPrefix("sdk")))
+        (role, canonical(template.components(separatedBy: "\n"), links: [:], input: ["scope", "uuidScope"].contains(role) ? "%0" : nil, sdk: role.hasPrefix("sdk")))
     })
 
     private static let templates: [String: String] = [
+        "uuidScope": #"""
+        sil hidden @$s2UI6MarkerV7forwardyyyyYaYbKXEYaKF : $@convention(method) @async (@guaranteed @noescape @Sendable @async @callee_guaranteed () -> @error any Error, Marker) -> @error any Error {
+        bb0(%0 : $@noescape @Sendable @async @callee_guaranteed () -> @error any Error, %1 : $Marker):
+        %5 = enum $Optional<any Actor>, #Optional.none!enumelt
+        hop_to_executor %5
+        %7 = alloc_stack $()
+        %8 = function_ref @storage : $@convention(thin) () -> Builtin.RawPointer
+        %9 = apply %8() : $@convention(thin) () -> Builtin.RawPointer
+        %10 = pointer_to_address %9 to [strict] $*TaskLocal<Optional<ReviewedStore>>
+        %11 = load %10
+        strong_retain %11
+        %13 = alloc_stack $Optional<ReviewedStore>
+        %14 = init_enum_data_addr %13, #Optional.some!enumelt
+        %15 = metatype $@thin UUID.Type
+        %16 = function_ref @$s10Foundation4UUIDVACycfC : $@convention(method) (@thin UUID.Type) -> @out UUID
+        %17 = apply %16(%14, %15) : $@convention(method) (@thin UUID.Type) -> @out UUID
+        inject_enum_addr %13, #Optional.some!enumelt
+        %19 = function_ref @callback : $@convention(thin) @async @substituted <τ_0_0> (@sil_implicit_leading_param @guaranteed Builtin.ImplicitActor, @guaranteed @noescape @Sendable @async @callee_guaranteed () -> @error any Error) -> (@out τ_0_0, @error any Error) for <()>
+        %20 = partial_apply [callee_guaranteed] [on_stack] %19(%0) : $@convention(thin) @async @substituted <τ_0_0> (@sil_implicit_leading_param @guaranteed Builtin.ImplicitActor, @guaranteed @noescape @Sendable @async @callee_guaranteed () -> @error any Error) -> (@out τ_0_0, @error any Error) for <()>
+        %21 = mark_dependence %20 on %0
+        %22 = convert_function %21 to $@caller_isolated @noescape @async @callee_guaranteed @substituted <τ_0_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor) -> (@out τ_0_0, @error any Error) for <()>
+        %23 = string_literal utf8 "UI/Scope.swift"
+        %24 = integer_literal $Builtin.Word, 14
+        %25 = integer_literal $Builtin.Int1, -1
+        %26 = metatype $@thin String.Type
+        %27 = function_ref @$sSS21_builtinStringLiteral17utf8CodeUnitCount7isASCIISSBp_BwBi1_tcfC : $@convention(method) (Builtin.RawPointer, Builtin.Word, Builtin.Int1, @thin String.Type) -> @owned String
+        %28 = apply %27(%23, %24, %25, %26) : $@convention(method) (Builtin.RawPointer, Builtin.Word, Builtin.Int1, @thin String.Type) -> @owned String
+        %29 = integer_literal $Builtin.Int64, 5
+        %30 = struct $UInt (%29)
+        %31 = unchecked_bitwise_cast %5 to $Builtin.ImplicitActor
+        %32 = function_ref @$ss9TaskLocalC30withValueNonisolatedNonsending_9operation4file4lineqd__x_qd__yYaKYCXESSSutYaKlF : $@convention(method) @caller_isolated @async <τ_0_0 where τ_0_0 : Sendable><τ_1_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor, @in_guaranteed τ_0_0, @guaranteed @caller_isolated @noescape @async @callee_guaranteed @substituted <τ_0_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor) -> (@out τ_0_0, @error any Error) for <τ_1_0>, @guaranteed String, UInt, @guaranteed TaskLocal<τ_0_0>) -> (@out τ_1_0, @error any Error)
+        try_apply %32<Optional<ReviewedStore>, ()>(%7, %31, %13, %22, %28, %30, %11) : $@convention(method) @caller_isolated @async <τ_0_0 where τ_0_0 : Sendable><τ_1_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor, @in_guaranteed τ_0_0, @guaranteed @caller_isolated @noescape @async @callee_guaranteed @substituted <τ_0_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor) -> (@out τ_0_0, @error any Error) for <τ_1_0>, @guaranteed String, UInt, @guaranteed TaskLocal<τ_0_0>) -> (@out τ_1_0, @error any Error), normal bb1, error bb2
+        bb1(%34 : $()):
+        release_value %28
+        dealloc_stack %20
+        strong_release %11
+        destroy_addr %13
+        dealloc_stack %13
+        dealloc_stack %7
+        %41 = tuple ()
+        return %41
+        bb2(%43 : $any Error):
+        release_value %28
+        dealloc_stack %20
+        strong_release %11
+        destroy_addr %13
+        dealloc_stack %13
+        dealloc_stack %7
+        throw %43
+        """#,
         "scope": #"""
         sil @templateScope : $Function {
         bb0(%0 : $@noescape @Sendable @async @callee_guaranteed () -> @error any Error, %1 : $Marker):
@@ -278,6 +366,25 @@ enum SwiftTestingTaskLocalProof {
         store %7 to %2
         %10 = tuple ()
         return %10
+        """#,
+        // Loadable payloads construct Optional.none as a value; opaque payloads
+        // use inject_enum_addr above. Neither path constructs a payload value.
+        // Keep their full instruction, SSA-use and lifetime contracts separate.
+        "optionalInitializeLoadable": #"""
+        sil @templateInitialize : $Function {
+        bb0(%0 : $Builtin.RawPointer):
+        alloc_global @storage
+        %2 = global_addr @storage : $*TaskLocal<Optional<ReviewedStore>>
+        %3 = metatype $@thick TaskLocal<Optional<ReviewedStore>>.Type
+        %4 = enum $Optional<ReviewedStore>, #Optional.none!enumelt
+        %5 = alloc_stack $Optional<ReviewedStore>
+        store %4 to %5
+        %7 = function_ref @$ss9TaskLocalC12wrappedValueAByxGx_tcfC : $@convention(method) <τ_0_0 where τ_0_0 : Sendable> (@in τ_0_0, @thick TaskLocal<τ_0_0>.Type) -> @owned TaskLocal<τ_0_0>
+        %8 = apply %7<Optional<ReviewedStore>>(%5, %3) : $@convention(method) <τ_0_0 where τ_0_0 : Sendable> (@in τ_0_0, @thick TaskLocal<τ_0_0>.Type) -> @owned TaskLocal<τ_0_0>
+        dealloc_stack %5
+        store %8 to %2
+        %11 = tuple ()
+        return %11
         """#,
         "sdkWithValue": #"""
         sil shared [export_implementation] [available 12.0.0] @$ss9TaskLocalC30withValueNonisolatedNonsending_9operation4file4lineqd__x_qd__yYaKYCXESSSutYaKlF : $@convention(method) @caller_isolated @async <Value where Value : Sendable><R> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor, @in_guaranteed Value, @guaranteed @caller_isolated @noescape @async @callee_guaranteed @substituted <τ_0_0> (@sil_isolated @sil_implicit_leading_param @guaranteed Builtin.ImplicitActor) -> (@out τ_0_0, @error any Error) for <R>, @guaranteed String, UInt, @guaranteed TaskLocal<Value>) -> (@out R, @error any Error) {

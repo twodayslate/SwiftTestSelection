@@ -38,11 +38,15 @@ public struct XcodeBuildArtifact: Codable, Sendable {
     public var headOnlyBuildEvidence: HeadOnlyBuildEvidence? = nil
     public var helperBindingBuild: HelperBindingBuildEvidence? = nil
     public var helperBindingInputs: String? = nil
+    var macroLauncherFiles: [String: String]? = nil
+    var compilerPluginFiles: [String: String]? = nil
     public var helperFormattingBuild: HelperFormattingBuildEvidence? = nil
 
     mutating func captureBindingInputs(log: String, source: URL, sourceInputs: [String: String]? = nil,
                                        captured: CapturedSIL?, inspectClangImports: ((String, [String], [[String: Any]], CASImportMap?) -> [String: String])? = nil) throws {
         requiredCASMaps = captured?.requiredCASMaps
+        macroLauncherFiles = captured?.macroLauncherFiles.isEmpty == false ? captured?.macroLauncherFiles : nil
+        compilerPluginFiles = captured?.pluginBinaries.isEmpty == false ? captured?.pluginBinaries : nil
         linkedPlatformInputs = captured?.linkedInputs.filter { $0.value.failure == nil && $0.value.resolutions?.isEmpty == false }
         if let captured, !captured.missingCASModules.isEmpty {
             missingCASModules = captured.missingCASModules.sorted()

@@ -386,7 +386,7 @@ extension XcodeAnalysis {
             guard !decoded.isEmpty else { throw ImpactError("Cannot cache empty build settings.") }
             let normalized = try XcodeGraphCache.normalizedSettings(settings, workspace: workspace, aliases: keepBuild ? retained.map { [$0] } ?? [] : [])
             var identity = context
-            identity["schema"] = "xcode-analysis-cache-1/graph-15-generic-dispatch-11-inline-5-helper-contract-12-testing-records-44"
+            identity["schema"] = "xcode-analysis-cache-1/graph-15-generic-dispatch-11-inline-5-helper-contract-12-testing-records-62"
             identity["sourceParserVersion"] = String(SwiftSourceSnapshot.currentParserVersion)
             identity["repository"] = XcodeGraphCache.digest(Data(repository.utf8))
             identity["revision"] = revision
@@ -397,6 +397,7 @@ extension XcodeAnalysis {
             identity["settings"] = XcodeGraphCache.digest(normalized)
             identity["externalInputs"] = configuration.context
             identity["buildTimeSIL"] = captureMode?.identity ?? "replay"
+            identity["macroBootstrap"] = captureMode?.bootstrapIdentity ?? "none"
             var missReason = "No compatible cache entry"
             let found = reuseAnalysis ? try timed("graphLoad", revision: revision) { try cache.load(identity, onMiss: { missReason = $0 }) } : nil
             events.append(.init(phase: "cache", revision: revision, seconds: 0, detail: !reuseAnalysis ? "disabled: fresh extraction without cache lookup or publication" : found == nil ? "miss: " + missReason : "hit: no build, enumeration or extraction"))

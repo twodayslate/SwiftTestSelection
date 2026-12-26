@@ -15,6 +15,7 @@ public struct SwiftTestingRuntimeAudit: Encodable, Sendable {
     }
     public struct Effect: Encodable, Sendable {
         var symbol: String
+        var scope: Bool
         var name: String
         var path: [String]
         var regions: [SourceRegion]
@@ -33,6 +34,10 @@ public struct SwiftTestingRuntimeAudit: Encodable, Sendable {
         var producers: [String]
         var witnesses: [String: Bool]?
         var argumentProviders: [String]?
+        var argumentElementTypes: [String: String]?
+        var argumentConformanceInventoryComplete: Bool?
+        var argumentTypesAuthenticated: Bool?
+        var argumentAuthenticationFailures: [String: String]?
     }
     public struct ClangInputs: Encodable, Sendable {
         var verified: Bool
@@ -44,6 +49,8 @@ public struct SwiftTestingRuntimeAudit: Encodable, Sendable {
     public var revision: String?
     public var toolchain: String
     public var runtimeInventory: XcodeRuntimeInventory?
+    public var generatedSourceBoundaries: [String: [GeneratedSourceBoundary]]? = nil
+    public var unsupportedSourceInputs: [String: [String]]? = nil
     public var graphDiagnostics: [String]
     public var testDiagnostics: [String: [String]]
     public var discoveryEffects: [String: [String]]
@@ -72,37 +79,71 @@ public struct SwiftTestingRuntimeAudit: Encodable, Sendable {
                 completeWitnessInventory: witnesses?.isEmpty == false && node.swiftTestingRuntimeTraits?.witnessCount == witnesses?.count,
                 traits: SwiftTestingRuntimeProof.traits(node, in: graph),
                 argumentIteration: SwiftTestingRuntimeProof.arguments(node, in: graph), producers: producers,
-                witnesses: witnesses, argumentProviders: node.swiftTestingRuntimeArguments?.providers)
+                witnesses: witnesses, argumentProviders: node.swiftTestingRuntimeArguments?.providers,
+                argumentElementTypes: node.swiftTestingRuntimeArguments?.elementTypes,
+                argumentConformanceInventoryComplete: node.swiftTestingRuntimeArguments?.conformanceInventoryComplete,
+                argumentTypesAuthenticated: node.swiftTestingRuntimeArguments?.typesAuthenticated,
+                argumentAuthenticationFailures: node.swiftTestingRuntimeArguments?.authenticationFailures)
         }
         var callbacks: [String: Callback] = [:]
+        struct Context: Hashable {
+            var symbol: String
+            var scope: Bool
+        }
         for (root, scope) in roots {
             let supported = SwiftTestingRuntimeProof.bounded([root], in: graph, scope: scope)
-            var evidence: [Effect] = [], visited = Set<String>(), pending = [(root, [root])], cursor = 0
+            var evidence: [Effect] = [], visited = Set<Context>(), pending = [(Context(symbol: root, scope: scope), [root])], cursor = 0
             // The report is bounded independently of the proof. Truncation is
             // explicit and cannot turn an unsupported callback into a proof.
             while !supported && cursor < pending.count && visited.count < 512 {
-                let (id, path) = pending[cursor]; cursor += 1
-                guard visited.insert(id).inserted else { continue }
-                if SwiftTestingRuntimeProof.defaults.contains(id), graph.functions[id]?.hasProjectRuntimeContext != true { continue }
+                let (context, path) = pending[cursor]; cursor += 1
+                let id = context.symbol
+                guard visited.insert(context).inserted else { continue }
+                if !context.scope, SwiftTestingRuntimeProof.defaults.contains(id), graph.functions[id]?.hasProjectRuntimeContext != true { continue }
                 guard let node = graph.functions[id] else {
-                    evidence.append(Effect(symbol: id, name: id, path: path, regions: [], reasons: ["Missing compiler body"],
+                    evidence.append(Effect(symbol: id, scope: context.scope, name: id, path: path, regions: [], reasons: ["Missing compiler body"],
                         state: nil, dynamicDispatch: [], references: nil)); continue
+                }
+                // The TaskLocal contract has already checked the wrapper's
+                // storage and lifetime. Continue at the borrowed callback so
+                // those checked SDK operations are not reported as failures.
+                if context.scope, let callback = SwiftTestingTaskLocalProof.continuation(node, in: graph) {
+                    pending.append((Context(symbol: callback, scope: true), path + [callback]))
+                    continue
                 }
                 var reasons: [String] = []
                 if ![1, 2, 3].contains(node.swiftTestingRuntimeBody?.version ?? 0) { reasons.append("No supported runtime instruction/control-flow proof") }
+                if let body = node.swiftTestingRuntimeBody, (body.scopeForwarding != nil) != context.scope {
+                    reasons.append(context.scope ? "Evidence for an ordinary call does not prove callback forwarding" :
+                        "Evidence for callback forwarding does not prove an ordinary call")
+                }
                 if node.stateAccesses == nil { reasons.append("Missing state-access evidence") }
                 else if node.stateAccesses?.isEmpty == false { reasons.append("Shared storage requires an ownership contract") }
-                if node.mayDestroyValue != false { reasons.append("Value destruction requires a lifetime/effect contract") }
+                if node.mayDestroyValue != false && !SwiftTestingRuntimeProof.hasMainActorLifetime(node, in: graph) {
+                    reasons.append("Value destruction requires a lifetime/effect contract")
+                }
                 if !node.dynamicDeclarations.isEmpty { reasons.append("Dynamic dispatch requires receiver/effect evidence") }
                 reasons += node.uncertainties.sorted()
                 if node.compilerReferences == nil { reasons.append("Missing direct-reference provenance") }
                 else if node.dependencies != node.compilerReferences { reasons.append("Additional dispatch/runtime dependencies") }
                 if !reasons.isEmpty {
-                    evidence.append(Effect(symbol: id, name: node.name, path: path, regions: node.regions, reasons: reasons,
+                    evidence.append(Effect(symbol: id, scope: context.scope, name: node.name, path: path, regions: node.regions, reasons: reasons,
                         state: node.stateAccesses?.sorted(), dynamicDispatch: node.dynamicDeclarations.sorted(),
                         references: node.compilerReferences?.sorted()))
                 }
-                for ref in (node.compilerReferences ?? []).sorted() where !visited.contains(ref) { pending.append((ref, path + [ref])) }
+                var forwarded = Set<String>()
+                if context.scope {
+                    if node.swiftTestingRuntimeBody?.version == 2 {
+                        forwarded.formUnion(node.swiftTestingScopeFlow?.forwards.keys.map { $0 } ?? [])
+                    } else if let target = node.swiftTestingRuntimeBody?.scopeForwarding, target != "invoke" {
+                        forwarded.insert(target)
+                    }
+                }
+                for ref in (node.compilerReferences ?? []).sorted() {
+                    if ref == SwiftTestingMainActorLifetime.getter, SwiftTestingRuntimeProof.hasMainActorLifetime(node, in: graph) { continue }
+                    let next = Context(symbol: ref, scope: forwarded.contains(ref))
+                    if !visited.contains(next) { pending.append((next, path + [ref])) }
+                }
             }
             callbacks[root] = Callback(supported: supported, scope: scope, continuationPathsBounded: scope && SwiftTestingRuntimeProof.continuationBounded(root, in: graph), evidence: evidence, truncated: !supported && cursor < pending.count)
         }
@@ -117,7 +158,8 @@ public struct SwiftTestingRuntimeAudit: Encodable, Sendable {
             }
         }
         return Self(clangInputs: clang, revision: snapshot.buildArtifact?.revision, toolchain: graph.toolchain,
-            runtimeInventory: snapshot.runtimeInventory, graphDiagnostics: graph.diagnostics,
+            runtimeInventory: snapshot.runtimeInventory, generatedSourceBoundaries: snapshot.generatedSourceBoundaries,
+            unsupportedSourceInputs: snapshot.unsupportedSourceInputs, graphDiagnostics: graph.diagnostics,
             testDiagnostics: graph.testDiagnostics, discoveryEffects: discovery,
             processes: Set(snapshot.targets.filter(\.isTest).map(\.name)).reduce(into: [:]) {
                 $0[$1] = SwiftTestingProcessAudit(target: $1, current: snapshot, graph: graph)

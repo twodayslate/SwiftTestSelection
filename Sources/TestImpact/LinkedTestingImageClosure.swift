@@ -38,7 +38,10 @@ final class LinkedTestingImageClosure {
     private var potentialFrameworks = Set<String>()
     private var reachedFrameworks = Set<String>()
     private var availabilitySymbols = Set<String>()
+    private var sdkRuntimeDefinitions: [URL: Set<String>] = [:]
     private var definedSymbols: [URL: Set<String>] = [:]
+    private var sealedDynamicInputs: [String: String] = [:]
+    private var platformTestingLibraries: [String: Bool] = [:]
 
     init(productsPath: String?, searchDirectories: [URL], frameworkDirectories: [URL] = [], plainCases: [XCTestDiscoveryCase], frameworkCopies: [String: String] = [:], availabilityInputs: [String: LinkedAvailabilityInputs] = [:], diagnostic: @escaping (String) -> Void = { _ in }) {
         self.productsPath = productsPath
@@ -76,18 +79,17 @@ final class LinkedTestingImageClosure {
     }
 
     private func frameworkNames(at image: URL, layout: String) -> Set<String>? {
-        let platforms = ["1": ("macosx", "MacOSX"), "7": ("iphonesimulator", "iPhoneSimulator"),
-                         "8": ("appletvsimulator", "AppleTVSimulator"), "9": ("watchsimulator", "WatchSimulator"),
-                         "12": ("xrsimulator", "XRSimulator")]
+        let platforms = ["1": "macosx", "7": "iphonesimulator", "8": "appletvsimulator",
+                         "9": "watchsimulator", "12": "xrsimulator"]
         let fields = layout.split(separator: "\n").map { $0.split(whereSeparator: \.isWhitespace) }
         let names = fields.filter { $0.first == "platform" }.compactMap { $0.last.map(String.init) }
-        guard names.count == 1, let name = names.first, let (sdk, platform) = platforms[name],
+        guard names.count == 1, let name = names.first, let sdk = platforms[name],
               let output = try? CommandRunner.run("xcrun", ["--sdk", sdk, "--show-sdk-path"], at: image.deletingLastPathComponent()).text,
-              let developer = try? CommandRunner.run("xcode-select", ["-p"], at: image.deletingLastPathComponent()).text else { return nil }
+              let platform = try? CommandRunner.run("xcrun", ["--sdk", sdk, "--show-sdk-platform-path"], at: image.deletingLastPathComponent()).text else { return nil }
         let root = URL(fileURLWithPath: output.trimmingCharacters(in: .whitespacesAndNewlines))
-        let dev = URL(fileURLWithPath: developer.trimmingCharacters(in: .whitespacesAndNewlines))
+        let selectedPlatform = URL(fileURLWithPath: platform.trimmingCharacters(in: .whitespacesAndNewlines))
         let directories = [root.appendingPathComponent("System/Library/Frameworks"), root.appendingPathComponent("System/Library/PrivateFrameworks"),
-                           dev.appendingPathComponent("Platforms/" + platform + ".platform/Developer/Library/Frameworks")]
+                           selectedPlatform.appendingPathComponent("Developer/Library/Frameworks")]
         return Self.platformNamesCache.value(for: directories) {
             var result = Set(["Testing.framework", "XCTest.framework"])
             for directory in directories {
@@ -226,6 +228,12 @@ final class LinkedTestingImageClosure {
         for load in loads {
             guard !load.split(separator: "/").contains("..") else { return fail("Unsupported load " + load + " in " + image.path) }
             if load.hasPrefix("/System/Library/") || load.hasPrefix("/usr/lib/") || LinkedTestingRecords.testingLibraries.contains(load) { continue }
+            if load.hasPrefix("@rpath/_Testing_") || load.hasPrefix("@rpath/XCUIAutomation.framework/") {
+                let verified = platformTestingLibraries[load] ?? LinkedTestingPlatformLibrary.verified(load, platform: platform, at: directory)
+                platformTestingLibraries[load] = verified
+                guard verified else { return fail("Unverified platform Testing overlay or automation library " + load + " in " + image.path) }
+                continue
+            }
             guard load.hasPrefix("@rpath/") else { return fail("Unsupported load " + load + " in " + image.path) }
             let suffix = String(load.dropFirst("@rpath/".count))
             let parts = suffix.split(separator: "/", omittingEmptySubsequences: false)
@@ -269,11 +277,25 @@ final class LinkedTestingImageClosure {
             return fail("Missing imported-symbol inventory: " + image.path)
         }
         let loaders = Set(["_dlopen", "_dlsym", "_NSCreateObjectFileImageFromFile", "_NSLinkModule", "_CFBundleLoadExecutable", "_CFBundleLoadExecutableAndReturnError"])
+        var lookupProtection: LinkedAvailabilityInputs.LookupProtection?
         for loader in undefined.split(separator: "\n").map({ $0.trimmingCharacters(in: .whitespaces) }).filter(loaders.contains).sorted() {
             let proofs = availabilityInputs.filter { XcodeResourceInputs.path($0.key, relativeTo: "") == XcodeResourceInputs.path(image.path, relativeTo: "") }
-            if loader == "_dlsym", proofs.count == 1, let inputs = proofs.first?.value {
-                do { availabilitySymbols.formUnion(try inputs.protectedSymbols(image: image)) }
-                catch { return fail("Unverified dynamic loading _dlsym in " + image.path + ": " + String(describing: error)) }
+            if ["_dlsym", "_dlopen"].contains(loader), proofs.count == 1, let inputs = proofs.first?.value {
+                do {
+                    let linked = Set(children.compactMap { XcodeResourceInputs.path($0.0.path, relativeTo: "") })
+                    let protection = try lookupProtection ?? inputs.lookupProtection(image: image, linkedImages: linked)
+                    lookupProtection = protection
+                    availabilitySymbols.formUnion(protection.symbols)
+                    sdkRuntimeDefinitions[image] = protection.sdkDefinitions
+                    for (path, digest) in inputs.files.sorted(by: { $0.key < $1.key }) {
+                        guard let logical = XcodeResourceInputs.path(path, relativeTo: ""), linked.contains(logical) else { continue }
+                        guard sealedDynamicInputs[logical].map({ $0 == digest }) ?? true else {
+                            return fail("Conflicting sealed dynamic input: " + path)
+                        }
+                        sealedDynamicInputs[logical] = digest
+                    }
+                }
+                catch { return fail("Unverified dynamic loading " + loader + " in " + image.path + ": " + String(describing: error)) }
             } else {
                 return fail("Unverified dynamic loading " + loader + " in " + image.path + "; missing sealed caller/object proof")
             }
@@ -305,8 +327,14 @@ final class LinkedTestingImageClosure {
         }
         guard (try? ArtifactFiles.digest(image)) == digest else { return fail("Linked image changed during inventory: " + image.path) }
         if expectedInstallName == nil {
+            for (path, expected) in sealedDynamicInputs.sorted(by: { $0.key < $1.key }) {
+                guard PackageClangInputs.regular(path),
+                      (try? ArtifactFiles.digest(URL(fileURLWithPath: path))) == expected else {
+                    return fail("Sealed dynamic input changed during inventory: " + path)
+                }
+            }
             for (product, symbols) in definedSymbols.sorted(by: { $0.key.path < $1.key.path }) {
-                if let symbol = symbols.intersection(availabilitySymbols).sorted().first {
+                if let symbol = symbols.subtracting(sdkRuntimeDefinitions[product] ?? []).intersection(availabilitySymbols).sorted().first {
                     return fail("Interposed availability runtime symbol " + symbol + " in " + product.path)
                 }
             }

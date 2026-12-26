@@ -34,7 +34,7 @@ else: sys.exit('Unexpected Xcode invocation')
         path.chmod(0o755)
     helper = root / 'helper/capture-build.py'; helper.parent.mkdir()
     (helper.parent / 'Experimental').mkdir()
-    for name in ['prepare_sil_capture.py', 'capture_swiftc.py', 'capture_inputs.py']:
+    for name in ['prepare_sil_capture.py', 'capture_swiftc.py', 'capture_inputs.py', 'macro_launcher.py']:
         (helper.parent / 'Experimental' / name).write_text('# fixture\n')
     helper.write_text('''import json,os,pathlib,sys,time
 args=sys.argv

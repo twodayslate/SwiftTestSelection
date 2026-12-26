@@ -24,6 +24,10 @@ public struct FunctionNode: Codable, Sendable, Equatable {
     public var module: String
     public var name: String
     public var regions: [SourceRegion]
+    /// Exact physical SIL instruction lines, separate from the min/max regions
+    /// used for declaration binding. Initializers can be folded into a ctor
+    /// whose declaration starts outside the property's source range.
+    public var instructionSourceLines: [String: Set<Int>]? = nil
     /// Compiler-demangled nominal context, including the original module of an
     /// extended type. Nil is legacy/missing evidence; empty means unsupported.
     public var nominalTypeContext: String? = nil
@@ -38,6 +42,12 @@ public struct FunctionNode: Codable, Sendable, Equatable {
     /// callbacks), before broad dispatch candidates are added. Nil means legacy
     /// or unknown edge provenance.
     public var compilerReferences: Set<String>? = nil
+    /// Edges added by dispatch, runtime registration or implicit destruction.
+    /// Preserve these even if the same symbol is an unreachable function_ref.
+    var independentDependencies: Set<String>? = nil
+    /// Captured compiler control flow, never a source-text branch heuristic.
+    var branchReferences: SILBranchReferences.Body? = nil
+    var processEnvironment: SILProcessEnvironment.Evidence? = nil
     /// Complete uses of direct generic references and witness receivers before
     /// dispatch expansion. Missing/conflicting evidence retains broad edges.
     var genericDispatch: SILGenericDispatch.Body? = nil
@@ -66,6 +76,7 @@ public struct FunctionNode: Codable, Sendable, Equatable {
     public var swiftTestingTraitProducers: Set<String>? = nil
     var swiftTestingRuntimeBody: SwiftTestingRuntimeProof.Body? = nil
     var swiftTestingTaskLocal: SwiftTestingTaskLocalProof.Evidence? = nil
+    var swiftTestingCaseProvider: SwiftTestingCaseProviderProof.Evidence? = nil
     var swiftTestingScopeFlow: SwiftTestingRuntimeProof.ScopeFlow? = nil
     var swiftTestingRuntimeArguments: SwiftTestingRuntimeProof.Arguments? = nil
     var swiftTestingRuntimeTraits: SwiftTestingRuntimeProof.Traits? = nil
@@ -131,7 +142,14 @@ public struct FunctionNode: Codable, Sendable, Equatable {
             guard let lhs, let rhs else { return nil }
             return lhs.union(rhs)
         }
+        if var lines = instructionSourceLines, let otherLines = other.instructionSourceLines {
+            lines.merge(otherLines) { $0.union($1) }
+            instructionSourceLines = lines
+        } else { instructionSourceLines = nil }
         compilerReferences = union(compilerReferences, other.compilerReferences)
+        independentDependencies = union(independentDependencies, other.independentDependencies)
+        if branchReferences != other.branchReferences { branchReferences = nil }
+        if processEnvironment != other.processEnvironment { processEnvironment = nil }
         if genericDispatch != other.genericDispatch { genericDispatch = nil }
         fileOperandCallees = union(fileOperandCallees, other.fileOperandCallees)
         swiftTestingExistentialTypes = union(swiftTestingExistentialTypes, other.swiftTestingExistentialTypes)
@@ -145,6 +163,7 @@ public struct FunctionNode: Codable, Sendable, Equatable {
         if swiftTestingDeferredConditions != other.swiftTestingDeferredConditions { swiftTestingDeferredConditions = nil }
         if swiftTestingRuntimeBody != other.swiftTestingRuntimeBody { swiftTestingRuntimeBody = nil }
         if swiftTestingTaskLocal != other.swiftTestingTaskLocal { swiftTestingTaskLocal = nil }
+        if swiftTestingCaseProvider != other.swiftTestingCaseProvider { swiftTestingCaseProvider = nil }
         if swiftTestingScopeFlow != other.swiftTestingScopeFlow { swiftTestingScopeFlow = nil }
         if swiftTestingRuntimeArguments != other.swiftTestingRuntimeArguments { swiftTestingRuntimeArguments = nil }
         if swiftTestingRuntimeTraits != other.swiftTestingRuntimeTraits { swiftTestingRuntimeTraits = nil }
@@ -216,6 +235,9 @@ public struct DependencyGraph: Codable, Sendable {
     /// Version of the startup checks used to establish per-target process inventories.
     var swiftTestingProcessInventoryVersion: Int? = nil
     var swiftTestingProcessFailures: [String: String]? = nil
+    /// Only SDK UI agents whose native code, metadata and product layout were
+    /// authenticated at capture. Absence never implies a verified UI process.
+    var swiftTestingSDKRunnerTargets: Set<String>? = nil
     /// Factories reached from registrations in a platform-agent bundle, keyed by the
     /// Xcode target identifier. An absent key has incomplete linkage evidence.
     public var swiftTestingFactoriesByTarget: [String: Set<String>]? = nil

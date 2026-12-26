@@ -85,6 +85,9 @@ public struct SourceUnit: Codable, Sendable {
     public var syntaxFingerprint: String? = nil
     /// A surviving body can be compared without assuming old compiler edges.
     public var headOnlyBodySupported: Bool? = nil
+    /// Explicitly typed initializers and get-only computed properties separate
+    /// executable code from the unchanged name, type, modifiers and signature.
+    var isExecutableBody: Bool { kind == "function" || kind == "storedInitializer" || kind == "computedGetter" }
     /// Physical member-token positions when every possible file access can be checked against a compiler binding.
     var fileObservationAppendSites: Set<UInt64>? = nil
     /// Spelled Array type names whose primary-file references must also bind to Swift.Array.
@@ -143,6 +146,9 @@ public struct SourceUnit: Codable, Sendable {
     var swiftTestingMetadata: SwiftTestingSourceDeclarations.Arguments? = nil
     var swiftTestingSuiteMetadata: SwiftTestingSourceDeclarations.Arguments? = nil
     var swiftTestingBodyCandidate: Bool? = nil
+    /// Helpers share the SDK expression-macro candidate flag with test bodies;
+    /// their separate authentication still requires a captured macro inventory.
+    var isSwiftTestingHelperBodyCandidate: Bool { swiftTestingRole == nil && swiftTestingBodyCandidate == true }
     var hasInlineBody: Bool? = nil
     var fileUnreferencedInlineName: String? = nil
     /// File visibility and a closed expansion inventory allow a file-local unused-body proof.
@@ -214,7 +220,11 @@ public struct SourceUnit: Codable, Sendable {
     /// Compiler regions report presumed positions. Only a complete module-wide
     /// check can prove that another input did not redirect a symbol into this body.
     func containsCompilerLocation(of node: FunctionNode, physicalModules: Set<String>) -> Bool {
-        physicalModules.contains(node.module) && key.hasPrefix(node.module + ":") && node.regions.contains {
+        if kind == "storedInitializer" {
+            return physicalModules.contains(node.module) && key.hasPrefix(node.module + ":") &&
+                node.instructionSourceLines?[region.path]?.contains(where: { (region.startLine...region.endLine).contains($0) }) == true
+        }
+        return physicalModules.contains(node.module) && key.hasPrefix(node.module + ":") && node.regions.contains {
             $0.path == region.path && $0.startLine >= region.startLine && $0.startLine <= region.endLine
         }
     }
@@ -280,7 +290,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     /// Bump when parsing or supplemental syntax evidence changes; nil archives
     /// must be reparsed from Git rather than substituted for historical syntax.
     var indexedActor: IndexedActorLocations?
-    static let currentParserVersion = 84
+    static let currentParserVersion = 87
     /// Older snapshots can recover this inventory from Git while retaining their original parser version.
     var macroInputVersion: Int? = nil
     /// Ordinary module imports can only look up publicly visible Swift macros.
@@ -288,6 +298,8 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     var ordinaryMacroImports: Set<String>? = nil
     /// Attached attributes and freestanding macro sites, grouped by spelling.
     var attachedAttributeInputs: [String: [String]]? = nil
+    /// SDK SourceLocationMacro coordinates, usable only with sealed origin proof.
+    var testingSourceLocationInputs: [String]? = nil
     /// Set by the compiler capture. Git-only historical parses have no plugin inventory.
     var usesUnmodeledMacroPlugin: Bool? = nil
     var hasTestingMacroSites: Bool {
@@ -455,6 +467,12 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
     var indexedArrayAppendSites: Set<UInt64>? = nil
     var indexedArrayTypeSites: Set<UInt64>? = nil
     var indexedFileInitializers: [UInt64: String]? = nil
+    /// Syntactic ProcessInfo environment tokens and exact compiler USRs from
+    /// the fresh primary-file index. Nil bindings never establish SDK identity.
+    var environmentInputSites: [UInt64: String]? = nil
+    var indexedEnvironmentInputs: [UInt64: Set<String>]? = nil
+    var launchOperationSites: [UInt64: String]? = nil
+    var indexedLaunchOperations: [UInt64: Set<String>]? = nil
     var ownershipMayRunTests: Bool? = nil
     var ownershipSelectorLiterals: Set<String>? = nil
     public var identifierNames: Set<String>? = nil
@@ -515,9 +533,12 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
         let locations = SourceLocationConverter(fileName: path, tree: tree)
         var result = Self(units: [], inheritance: [:], diagnostics: [])
         result.parserVersion = Self.currentParserVersion
+        result.environmentInputSites = LaunchEnvironmentSyntax.inputSites(in: tree, locations: locations)
+        result.launchOperationSites = LaunchEnvironmentSyntax.launchSites(in: tree, locations: locations)
         result.ownershipFileObservations = []
         result.macroInputVersion = AttachedMacroInputs.version
         result.attachedAttributeInputs = text.contains("@") || text.contains("#") ? AttachedMacroInputs.capture(tree, locations: locations, indexedMainActor: indexedMainActor) : [:]
+        result.testingSourceLocationInputs = AttachedMacroInputs.testingSourceLocationInputs(tree, locations: locations, path: path)
         if result.attachedAttributeInputs?.isEmpty == false && !tree.hasError {
             let imports = tree.tokens(viewMode: .sourceAccurate).compactMap { token -> ImportDeclSyntax? in
                 guard token.tokenKind == .keyword(.import) else { return nil }
@@ -903,7 +924,8 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
             let syntax = fingerprint(node)
             let values = locationValues(node)
             let semantic = SourceUnit.withLocations(values, syntax: syntax)
-            var bodySupported = false, testingBodyCandidate = false
+            var bodySupported = false, testingBodyCandidate = false, testingHelperBodyCandidate = false
+            if kind == "storedInitializer" || kind == "computedGetter" { bodySupported = true }
             if let function = node.as(FunctionDeclSyntax.self) {
                 // Optional, tuple and generic wrappers can hide an opaque result
                 // whose inferred type changes callers without a surviving call edge.
@@ -937,6 +959,21 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
                         guard token.tokenKind == .pound else { return true }
                         guard let macro = token.parent?.as(MacroExpansionExprSyntax.self) else { return false }
                         return locationNames.contains(macro.macroName.text) || ["function", "expect", "require"].contains(macro.macroName.text)
+                    } == true
+                testingHelperBodyCandidate = testingEnclosingSupported && !hasOpaqueResult && hasMacro &&
+                    attributes.count == function.attributes.count && attributes.allSatisfy { $0 == "MainActor" } &&
+                    function.body?.tokens(viewMode: .sourceAccurate).allSatisfy { token in
+                        guard token.tokenKind == .pound else { return true }
+                        guard let macro = token.parent?.as(MacroExpansionExprSyntax.self) else { return false }
+                        if ["expect", "require"].contains(macro.macroName.text) {
+                            // Exit/throwing-test overloads can own generated
+                            // registration or callback work outside this body.
+                            // This helper contract covers ordinary expression
+                            // assertions, not every SDK macro with this name.
+                            return macro.arguments.first?.label == nil && macro.trailingClosure == nil &&
+                                macro.additionalTrailingClosures.isEmpty
+                        }
+                        return locationNames.contains(macro.macroName.text) || macro.macroName.text == "function"
                     } == true
                 bodySupported = enclosingSupported && attributes.count == function.attributes.count && attributes.allSatisfy { $0 == "MainActor" } &&
                     !hasOpaqueResult && !hasMacro
@@ -1145,7 +1182,7 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
             unit.builderLocations = builderOffsets.isEmpty ? [:] : locationDigest(builderOffsets)
             if suiteMetadata != nil, registrationDeclaration != nil { unit.swiftTestingSuiteInputs = registrationInputs("Suite") }
             unit.swiftTestingSuiteMetadata = suiteMetadata
-            unit.swiftTestingBodyCandidate = entryInputs?.bare == true && testingBodyCandidate ? true : nil
+            unit.swiftTestingBodyCandidate = (entryInputs?.bare == true && testingBodyCandidate) || testingHelperBodyCandidate ? true : nil
             unit.hasInlineBody = node.tokens(viewMode: .sourceAccurate).contains(where: { token in
                 token.tokenKind == .atSign && token.parent?.as(AttributeSyntax.self)?.canInlineBody == true
             }) ? true : nil
@@ -1248,6 +1285,12 @@ public struct SwiftSourceSnapshot: Codable, Sendable {
                 for member in value.memberBlock.members { walk(Syntax(member.decl), scope: names) }
             } else if let value = node.as(FunctionDeclSyntax.self) {
                 add(node, header: Syntax(value.with(\.body, nil)), kind: "function", scope: scope)
+            } else if let value = node.as(VariableDeclSyntax.self),
+                      let header = StoredInitializerSyntax.header(value, scope: scope) {
+                add(node, header: Syntax(header), kind: "storedInitializer", scope: scope)
+            } else if let value = node.as(VariableDeclSyntax.self),
+                      let header = ComputedGetterSyntax.header(value, scope: scope) {
+                add(node, header: Syntax(header), kind: "computedGetter", scope: scope)
             } else if node.is(InitializerDeclSyntax.self) || node.is(DeinitializerDeclSyntax.self) || node.is(VariableDeclSyntax.self) || node.is(SubscriptDeclSyntax.self) {
                 add(node, header: node, kind: "state", scope: scope)
             } else if let imported = node.as(ImportDeclSyntax.self) {

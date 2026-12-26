@@ -18,6 +18,24 @@ The initial supported payload is `Swift.Int` on the captured 64-bit ABI; other
 scalar types remain conservative until their construction/lifetime shapes have
 contracts. No source annotation or mapping opts a callback into this proof.
 
+An independent whole-body contract also accepts `TaskLocal<Foundation.UUID?>`
+initialized to nil and scoped with a freshly constructed `Foundation.UUID()`.
+The addressor's demangled type must identify Foundation's UUID, not a same-named
+project type. The captured call must construct only that SDK value in the
+optional payload, borrow the continuation on the stack, and destroy the same
+optional on both normal and error exits. The default nil initializer retains
+its separate authenticated contract. Arbitrary optional payloads do not gain
+this lifetime or construction proof.
+
+This models a case identity, not filesystem, preference or application isolation.
+The callback's actual effects still need their own proof. The native controls
+retain fallback for shared writes, foreign callbacks, key aliases, a non-nil
+default and a project UUID with effectful destruction. Missing authenticated
+Foundation identity, project replacement of its constructor, corrupted push/pop
+or cleanup instructions and incomplete archive evidence also reject narrowing.
+All 16 compiled scalar/UUID cases, six nested nil-storage cases and both captured
+ABI fixtures pass. These finite controls do not establish consumer-app exactness.
+
 ## Required evidence
 
 Whole-body SIL templates check the generated immutable storage, one-time token,

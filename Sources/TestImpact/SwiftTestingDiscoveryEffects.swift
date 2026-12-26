@@ -5,6 +5,7 @@ import Foundation
 /// Positive contracts for the subset of SIL used during registration. A new
 /// instruction or an opaque callee makes the shared discovery scope uncertain.
 enum SwiftTestingDiscoveryEffects {
+    static let mainActorSharedGetter = "$sScM6sharedScMvgZ"
     static let serializedGetter = "$s7Testing5TraitPA2A015ParallelizationB0VRszrlE10serializedAEvgZ"
 
     /// These operations construct SDK metadata or native Array storage. Their
@@ -20,10 +21,15 @@ enum SwiftTestingDiscoveryEffects {
         "$s7Testing5TraitPA2A7CommentVRszrlE6__lineyAESSFZ",
         "$s7Testing5TraitPA2A7CommentVRszrlE7__blockyAESSFZ",
         serializedGetter,
+        mainActorSharedGetter,
         "$s7Testing5TraitPA2A09ConditionB0VRszrlE7enabled2if_14sourceLocationAESbyYbKXA_AA7CommentVSgAA06SourceG0VtFZ",
         "$s7Testing5TraitPA2A09ConditionB0VRszrlE8disabled2if_14sourceLocationAESbyYbKXA_AA7CommentVSgAA06SourceG0VtFZ",
         "$s7Testing14SourceLocationV6__here6fileID0E4Path4line6columnACSS_SSS2itFZ",
         "$s7Testing14__SourceBoundsV21__uncheckedLowerBound05upperF0AcA0B8LocationV_Si4line_Si6columnttcfC",
+        // SDK Testing constructs an Objective-C selector for class methods whose
+        // names start with test. Its inlinable body only interns that String;
+        // it neither instantiates the suite nor dispatches the test method.
+        "$s7Testing26__xcTestCompatibleSelectory10ObjectiveC0E0VSgSSF",
     ]
 
     static func models(_ line: String, directReferences: [String: String], nilActors: inout Set<Substring>) -> Bool {
@@ -41,7 +47,16 @@ enum SwiftTestingDiscoveryEffects {
             guard operand.first == "%" else { return false }
             let end = operand.dropFirst().prefix(while: \.isNumber).endIndex
             guard end < operand.endIndex, operand[end] == "(" || operand[end] == "<" else { return false }
-            return directReferences[String(operand[..<end])] != nil
+            let callee = directReferences[String(operand[..<end])]
+            if opcode == "apply", let assignment, callee == mainActorSharedGetter,
+               Pattern.groups(#"^apply %\d+\(%\d+\) : \$@convention\(method\) \(@thick MainActor.Type\) -> @owned MainActor$"#,
+                              in: String(instruction).components(separatedBy: ", loc ")[0]
+                                .components(separatedBy: ", scope ")[0].components(separatedBy: " // ")[0]) != nil {
+                // The exact SDK singleton is not an arbitrary global actor.
+                // Factory cleanup separately proves its metatype and all uses.
+                nilActors.insert(line[..<assignment.lowerBound])
+            }
+            return callee != nil
         case "enum":
             if let assignment, instruction.hasPrefix("enum $Optional<any Actor>, #Optional.none!enumelt,") {
                 nilActors.insert(line[..<assignment.lowerBound])

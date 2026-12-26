@@ -20,6 +20,8 @@ struct CapturedSIL: Sendable {
     var systemClangInputs: [String: String] = [:]
     var linkedInputs: [String: LinkedAvailabilityInputs] = [:]
     var pluginBinaries: [String: String] = [:]
+    var sdkMacroLibraries: [String: Set<String>] = [:]
+    var macroLauncherFiles: [String: String] = [:]
     // Keep the sealed requirement even when partial coverage forces replay.
     // Such maps cannot establish the complete compiler input inventory.
     var casMaps: [String: CASImportMap] = [:]
@@ -47,7 +49,7 @@ struct CapturedSIL: Sendable {
     }
 
     struct Seal: Decodable {
-        struct Identity: Decodable { var context: String?; var helper: String?; var xcodebuildArguments: [String]? }
+        struct Identity: Decodable { var context: String?; var helper: String?; var xcodebuildArguments: [String]?; var macroTextEncoding: String?; var macroActivityMode: String? }
         var inputIdentity: Identity?
         var schemaVersion: Int
         var root: String
@@ -66,6 +68,7 @@ struct CapturedSIL: Sendable {
         var packageClangInputs: PackageClangSeal?
         var systemClangInputs: [String: String]?
         var linkedInputs: [String: LinkedAvailabilityInputs]?
+        var macroLaunchers: [String: String]?
     }
     struct Job: Decodable {
         var status: String
@@ -158,8 +161,24 @@ struct CapturedSIL: Sendable {
         for (path, digest) in responses { try record(path, digest) }
         var invalid = Set<String>(), diagnostics: [String] = []
         var pluginBinaries: [String: String] = [:]
+        var wrappedPlugins = Set<String>()
+        var launcherFiles: [String: String] = [:]
+        for (path, hash) in seal.macroLaunchers ?? [:] {
+            let receipt = URL(fileURLWithPath: path)
+            guard try ArtifactFiles.digest(receipt) == hash else { throw ImpactError("Captured macro launcher receipt changed") }
+            let launcher = try JSONDecoder().decode(CapturedMacroLauncher.self, from: Data(contentsOf: receipt))
+            let files = try launcher.verifiedFiles(receipt: receipt, session: directory, encoding: seal.inputIdentity?.macroTextEncoding,
+                activity: seal.inputIdentity?.macroActivityMode,
+                products: inputs.derivedData.appendingPathComponent("Build/Products"), productManifest: products)
+            try record(path, hash)
+            launcherFiles[path] = hash
+            for (path, hash) in files { try record(path, hash); launcherFiles[path] = hash }
+            pluginBinaries[launcher.binary] = launcher.binarySHA256
+            wrappedPlugins.insert(launcher.binary)
+        }
         var maps: [String: Set<CASImportMap?>] = [:]
         var printingArguments: [String: [String]] = [:], conflictingArguments = Set<String>()
+        var sdkMacroLibraries: [String: Set<String>] = [:]
         for (relative, digest) in seal.manifests.sorted(by: { $0.key < $1.key }) {
             let path = directory.appendingPathComponent(relative).standardizedFileURL.resolvingSymlinksInPath()
             guard path.path.hasPrefix(directory.resolvingSymlinksInPath().path + "/"), try ArtifactFiles.digest(path) == digest else {
@@ -170,19 +189,44 @@ struct CapturedSIL: Sendable {
             guard let i = job.arguments.firstIndex(of: "-module-name"), i + 1 < job.arguments.count else { throw ImpactError("Captured job has no module") }
             let module = job.arguments[i + 1]
             maps[module, default: []].insert(try CASImportMap(arguments: job.arguments, compiler: job.compiler, derived: inputs.derivedData))
-            if seal.macroInputs != nil {
+            do {
                 let arguments = job.arguments.filter { $0 != "-Xfrontend" }
                 var loaded = Set<String>()
+                var executables = Set<String>()
                 for index in arguments.indices {
                     let parts = arguments[index].split(separator: "=", maxSplits: 1).map(String.init)
-                    guard let flag = parts.first, ["-load-plugin-executable", "-load-plugin-library"].contains(flag) else { continue }
+                    guard let flag = parts.first, ["-load-plugin-executable", "-load-plugin-library", "-load-resolved-plugin"].contains(flag) else { continue }
                     var operand = parts.count == 2 ? parts[1] : index + 1 < arguments.count ? arguments[index + 1] : ""
-                    if flag == "-load-plugin-executable", let separator = operand.lastIndex(of: "#") { operand = String(operand[..<separator]) }
+                    var paths: [String]
+                    var executable: String?
+                    if flag == "-load-resolved-plugin" {
+                        let fields = operand.split(separator: "#", omittingEmptySubsequences: false).map(String.init)
+                        guard fields.count == 3, !fields[0].isEmpty || !fields[1].isEmpty, !fields[2].isEmpty else {
+                            throw ImpactError("Module \(module): malformed resolved macro plugin operand")
+                        }
+                        paths = fields.prefix(2).filter { !$0.isEmpty }
+                        if fields[0].isEmpty { executable = fields[1] }
+                    } else {
+                        if flag == "-load-plugin-executable" {
+                            guard let separator = operand.lastIndex(of: "#"), separator < operand.index(before: operand.endIndex) else {
+                                throw ImpactError("Module \(module): missing executable macro module")
+                            }
+                            operand = String(operand[..<separator]); executable = operand
+                        }
+                        paths = [operand]
+                    }
                     guard !operand.isEmpty, !operand.hasPrefix("-") else { throw ImpactError("Module \(module): missing captured macro plugin operand") }
-                    loaded.insert(canonical(URL(fileURLWithPath: operand, relativeTo: URL(fileURLWithPath: job.directory)).path))
+                    for path in paths {
+                        let binary = canonical(URL(fileURLWithPath: path, relativeTo: URL(fileURLWithPath: job.directory)).path)
+                        loaded.insert(binary)
+                        if path == executable { executables.insert(binary) }
+                    }
                 }
-                guard let binaries = job.pluginBinaries, Set(binaries.keys) == loaded else {
+                guard Set(job.pluginBinaries?.keys.map { $0 } ?? []) == loaded else {
                     throw ImpactError("Module \(module): missing exact loaded macro plugin binary inventory")
+                }
+                if seal.inputIdentity?.macroTextEncoding != nil, !executables.isSubset(of: wrappedPlugins) {
+                    throw ImpactError("Module \(module): missing sealed encoding launcher for an executable macro")
                 }
             }
             for (binary, hash) in job.pluginBinaries ?? [:] {
@@ -207,6 +251,8 @@ struct CapturedSIL: Sendable {
             let sources = Set(job.sourceFiles.map { absolute($0).path })
             guard sources == Set((seal.inventory[module] ?? []).map(canonical)) else { invalid.insert(module); continue }
             for (source, hash) in job.sources { try record(absolute(source).path, hash) }
+            let sdkLibraries = SDKMacroLibraries.authenticated(arguments: job.arguments, compiler: job.compiler, files: job.pluginBinaries ?? [:])
+            sdkMacroLibraries[module] = sdkMacroLibraries[module].map { $0.intersection(sdkLibraries) } ?? sdkLibraries
             if let command = job.moduleInterfaceCommand(), printingArguments[module].map({ $0 == command }) != false {
                 printingArguments[module] = command
             } else {
@@ -263,6 +309,8 @@ struct CapturedSIL: Sendable {
             result.fingerprints[path] = digest
         }
         result.pluginBinaries = pluginBinaries
+        result.sdkMacroLibraries = sdkMacroLibraries.filter { modules[$0.key] != nil }
+        result.macroLauncherFiles = launcherFiles
         result.moduleInterfaceCommands = printingArguments.filter { modules[$0.key] != nil && !conflictingArguments.contains($0.key) }
         result.buildSeal = (inputs.derivedData.appendingPathComponent("Build/Products"), products, logDigest, settingsDigest)
         try result.macroInputs?.validate(root: root, derived: inputs.derivedData)
