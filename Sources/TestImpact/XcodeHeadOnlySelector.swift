@@ -771,9 +771,12 @@ enum XcodeHeadOnlySelector {
                 baseRevision: baseRevision, buildFailure: buildEvidenceFailure, changed: changed, affected: affected)
             // Close only the changed value's observation boundary. The
             // contract never certifies whole processes or callback lifetimes.
-            let literal = mappingIndex.flatMap { mappings in
-                diagnostics.isEmpty && excludedChanges.isEmpty && excludedTestEntries.isEmpty
-                    ? LiteralInputReview(review: testingReview, mappings: mappings).evaluate() : nil
+            let literal: LiteralInputReview.Result?
+            if current.mappings?.literalInputs != nil, changed.count == 1, !affected.isEmpty,
+               diagnostics.isEmpty, excludedChanges.isEmpty, excludedTestEntries.isEmpty, let mappingIndex {
+                literal = LiteralInputReview(review: testingReview, mappings: mappingIndex).evaluate()
+            } else {
+                literal = nil
             }
             literalDecision = literal?.decision
             let valueBounded = literal?.validated == true
