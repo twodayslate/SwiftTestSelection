@@ -312,6 +312,42 @@ or product verification, including for empty reports. For library clients, set
 directly can call `XcodeTestGraph.validateMappingSymbols(mappingFile:revision:buildContext:)`
 first and handle `MappingValidationError`.
 
+### Reviewed literal inputs
+
+Head-only selection can bound a single literal edit when a v3 declared policy
+uses `diagnosticLineColumn` and both revisions agree on `literalInputs`.
+The author must review all runtime readers, including startup, discovery,
+callbacks, raw file access, environment overrides and other cases. A declaration
+that misses an observer can miss a test. Keep the default fallback when those
+relationships are unknown.
+
+A policy contains a `sourceDigest` and an array of `rules`. Every rule names a
+target, a kind and a rationale. No rule supplies a list of selected tests.
+
+- `testDiagnostic` applies to standalone SDK `#expect` comments in test methods.
+  The named entry and compiled callers must agree.
+- `scopeDiagnostic` names the source, owner and member of a shared
+  `TestScoping` implementation. Every entry in the target must reach the body.
+- `privateCounter` names the source, owner and member of a private final
+  class with an immutable instance `Mutex<Int>` seed. Direct test constructors
+  must agree with all compiled readers.
+- `launchFixture` names the source, owner, member, argument label and mode.
+  Declare this only if that mode can come exclusively from direct native test
+  assignments. Audit inherited settings, other processes, computed values and
+  helper launches. The immutable input must bind through `launchEnvironmentRules`.
+  The direct assignments must match the fixture feature. Only the single guarded
+  compiler edge is excluded from indirect feature propagation. Independent
+  compiler paths, direct feature owners, dependencies and file readers remain.
+
+One endpoint must match the reviewed inventory. Compute SHA-256 over the
+UTF-8 byte-sorted Git paths selected by `ReviewedLiteralInputs.digest`, using
+path, NUL, lowercase Git blob ID and LF for each entry. Review the new inventory
+before renewing the digest. Both endpoints must have identical code except for
+one plain string segment or decimal seed. Additional reviewed documentation is
+permitted. Unverified inputs and scopes retain normal selection. The
+`literalInputDecision` records the matched contract or refusal. The separate
+runtime inventory retains the original warnings.
+
 **Mappings are dependency declarations, not measured coverage.** They must cover app startup, shared services, and other cross-process behavior relevant to each UI test. An incorrect but syntactically valid mapping cannot be detected automatically. Narrowing is conditional on the declared boundaries being complete.
 
 To use declared UI boundaries as the complete runtime dependency contract, add
