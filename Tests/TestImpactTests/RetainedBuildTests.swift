@@ -139,3 +139,26 @@ func retainedCapturePublicationRequiresOriginalProductSnapshot(change: String) t
         #expect(!FileManager.default.fileExists(atPath: bundle.appendingPathComponent("head-graph.json").path))
     }
 }
+
+@Test func concurrentVerificationRequiresFullDependenciesAndLiveEvidence() throws {
+    var original = XcodeTestGraph(targets: [], tests: ["T/S/test()"])
+    original.dependencies = DependencyGraph(functions: ["entry": FunctionNode(id: "entry", module: "T", name: "entry")])
+    let bytes = try GraphArchive.encode(original)
+    let pending = try #require(try GraphArchive.PendingDependencies(bytes))
+    let complete = try pending.finish { $0.diagnostics = ["live check ran"] }
+    #expect(complete.dependencies?.functions == original.dependencies?.functions)
+    #expect(complete.diagnostics == ["live check ran"])
+    #expect(throws: ImpactError.self) { try pending.finish { _ in throw ImpactError("stale CAS") } }
+    #expect(try GraphArchive.PendingDependencies(JSONEncoder().encode(original)) == nil)
+
+    // Keep both the metadata and checksum valid. The independently parsed
+    // dependency body is still mandatory, even if all live checks succeed.
+    let magic = Data("STIGRAPH1\n".utf8)
+    var envelope = try #require(try PropertyListSerialization.propertyList(from: bytes.dropFirst(magic.count + 64), format: nil) as? [String: Any])
+    var body = try #require(envelope["graph"] as? [String: Any])
+    body["nodes"] = Data([0])
+    envelope["graph"] = body
+    let payload = try PropertyListSerialization.data(fromPropertyList: envelope, format: .binary, options: 0)
+    let damaged = try #require(try GraphArchive.PendingDependencies(magic + Data(XcodeGraphCache.digest(payload).utf8) + payload))
+    #expect(throws: ImpactError.self) { try damaged.finish { _ in } }
+}

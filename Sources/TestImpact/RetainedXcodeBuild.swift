@@ -33,7 +33,8 @@ enum RetainedXcodeBuild {
 
     static func publish(graph: inout XcodeTestGraph, revision: String, context: [String: String], toolchain: String,
                         workspace: URL, settings: Data, inputIdentity: [String: String], capture: CapturedSIL? = nil,
-                        headOnlyEvidence: HeadOnlyBuildEvidence? = nil, changedMacroPaths: Set<String> = []) throws -> URL {
+                        headOnlyEvidence: HeadOnlyBuildEvidence? = nil, changedMacroPaths: Set<String> = [],
+                        workers: Int = 1) throws -> URL {
         let products = workspace.appendingPathComponent("DerivedData/Build/Products")
         let runs = try FileManager.default.contentsOfDirectory(at: products, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "xctestrun" }
@@ -47,7 +48,7 @@ enum RetainedXcodeBuild {
         context["sdkAndArchitecture"] = Set(decoded.map { entry in
             ["CONFIGURATION", "SDK_NAME", "PLATFORM_NAME", "ARCHS"].map { entry.buildSettings[$0] ?? "" }.joined(separator: "|")
         }).sorted().joined(separator: "\n")
-        let productManifest = try ArtifactFiles.manifest(at: products)
+        let productManifest = try ArtifactFiles.manifest(at: products, workers: workers)
         let logDigest = try ArtifactFiles.digest(logFile), settingsDigest = try ArtifactFiles.digest(settingsFile)
         // Publish the snapshot checked against the original seal, never a newly
         // adopted product set after the base revision has finished building.
@@ -66,12 +67,14 @@ enum RetainedXcodeBuild {
             guard headOnlyEvidence.matches(graph.buildArtifact!) else { throw ImpactError("Head-only audit does not match retained build inputs") }
             graph.buildArtifact?.headOnlyBuildEvidence = headOnlyEvidence
         }
-        graph.buildArtifact?.helperFormattingBuild = try? .capture(log: Data(contentsOf: logFile), settings: settings,
-            source: workspace.appendingPathComponent("source"), derived: workspace.appendingPathComponent("DerivedData"), captured: capture)
-        let clang = XcodeResourceInputs.ClangImporter(derived: workspace.appendingPathComponent("DerivedData"),
-            source: workspace.appendingPathComponent("source"), log: String(decoding: try Data(contentsOf: logFile), as: UTF8.self), packageSeal: capture?.packageClangInputs, systemInputs: capture?.systemClangInputs ?? [:])
-        try graph.buildArtifact?.captureBindingInputs(log: String(decoding: Data(contentsOf: logFile), as: UTF8.self),
-            source: workspace.appendingPathComponent("source"), captured: capture, inspectClangImports: clang.record)
+        let bytes = try Data(contentsOf: logFile)
+        guard XcodeGraphCache.digest(bytes) == logDigest else { throw ImpactError("Retained build log changed during publication") }
+        let log = String(decoding: bytes, as: UTF8.self)
+        let source = workspace.appendingPathComponent("source"), derived = workspace.appendingPathComponent("DerivedData")
+        graph.buildArtifact?.helperFormattingBuild = try? .capture(log: bytes, settings: settings, source: source, derived: derived, captured: capture)
+        let clang = XcodeResourceInputs.ClangImporter(derived: derived, source: source, log: log, packageSeal: capture?.packageClangInputs,
+            systemInputs: capture?.systemClangInputs ?? [:], workers: workers)
+        try graph.buildArtifact?.captureBindingInputs(log: log, source: source, captured: capture, inspectClangImports: clang.record)
         if let evidence = graph.buildArtifact?.helperBindingBuild {
             graph.buildArtifact?.headOnlyBuildEvidence?.hasOnlySystemClangInputs = clang.onlySystemInputs
             graph.buildArtifact?.headOnlyBuildEvidence?.clangInputFailure = clang.failure
@@ -86,7 +89,7 @@ enum RetainedXcodeBuild {
                     return id.module
                 })
                 if !modules.isEmpty {
-                    graph.buildArtifact?.macroDeclarations = try? CompilerMacroDeclarations.capture(modules: modules, sil: capture, build: evidence)
+                    graph.buildArtifact?.macroDeclarations = try? CompilerMacroDeclarations.capture(modules: modules, sil: capture, build: evidence, workers: workers)
                 }
             }
         }
@@ -111,7 +114,7 @@ enum RetainedXcodeBuild {
     /// Decode exactly the bytes bound by the completion marker. Selection
     /// restores runtime imports immediately; verification authenticates them
     /// together with the other executable inputs, before using the inventory.
-    static func sealedGraph(from path: URL) throws -> XcodeTestGraph {
+    static func sealedData(from path: URL) throws -> Data {
         guard !FileManager.default.fileExists(atPath: path.deletingLastPathComponent().appendingPathComponent("state").path) else {
             throw ImpactError("Retained build is incomplete. Build and select again into a new directory.")
         }
@@ -120,7 +123,11 @@ enum RetainedXcodeBuild {
         guard completion.schemaVersion == 1, completion.graphDigest == XcodeGraphCache.digest(bytes) else {
             throw ImpactError("Retained head graph is incomplete, corrupt, or incompatible. Build and select again.")
         }
-        let graph = try GraphArchive.decodeValue(XcodeTestGraph.self, from: bytes)
+        return bytes
+    }
+
+    static func sealedGraph(from path: URL) throws -> XcodeTestGraph {
+        let graph = try GraphArchive.decode(sealedData(from: path))
         try graph.buildArtifact?.verifyCapturedCompilerInputs()
         return graph
     }

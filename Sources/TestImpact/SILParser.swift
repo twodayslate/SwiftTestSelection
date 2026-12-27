@@ -242,14 +242,18 @@ public enum SILParser {
         var usedMetatypeInputs = Set<String>()
 
         func location(_ line: String) -> SourceRegion? {
-            guard line.containsASCII("loc "), let fields = Pattern.groups(Expressions.location, in: line),
-                  let lineNumber = Int(fields[1]), lineNumber > 0 else { return nil }
-            var rawPath = fields[0]
-            if rawPath.utf8.contains(UInt8(ascii: "\\")) {
-                rawPath = rawPath.replacingOccurrences(of: #"\""#, with: "\"")
+            guard line.containsASCII("loc ") else { return nil }
+            let rawPath: String, lineNumber: Int
+            if let simple = line.simpleSILLocation() {
+                (rawPath, lineNumber) = simple
+            } else {
+                guard let fields = Pattern.groups(Expressions.location, in: line),
+                      let number = Int(fields[1]), number > 0 else { return nil }
+                lineNumber = number
+                rawPath = fields[0].replacingOccurrences(of: #"\""#, with: "\"")
                     .replacingOccurrences(of: #"\\"#, with: "\\")
+                guard rawPath.hasPrefix("/") else { return nil }
             }
-            guard rawPath.hasPrefix("/") else { return nil }
             let relative: String
             if let cached = paths[rawPath] {
                 relative = cached
@@ -490,15 +494,17 @@ public enum SILParser {
                 current = nil
                 return
             }
-            if let found = location(line) {
+            let instructionLocation = location(line)
+            if let found = instructionLocation {
                 addLocation(found)
                 if !line.hasPrefix("//") {
                     current!.instructionSourceLines?[found.path, default: []].insert(found.startLine)
                 }
             }
             if line.hasPrefix("//") { return }
-            genericDispatch?.consume(line)
-            branchReferences?.consume(line)
+            let prefix = line.asciiSILInstructionPrefix()
+            genericDispatch?.consume(line, prefix: prefix)
+            branchReferences?.consume(line, prefix: prefix)
             if current!.hasModeledDiscoveryInstructions == true,
                !SwiftTestingDiscoveryEffects.models(line, directReferences: directReferences, nilActors: &nilActorValues) {
                 current!.hasModeledDiscoveryInstructions = nil
@@ -554,7 +560,7 @@ public enum SILParser {
                     metatypeInputs[text.substring(with: match.range(at: 2)), default: []].insert(text.substring(with: match.range(at: 1)))
                 }
             } else if !metatypeInputs.isEmpty && !line.hasPrefix("debug_value ") && !line.hasPrefix("debug_value_addr ") {
-                let instruction = String(line.components(separatedBy: " // ")[0])
+                let instruction = line.asciiSILInstructionPrefix(keepingLocations: true) ?? line.components(separatedBy: " // ")[0]
                 let text = instruction as NSString
                 for match in Expressions.valueReference.matches(in: instruction, range: NSRange(location: 0, length: text.length)) {
                     usedMetatypeInputs.insert(text.substring(with: match.range))
@@ -642,7 +648,7 @@ public enum SILParser {
                         let proof = unreachableNilSome && symbol == SDKReceiverContracts.objectBridge ? SDKReceiverContracts.unreachableNil : arguments
                         current!.receiverGenericCalls?.insert(symbol + "\t" + proof)
                         if SDKReceiverContracts.errorFormatting.contains(symbol),
-                           text.substring(with: match.range(withName: "opcode")) != "partial_apply", let point = location(line) {
+                           text.substring(with: match.range(withName: "opcode")) != "partial_apply", let point = instructionLocation {
                             let site = symbol + "\t" + arguments + "\t" + point.path + ":" + String(point.startLine)
                             if current!.assertionFormattingSites == nil { current!.assertionFormattingSites = [] }
                             current!.assertionFormattingSites!.insert(site)
@@ -687,7 +693,7 @@ public enum SILParser {
                     let call = match[0] + " " + match[1] + signature
                     current!.dynamicCallSignatures?.insert(call)
                     if ExternalHelperEffects.tracksReceiverCallSite(declaration) || declaration == "XCUIApplication.launchEnvironment" || XCTestFoundationCallbacks.coders[declaration] != nil {
-                        if let point = location(line), let fields = Pattern.groups(Expressions.location, in: line),
+                        if let point = instructionLocation, let fields = Pattern.groups(Expressions.location, in: line),
                            let column = Int(fields[2]), column > 0 {
                             current!.dynamicCallSites?.insert(call + "\t" + point.path + "\t" + String(point.startLine) + "\t" + String(column))
                         } else {
@@ -699,7 +705,8 @@ public enum SILParser {
                 current!.uncertainties.insert("Dynamic dispatch: \(match[0]) \(match[1])")
             }
             // Retain dependency flow through common function-value conversions.
-            if line.containsASCII(" = "), let match = Pattern.groups(Expressions.conversion, in: line), knownValues.contains(match[1]) {
+            if !knownValues.isEmpty, line.containsASCII(" = "),
+               let match = Pattern.groups(Expressions.conversion, in: line), knownValues.contains(match[1]) {
                 knownValues.insert(match[0])
                 if let symbol = directReferences[match[1]] { directReferences[match[0]] = symbol }
             }

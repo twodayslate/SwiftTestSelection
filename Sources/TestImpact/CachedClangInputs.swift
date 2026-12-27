@@ -43,7 +43,24 @@ struct CachedClangInputs {
         tree = command[i + 1]
     }
 
-    func validateIdentity(name: String, map: String, imports: [[String: Any]]) throws {
+    /// Preserve multiplicity. A duplicate matching row is ambiguous even
+    /// when both entries refer to the same PCM.
+    struct Imports {
+        private var counts: [String: [String: Int]] = [:]
+
+        init(_ entries: [[String: Any]]) {
+            for entry in entries {
+                guard let path = entry["clangModulePath"] as? String,
+                      let key = entry["clangModuleCacheKey"] as? String else { continue }
+                let name = URL(fileURLWithPath: path).lastPathComponent
+                counts[name, default: [:]][key, default: 0] += 1
+            }
+        }
+
+        func hasUniqueMatch(_ file: String, key: String) -> Bool { counts[file]?[key] == 1 }
+    }
+
+    func validateIdentity(name: String, map: String, imports: Imports) throws {
         let names = command.indices.filter { command[$0] == "-module-name" }
         guard names.count == 1, let i = names.first, i + 2 < command.count, command[i + 1] == name,
               command[i + 2] == "-direct-clang-cc1-module-build", i + 3 < command.count, command[i + 3] == map else {
@@ -51,10 +68,9 @@ struct CachedClangInputs {
         }
         let clang = command.enumerated().compactMap { index, word in word == "-Xcc" && index + 1 < command.count ? command[index + 1] : nil }
         for index in clang.indices where clang[index] == "-fmodule-file-cache-key" {
-            guard index + 2 < clang.count, imports.filter({
-                ($0["clangModulePath"] as? String).map { URL(fileURLWithPath: $0).lastPathComponent } == clang[index + 1] &&
-                $0["clangModuleCacheKey"] as? String == clang[index + 2]
-            }).count == 1 else { throw ImpactError("Missing or ambiguous cached PCM dependency: " + name) }
+            guard index + 2 < clang.count, imports.hasUniqueMatch(clang[index + 1], key: clang[index + 2]) else {
+                throw ImpactError("Missing or ambiguous cached PCM dependency: " + name)
+            }
         }
     }
 

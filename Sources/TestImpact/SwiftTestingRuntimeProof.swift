@@ -95,7 +95,7 @@ enum SwiftTestingRuntimeProof {
         var forwarding: String?, calls = 0, callbackUses = 0
         var blocks: [String] = []
         for raw in lines.dropFirst() {
-            let line = raw.components(separatedBy: ", loc ")[0].components(separatedBy: ", scope ")[0].components(separatedBy: " // ")[0]
+            let line = raw.silInstructionPrefix()
             if line.isEmpty || line.hasPrefix("//") { continue }
             if line.hasPrefix("bb") {
                 blocks.append(String(line.prefix { $0 != "(" && $0 != ":" }))

@@ -502,7 +502,8 @@ extension XcodeAnalysis {
                 retainedGraphPath = try timed("retainBuild", revision: revision) {
                     try RetainedXcodeBuild.publish(graph: &result, revision: revision, context: context,
                         toolchain: toolchain, workspace: workspace, settings: settings,
-                        inputIdentity: identity, headOnlyEvidence: headOnlyEvidence, changedMacroPaths: Set(changes.map(\.path)))
+                        inputIdentity: identity, headOnlyEvidence: headOnlyEvidence, changedMacroPaths: Set(changes.map(\.path)),
+                        workers: options.extractionWorkers)
                 }.path
             }
             graphSucceeded = true
@@ -547,7 +548,8 @@ extension XcodeAnalysis {
             retainedGraphPath = try timed("retainBuild", revision: comparison.head!) {
                 try RetainedXcodeBuild.publish(graph: &current, revision: comparison.head!, context: context,
                     toolchain: toolchain, workspace: pendingCapture.workspace, settings: pendingCapture.settings,
-                    inputIdentity: pendingCapture.identity, capture: pendingCapture.capture, headOnlyEvidence: headOnlyEvidence, changedMacroPaths: Set(changes.map(\.path)))
+                    inputIdentity: pendingCapture.identity, capture: pendingCapture.capture, headOnlyEvidence: headOnlyEvidence,
+                    changedMacroPaths: Set(changes.map(\.path)), workers: options.extractionWorkers)
             }.path
         }
         let sourceCache = try headOnly ? XcodeBaseSourceCache(root: root, base: comparison.base) : nil

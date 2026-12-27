@@ -6,6 +6,32 @@ import Testing
 @testable import TestImpact
 
 #if os(macOS)
+@Test func pcmDependenciesRequireOneExactBasenameAndKey() {
+    let entry = ["clangModulePath": "/tmp/PCM path/Core.pcm", "clangModuleCacheKey": "original"]
+    let alternate = ["clangModulePath": "/tmp/Other/Core.pcm", "clangModuleCacheKey": "other"]
+    let imports = CachedClangInputs.Imports([entry, alternate])
+    #expect(imports.hasUniqueMatch("Core.pcm", key: "original"))
+    #expect(!imports.hasUniqueMatch("Core.pcm", key: "unknown"))
+    #expect(!imports.hasUniqueMatch("Other.pcm", key: "original"))
+    let duplicate = CachedClangInputs.Imports([alternate, entry, entry])
+    #expect(!duplicate.hasUniqueMatch("Core.pcm", key: "original"))
+}
+
+@Test func cachedPCMHeaderCoveragePreservesAliasAndMissingChecks() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let header = directory.appendingPathComponent("original.h"), alias = directory.appendingPathComponent("alias.h")
+    try Data("header".utf8).write(to: header)
+    try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: header)
+    let files = [header.path: "digest"]
+    #expect(XcodeResourceInputs.ClangImporter.covers([header.path], in: files))
+    #expect(XcodeResourceInputs.ClangImporter.covers([header.path, alias.path], in: files))
+    try FileManager.default.removeItem(at: alias)
+    try Data("header".utf8).write(to: alias)
+    #expect(!XcodeResourceInputs.ClangImporter.covers([header.path, alias.path], in: files))
+}
+
 @Test func cachedPCMProducerPreservesModuleMapPath() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
     let derived = root.appendingPathComponent("DerivedData")
@@ -33,13 +59,13 @@ import Testing
     let key = try #require(entry["clangModuleCacheKey"] as? String)
     let path = try #require(entry["clangModuleMapPath"] as? String)
     let producer = try CachedClangInputs(reader: reader, key: key)
-    try producer.validateIdentity(name: "ReviewShim", map: path, imports: entries)
+    try producer.validateIdentity(name: "ReviewShim", map: path, imports: .init(entries))
     var blobs: [String: String] = [:]
     let inputs = try producer.files(reader: reader, notes: [:], blobs: &blobs)
     let digest = try ArtifactFiles.digest(header)
     #expect(inputs.contains { URL(fileURLWithPath: $0.key).resolvingSymlinksInPath() == header.resolvingSymlinksInPath() && $0.value == digest })
     #expect(throws: ImpactError.self) {
-        try producer.validateIdentity(name: "ReviewShim", map: path + ".substituted", imports: entries)
+        try producer.validateIdentity(name: "ReviewShim", map: path + ".substituted", imports: .init(entries))
     }
 }
 
@@ -50,7 +76,7 @@ import Testing
         "-direct-clang-cc1-module-build", map, "-Xcc -I/tmp/overlay/headers",
         "-Xcc -fmodule-map-file='/tmp/remap maps/module.modulemap'", "-Xcc -Dremap=1"]
     let proof = try CachedClangInputs(commandLine: Data((words.joined(separator: "\0") + "\0").utf8))
-    try proof.validateIdentity(name: "overlay", map: map, imports: [])
+    try proof.validateIdentity(name: "overlay", map: map, imports: .init([]))
     #expect(proof.tree == tree)
     #expect(proof.command.contains("-I/tmp/overlay/headers"))
     #expect(proof.command.contains("-fmodule-map-file=/tmp/remap maps/module.modulemap"))
@@ -235,6 +261,9 @@ func cachedPCMInputPathsDoNotActAsCompilerOptions(_ folder: String) throws {
     let verifiedClang = importer.onlySystemInputs
     #expect(verifiedClang, "\(importer.failure ?? "")")
     #expect(sealed.count > entries.count)
+    let parallel = XcodeResourceInputs.ClangImporter(derived: derived, systemInputs: maps, workers: 3)
+    #expect(parallel.record(compiler, args, entries, map) == sealed)
+    #expect(parallel.onlySystemInputs && parallel.failure == nil)
     // A build-wide capture can include an iOS target alongside the macOS job.
     // Each invocation seals its own platform and still checks selected bytes.
     let otherSDK = try CommandRunner.run("xcrun", ["--sdk", "iphonesimulator", "--show-sdk-path"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -278,7 +307,7 @@ func cachedPCMInputPathsDoNotActAsCompilerOptions(_ folder: String) throws {
     let pcmKey = try #require(entries[clangIndex]["clangModuleCacheKey"] as? String)
     let producer = try CachedClangInputs(reader: reader, key: pcmKey)
     #expect(throws: ImpactError.self) {
-        try producer.validateIdentity(name: entries[clangIndex]["moduleName"] as? String ?? "", map: "/substituted/module.modulemap", imports: entries)
+        try producer.validateIdentity(name: entries[clangIndex]["moduleName"] as? String ?? "", map: "/substituted/module.modulemap", imports: .init(entries))
     }
     let list = root.appendingPathComponent("Example.SwiftFileList")
     try Data(source.path.utf8).write(to: list)
@@ -310,6 +339,9 @@ func cachedPCMInputPathsDoNotActAsCompilerOptions(_ folder: String) throws {
     capture.fingerprints[source.path] = try ArtifactFiles.digest(source)
     let declarations = try CompilerMacroDeclarations.capture(modules: ["Example"], sil: capture, build: binding)
     #expect(declarations.namesByModule["Example"]?.contains("fileID") == true)
+    let parallelDeclarations = try CompilerMacroDeclarations.capture(modules: ["Example"], sil: capture, build: binding, workers: 3)
+    #expect(parallelDeclarations.namesByModule == declarations.namesByModule)
+    #expect(parallelDeclarations.buildInputs == declarations.buildInputs)
     var artifact = XcodeBuildArtifact(revision: "head", context: [:], toolchain: "swift",
         buildLogDigest: "log", buildSettingsDigest: "settings", productsDirectory: root.path,
         xctestrun: "Example.xctestrun", products: products)

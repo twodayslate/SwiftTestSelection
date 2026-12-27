@@ -402,6 +402,10 @@ struct CapturedSIL: Sendable {
         // Oversized or unknown-size inputs run alone. Both errors and evidence
         // merge in the same path order as a single worker.
         let limit = min(max(1, workers), 8)
+        // Give each worker a few small primaries to pull from while a larger
+        // one is still parsing. The active worker and aggregate byte limits
+        // stay fixed, and BoundedWork reports results in input order.
+        let window = 4 * limit
         let budget = 48 * 1024 * 1024
         var batch: [URL] = [], remaining = budget
         func flush() throws {
@@ -423,7 +427,7 @@ struct CapturedSIL: Sendable {
             if !batch.isEmpty, cost > remaining { try flush() }
             batch.append(file)
             remaining -= cost
-            if batch.count == limit || remaining == 0 { try flush() }
+            if batch.count == window || remaining == 0 { try flush() }
         }
         if !batch.isEmpty { try flush() }
         return result

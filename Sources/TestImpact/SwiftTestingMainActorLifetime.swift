@@ -13,7 +13,8 @@ enum SwiftTestingMainActorLifetime {
             #" : \$@convention\(method\) \(@thick MainActor.Type\) -> @owned MainActor$"#)
 
     static func removingVerifiedOperations(_ raw: [String]) -> [String]? {
-        guard let reference else { return nil }
+        guard let reference,
+              raw.contains(where: { $0.containsASCII(" = function_ref @") && $0.contains(getter) }) else { return nil }
         let lines = raw.map {
             $0.silInstructionPrefix().trimmingCharacters(in: .whitespaces)
         }.filter { !$0.isEmpty && !$0.hasPrefix("//") && !$0.hasPrefix("debug_value") }

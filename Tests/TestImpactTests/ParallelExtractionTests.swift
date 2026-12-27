@@ -132,7 +132,14 @@ private func extractionLog(_ modules: [String], root: URL) -> String {
 @Test func capturedPrimariesPreserveOrderedEvidenceAndRejectTampering() throws {
     let root = try extractionFixture()
     defer { try? FileManager.default.removeItem(at: root) }
-    let files = ["C", "A", "B"].map { root.appendingPathComponent($0 + ".sil") }
+    var files = ["C", "A", "B"].map { root.appendingPathComponent($0 + ".sil") }
+    // Span more than one primary window with two or three workers. Duplicate
+    // definitions must still merge into the same evidence as a serial scan.
+    for index in 0..<10 {
+        let extra = root.appendingPathComponent("Z\(index).sil")
+        try FileManager.default.copyItem(at: root.appendingPathComponent("A.sil"), to: extra)
+        files.append(extra)
+    }
     let capture = CapturedSIL(modules: ["A": files], fingerprints: try Dictionary(uniqueKeysWithValues:
         files.map { ($0.path, try ArtifactFiles.digest($0)) }), diagnostics: [])
     let serial = try #require(try capture.parse(module: "A", sourceRoot: root))
@@ -161,6 +168,8 @@ private func extractionLog(_ modules: [String], root: URL) -> String {
     let graph = extract()
     #expect(graph.diagnostics.isEmpty)
     #expect(graph.functions["shared"]?.dependencies.isSuperset(of: ["A", "B", "C"]) == true)
+    try Data("modified".utf8).write(to: root.appendingPathComponent("Z9.sil"))
+    #expect(extract().diagnostics.contains { $0.contains("input/output changed") && $0.contains("Z9.sil") })
     // The lexicographically earlier failure wins even if C finishes first.
     for name in ["C", "B"] { try Data("modified".utf8).write(to: root.appendingPathComponent(name + ".sil")) }
     let invalid = extract()

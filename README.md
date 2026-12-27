@@ -2119,10 +2119,20 @@ Saved-graph selection needs no extraction workers.
 
 Fragments merge in original compiler-invocation order, preserving ownership and
 cross-module dispatch. For a sealed capture, one module at a time uses up to N
-workers to parse its primaries. Batches target at most 48 MiB of input. Larger
-or unknown-size primaries run alone. File size guides scheduling only. Each
+workers to parse its primaries. Each batch has at most four primaries per worker
+and targets at most 48 MiB of input across all workers. This lets a free worker
+pick up another small primary while a larger file finishes. Larger or
+unknown-size primaries run alone. File size guides scheduling only. Each
 sealed fragment retains its digest check, and errors and evidence merge in
 path order. This avoids writing and decoding an archive per captured module.
+
+When a sealed capture contains Swift Testing declarations and N is greater
+than one, one worker inspects the linked images while the other workers read
+SIL. The next module can use the entire budget once inspection finishes.
+Discovery binding always waits for the full linked inventory. Missing
+evidence and process diagnostics continue to apply. The `linkedTestingRecords`
+and `captureConsumption` intervals can overlap. Use the parent `extraction`
+duration for elapsed time, counting it once.
 
 Without a capture, each compiler job owns a unique temporary SIL file, removed
 on success or failure. Worker failures remain explicit conservative graph

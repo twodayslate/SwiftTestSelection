@@ -299,13 +299,28 @@ public struct XcodeAnalysis {
             guard let module = modules[target.name] else { continue }
             plainCases[target.name] = target.sourceFiles.flatMap { sources[module + ":" + $0]?.xctestDiscoveryCases ?? [] }
         }
-        var linkedFailures: [String: String] = [:]
-        let linkedRecords = sources.values.contains { $0.swiftTestingDeclarations?.tests.isEmpty == false }
-            ? LinkedTestingRecords.capture(testRun: xctestrun, products: derived.appendingPathComponent("Build/Products"), plainCases: plainCases, frameworkCopies: evidence?.frameworkCopies() ?? [:], availabilityInputs: captured?.linkedInputs ?? [:],
-                diagnostic: { target, reason in if linkedFailures[target] == nil { linkedFailures[target] = reason } }) : nil
-        measurement("linkedTestingRecords", Date().timeIntervalSince(extractionStart))
-        var dependencies = XcodeCompilerGraph.extract(log: log, sourceRoot: sourceRoot, directory: directory, derived: scratch, progress: progress, ownership: ownership, workers: configuration.extractionWorkers, cancellation: extractionCancellation, moduleCache: moduleCache, captured: captured, measurement: measurement, allowCompilerReplay: allowCompilerReplay, linkedTestingRecords: linkedRecords)
-        dependencies.swiftTestingProcessFailures = (dependencies.swiftTestingProcessFailures ?? [:]).merging(linkedFailures) { prior, _ in prior }
+        let hasDeclarations = sources.values.contains { $0.swiftTestingDeclarations?.tests.isEmpty == false }
+        let products = derived.appendingPathComponent("Build/Products")
+        let copies = hasDeclarations ? evidence?.frameworkCopies() ?? [:] : [:]
+        let inputs = captured?.linkedInputs ?? [:]
+        let workers = configuration.extractionWorkers
+        let inspection = LinkedRecordCapture(overlap: hasDeclarations && captured != nil && workers > 1) { [plainCases] in
+            guard hasDeclarations else { return .init() }
+            var failures: [String: String] = [:]
+            let records = LinkedTestingRecords.capture(testRun: xctestrun, products: products,
+                plainCases: plainCases, frameworkCopies: copies, availabilityInputs: inputs,
+                diagnostic: { target, reason in if failures[target] == nil { failures[target] = reason } })
+            return .init(records: records, failures: failures)
+        }
+        var dependencies = XcodeCompilerGraph.extract(log: log, sourceRoot: sourceRoot, directory: directory,
+            derived: scratch, progress: progress, ownership: ownership, workers: workers, cancellation: extractionCancellation,
+            moduleCache: moduleCache, captured: captured, measurement: measurement, allowCompilerReplay: allowCompilerReplay,
+            inspection: inspection)
+        // Always drain on early extraction errors as well, before any product
+        // cleanup, integrity recheck or publication of the graph.
+        let linked = inspection.finish()
+        measurement("linkedTestingRecords", linked.seconds)
+        dependencies.swiftTestingProcessFailures = (dependencies.swiftTestingProcessFailures ?? [:]).merging(linked.failures) { prior, _ in prior }
         measurement("extraction", Date().timeIntervalSince(extractionStart))
         progress("Binding compiler dependencies to \(tests.count) enumerated tests…")
         let binding = AnalysisMeasurement()

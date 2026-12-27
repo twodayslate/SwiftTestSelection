@@ -6,7 +6,8 @@ import Foundation
 enum XcodeCompilerGraph {
     static func extract(log: String, sourceRoot: URL, directory: URL, derived: URL,
                         progress: (String) -> Void, ownership: [String: Set<String>] = [:],
-                        workers: Int = 1, cancellation: XcodeExtractionCancellation = .init(), moduleCache: XcodeModuleCache? = nil, captured: CapturedSIL? = nil, measurement: (String, Double) -> Void = { _, _ in }, allowCompilerReplay: Bool = true, linkedTestingRecords: [String: LinkedTestingRecords.Inventory]? = nil) -> DependencyGraph {
+                        workers: Int = 1, cancellation: XcodeExtractionCancellation = .init(), moduleCache: XcodeModuleCache? = nil, captured: CapturedSIL? = nil, measurement: (String, Double) -> Void = { _, _ in }, allowCompilerReplay: Bool = true, linkedTestingRecords: [String: LinkedTestingRecords.Inventory]? = nil,
+                        inspection: LinkedRecordCapture? = nil) -> DependencyGraph {
         var graph = DependencyGraph()
         graph.compilerImplicitImports = [:]
         guard (1...8).contains(workers) else {
@@ -83,7 +84,7 @@ enum XcodeCompilerGraph {
                     let captureStart = Date()
                     do {
                         if let capturedModule = try captured?.parse(module: job.module, sourceRoot: sourceRoot,
-                                workers: workers, cancellation: cancellation) {
+                                workers: inspection?.parserWorkers(workers) ?? workers, cancellation: cancellation) {
                             result.measurements["captureConsumption"] = Date().timeIntervalSince(captureStart)
                             return (try publish(capturedModule), [consumption.report("Captured SIL \(job.module): validated primary coverage; skipped compiler replay")], false)
                         }
@@ -185,7 +186,8 @@ enum XcodeCompilerGraph {
             graph.diagnostics = ["Compiler dependency extraction failed: \(error)"]
             return graph
         }
-        resolveDispatch(&graph, tables: dispatch, externalWitnesses: externalWitnesses, projectModules: Set(jobs.map(\.module)), compiler: jobs.first?.compiler, linkedTestingRecords: linkedTestingRecords)
+        resolveDispatch(&graph, tables: dispatch, externalWitnesses: externalWitnesses, projectModules: Set(jobs.map(\.module)), compiler: jobs.first?.compiler,
+                        linkedTestingRecords: inspection.map { $0.finish().records } ?? linkedTestingRecords)
 
         return graph
     }

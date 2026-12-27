@@ -282,6 +282,62 @@ public enum GraphArchive {
         snapshot.dependencies = graph
     }
 
+    private static func checkedPayload(_ data: Data) throws -> Data {
+        guard data.count >= magic.count + 64 else { throw ImpactError("Truncated compact graph") }
+        let payload = data.dropFirst(magic.count + 64)
+        guard String(decoding: data.dropFirst(magic.count).prefix(64), as: UTF8.self) == XcodeGraphCache.digest(payload) else {
+            throw ImpactError("Compact graph checksum mismatch")
+        }
+        return payload
+    }
+
+    /// Independent reads from the same immutable, checksummed envelope.
+    /// Keep the dependency graph mandatory. The header is sufficient to
+    /// start authenticating the build, never to validate mappings or run.
+    struct PendingDependencies: Sendable {
+        private struct Header: Decodable {
+            struct Graph: Decodable { var schema: Int }
+            var metadata: Data
+            var graph: Graph
+        }
+        private enum Part: Sendable {
+            case dependencies(DependencyGraph)
+            case verified(XcodeTestGraph)
+        }
+
+        private let payload: Data
+        let metadata: XcodeTestGraph
+
+        init?(_ data: Data) throws {
+            guard data.starts(with: magic) else { return nil }
+            payload = try checkedPayload(data)
+            let header = try PropertyListDecoder().decode(Header.self, from: payload)
+            metadata = try JSONDecoder().decode(XcodeTestGraph.self, from: header.metadata)
+            guard metadata.dependencies == nil else { throw ImpactError("Ambiguous compact graph dependencies") }
+        }
+
+        /// Both operations must finish successfully before the caller gets
+        /// the full graph. Decoding never reopens the graph file.
+        func finish(checking verify: @escaping @Sendable (inout XcodeTestGraph) throws -> Void) throws -> XcodeTestGraph {
+            let parts = try BoundedWork.map([true, false], workers: 2) { decode -> Part in
+                if decode {
+                    let envelope = try PropertyListDecoder().decode(Envelope.self, from: payload)
+                    guard let packed = envelope.graph else { throw ImpactError("Missing compact dependency graph") }
+                    return .dependencies(try packed.unpack())
+                }
+                var graph = metadata
+                try verify(&graph)
+                return .verified(graph)
+            }
+            guard case .dependencies(let dependencies) = parts[0], case .verified(var graph) = parts[1] else {
+                throw ImpactError("Incomplete retained graph verification")
+            }
+            graph.dependencies = dependencies
+            upgradeDiscovery(&graph)
+            return graph
+        }
+    }
+
     static func decodeValue<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         guard data.starts(with: magic) else {
             if type == XcodeTestGraph.self {
@@ -291,12 +347,7 @@ public enum GraphArchive {
             }
             return try JSONDecoder().decode(type, from: data)
         }
-        guard data.count >= magic.count + 64 else { throw ImpactError("Truncated compact graph") }
-        let payload = data.dropFirst(magic.count + 64)
-        guard String(decoding: data.dropFirst(magic.count).prefix(64), as: UTF8.self) == XcodeGraphCache.digest(payload) else {
-            throw ImpactError("Compact graph checksum mismatch")
-        }
-        let envelope = try PropertyListDecoder().decode(Envelope.self, from: payload)
+        let envelope = try PropertyListDecoder().decode(Envelope.self, from: checkedPayload(data))
         if type == XcodeTestGraph.self {
             var graph = try JSONDecoder().decode(XcodeTestGraph.self, from: envelope.metadata)
             graph.dependencies = try envelope.graph?.unpack()

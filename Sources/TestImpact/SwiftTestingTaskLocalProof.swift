@@ -73,7 +73,8 @@ enum SwiftTestingTaskLocalProof {
     }
 
     static func analyze(_ raw: [String], immutable: Set<String>) -> Evidence? {
-        guard raw.contains(where: { $0.contains("TaskLocal") }), let header = raw.first, let entry = raw.first(where: { $0.hasPrefix("bb0") }) else { return nil }
+        guard raw.contains(where: { $0.containsASCII("TaskLocal") && $0.contains("TaskLocal") }),
+              let header = raw.first, let entry = raw.first(where: { $0.hasPrefix("bb0") }) else { return nil }
         let text = raw.joined(separator: "\n")
         let refs = matches(reference, text), globals = matches(global, text)
         let optionalTypes = Set(matches(optionalPayload, text))

@@ -40,9 +40,9 @@ enum SILBranchReferences {
     struct Builder {
         private var lines: [String]? = []
         private var comparison = false
-        mutating func consume(_ line: String) {
+        mutating func consume(_ line: String, prefix: String? = nil) {
             guard lines != nil else { return }
-            let text = clean(line)
+            let text = clean(line, prefix: prefix ?? line.asciiSILInstructionPrefix())
             guard !text.isEmpty, !text.hasPrefix("//") else { return }
             if !comparison, text.containsASCII("function_ref @"), text.contains("function_ref @" + stringEqual) { comparison = true }
             if lines!.count < 32_768 { lines!.append(text) } else { lines = nil }
@@ -61,9 +61,13 @@ enum SILBranchReferences {
     private static let stringLiteralABI = "$sSS21_builtinStringLiteral17utf8CodeUnitCount7isASCIISSBp_BwBi1_tcfC"
 
     static func clean(_ line: String) -> String {
+        clean(line, prefix: line.asciiSILInstructionPrefix())
+    }
+
+    private static func clean(_ line: String, prefix: String?) -> String {
         // Metadata often contains a quoted path. Only a quote in the prefix
         // can put the first apparent delimiter inside a literal.
-        if let prefix = line.asciiSILInstructionPrefix(), !prefix.utf8.contains(UInt8(ascii: "\"")) {
+        if let prefix, !prefix.utf8.contains(UInt8(ascii: "\"")) {
             return prefix.trimmingCharacters(in: .whitespaces)
         }
         // Only compiler annotations outside quoted literals are removable.

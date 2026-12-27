@@ -168,7 +168,14 @@ struct CompilerMacroDeclarations: Codable, Sendable {
         }
     }
 
-    static func capture(modules: Set<String>, sil: CapturedSIL, build: HelperBindingBuildEvidence) throws -> Self {
+    private struct InterfaceNames: Sendable {
+        var all: Set<String>
+        var excludingTesting: Set<String>
+        var excludingLocations: Set<String>
+    }
+
+    static func capture(modules: Set<String>, sil: CapturedSIL, build: HelperBindingBuildEvidence,
+                        workers: Int = 1) throws -> Self {
         guard sil.diagnostics.isEmpty, let sources = sil.compiledSourcePaths else { throw ImpactError("Incomplete Swift source inventory for macro lookup") }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("module-interfaces-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -229,47 +236,46 @@ struct CompilerMacroDeclarations: Codable, Sendable {
             guard try sealedInputsMatch() else { continue }
             let plugin = URL(fileURLWithPath: frontend).deletingLastPathComponent().deletingLastPathComponent()
                 .appendingPathComponent("lib/swift/host/plugins/testing/libTestingMacros.dylib").resolvingSymlinksInPath()
-            var names = sourceNames
-            var testing = Set<String>()
-            var sourceLocations = Set<String>(), otherSourceLocations = sourceNames
-            var complete = true
-            for imported in imports {
-                guard let path = imported.modulePath else { continue } // A Clang PCM cannot declare a Swift macro.
+            // Each frontend reads the same explicit, sealed import map. A
+            // worker owns its output and returns only the declaration names.
+            // Clang PCMs cannot declare Swift macros.
+            let swift = imports.compactMap { item in item.modulePath.map { (item.moduleName, $0) } }
+            let interfaces = try BoundedWork.map(swift, workers: workers) { name, path -> InterfaceNames? in
                 let file = URL(fileURLWithPath: path).resolvingSymlinksInPath()
                 let output = directory.appendingPathComponent(UUID().uuidString + ".private.swiftinterface")
-                var args = Array(command.dropFirst()) + clangCASArguments + ["-module-name", imported.moduleName, "-explicit-swift-module-map-file", map,
+                var args = Array(command.dropFirst()) + clangCASArguments + ["-module-name", name, "-explicit-swift-module-map-file", map,
                     "-disable-implicit-swift-modules", "-Xcc", "-fno-implicit-modules", "-enable-library-evolution",
                     "-emit-private-module-interface-path", output.path, "-merge-modules", "-o", "/dev/null"]
-                if imported.moduleName == "Swift" { args.append("-parse-stdlib") }
-                let dump = try CommandRunner.run(frontend, args + [file.path], at: directory, allowFailure: true)
+                if name == "Swift" { args.append("-parse-stdlib") }
+                let dump = try CommandRunner.run(frontend, args + [file.path], at: directory,
+                    allowFailure: true, waitForTerminationSignal: true)
                 guard completeInterface(dump), let text = try? String(contentsOf: output, encoding: .utf8),
-                      text.hasPrefix("// swift-interface-format-version: 1.0\n") else {
-                    complete = false
-                    break
-                }
+                      text.hasPrefix("// swift-interface-format-version: 1.0\n") else { return nil }
+                try FileManager.default.removeItem(at: output)
                 let importedNames = Self.names(in: text)
-                if imported.moduleName == "Testing", let digest = build.inputFiles[plugin.path],
+                if name == "Testing", let digest = build.inputFiles[plugin.path],
                    try ArtifactFiles.digest(plugin) == digest {
                     // CompilerMacroInputs recognizes this toolchain plugin.
                     // Registration, traits and assertion bodies are compared
                     // separately by SwiftTestingRegistrationComparison.
-                    let remaining = Self.names(in: text, excludingTestingPlugin: true)
-                    let otherLocations = Self.names(in: text, excludingTestingSourceLocation: true)
-                    sourceLocations.formUnion(importedNames.subtracting(otherLocations))
-                    otherSourceLocations.formUnion(otherLocations)
-                    testing.formUnion(importedNames.subtracting(remaining))
-                    names.formUnion(remaining)
-                } else {
-                    names.formUnion(importedNames)
-                    otherSourceLocations.formUnion(importedNames)
+                    return .init(all: importedNames, excludingTesting: Self.names(in: text, excludingTestingPlugin: true),
+                        excludingLocations: Self.names(in: text, excludingTestingSourceLocation: true))
                 }
-                try FileManager.default.removeItem(at: output)
+                return .init(all: importedNames, excludingTesting: importedNames, excludingLocations: importedNames)
             }
-            if complete, try sealedInputsMatch() {
-                results[module] = names.union(testing)
-                if !testing.isEmpty { testingOnly[module] = testing.subtracting(names) }
-                if !sourceLocations.isEmpty { sourceLocationOnly[module] = sourceLocations.subtracting(otherSourceLocations) }
+            let complete = interfaces.compactMap { $0 }
+            guard complete.count == swift.count, try sealedInputsMatch() else { continue }
+            var names = sourceNames, testing = Set<String>()
+            var sourceLocations = Set<String>(), otherSourceLocations = sourceNames
+            for entry in complete {
+                sourceLocations.formUnion(entry.all.subtracting(entry.excludingLocations))
+                otherSourceLocations.formUnion(entry.excludingLocations)
+                testing.formUnion(entry.all.subtracting(entry.excludingTesting))
+                names.formUnion(entry.excludingTesting)
             }
+            results[module] = names.union(testing)
+            if !testing.isEmpty { testingOnly[module] = testing.subtracting(names) }
+            if !sourceLocations.isEmpty { sourceLocationOnly[module] = sourceLocations.subtracting(otherSourceLocations) }
         }
         return Self(buildInputs: build.fingerprint, namesByModule: results, testingOnly: testingOnly.isEmpty ? nil : testingOnly,
                     testingSourceLocationOnly: sourceLocationOnly.isEmpty ? nil : sourceLocationOnly)

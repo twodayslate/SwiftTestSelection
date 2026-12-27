@@ -22,7 +22,7 @@ enum SILProcessEnvironment {
     /// global. Merely finding an environment call or a similarly named getter
     /// cannot establish that its result is the immutable value consumed later.
     static func analyze(_ lines: [String]) -> Evidence? {
-        guard let header = lines.first else { return nil }
+        guard let header = lines.first, header.containsASCII("[global_init") else { return nil }
         let body = lines.dropFirst().filter {
             !$0.hasPrefix("//") && !$0.hasPrefix("debug_value ") && !$0.hasPrefix("debug_value_addr ") && $0 != "}"
         }.joined(separator: "\n")

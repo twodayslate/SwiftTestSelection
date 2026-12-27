@@ -94,8 +94,8 @@ enum SILGenericDispatch {
             }
         }
 
-        mutating func consume(_ raw: String) {
-            let line = raw.silInstructionPrefix()
+        mutating func consume(_ raw: String, prefix: String? = nil) {
+            let line = prefix ?? raw.silInstructionPrefix()
             if let layout, line.hasPrefix("bb0(") {
                 guard entry == nil else { complete = false; return }
                 entry = layout.entryOperands(line)

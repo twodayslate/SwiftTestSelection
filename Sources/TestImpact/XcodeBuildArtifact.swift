@@ -244,8 +244,11 @@ extension XcodeAnalysis {
         guard RetainedXcodeBuild.hasMarker(for: path) else {
             return try verifyBuild(report, using: Self.executionGraph(at: path), productsDirectory: productsDirectory)
         }
-        let graph = try RetainedXcodeBuild.sealedGraph(from: path)
-        return try verifyBuild(report, using: graph, productsDirectory: productsDirectory, restoringInventory: true)
+        let bytes = try RetainedXcodeBuild.sealedData(from: path)
+        let pending = try GraphArchive.PendingDependencies(bytes)
+        let graph = try pending?.metadata ?? GraphArchive.decode(bytes)
+        return try verifyBuild(report, using: graph, productsDirectory: productsDirectory, restoringInventory: true,
+            pending: pending)
     }
 
     /// Validate a saved selection before handing its xctestrun to a custom runner.
@@ -255,12 +258,13 @@ extension XcodeAnalysis {
     }
 
     private func verifyBuild(_ report: ImpactReport, using graph: XcodeTestGraph, productsDirectory: URL?,
-                             restoringInventory: Bool) throws -> URL {
+                             restoringInventory: Bool, pending: GraphArchive.PendingDependencies? = nil) throws -> URL {
         if !restoringInventory {
             try validateMappings(in: graph, revision: graph.buildArtifact?.revision ?? report.headRevision ?? "HEAD")
         }
         let root = try GitChanges.repositoryRoot(at: options.path.deletingLastPathComponent())
-        let artifact = try validateArtifactGraph(graph, root: root)
+        let artifact = try pending.map { try validateArtifactMetadata($0.metadata, root: root) }
+            ?? validateArtifactGraph(graph, root: root)
         guard report.headRevision == artifact.revision, report.buildArtifactID == artifact.id,
               Set(report.selectedTests).isSubset(of: Set(graph.tests)) else {
             throw ImpactError("Selection report does not match the captured head graph.")
@@ -274,7 +278,11 @@ extension XcodeAnalysis {
         }
         if restoringInventory {
             var restored = graph
-            try restored.verifyAndRestoreCASRuntimeInventory()
+            if let pending {
+                restored = try pending.finish { try $0.verifyAndRestoreCASRuntimeInventory() }
+            } else {
+                try restored.verifyAndRestoreCASRuntimeInventory()
+            }
             try validateMappings(in: restored, revision: artifact.revision)
         } else {
             try artifact.verifyCAS()
@@ -297,7 +305,14 @@ extension XcodeAnalysis {
     }
 
     func validateArtifactGraph(_ graph: XcodeTestGraph, root: URL) throws -> XcodeBuildArtifact {
-        guard graph.hasSupportedMappingSchema, graph.analysisKind == "xcode-sil-and-ui-mappings", graph.dependencies != nil,
+        guard graph.dependencies != nil else {
+            throw ImpactError("Graph lacks supported build-artifact provenance. Capture it with the existing-build graph options.")
+        }
+        return try validateArtifactMetadata(graph, root: root)
+    }
+
+    private func validateArtifactMetadata(_ graph: XcodeTestGraph, root: URL) throws -> XcodeBuildArtifact {
+        guard graph.hasSupportedMappingSchema, graph.analysisKind == "xcode-sil-and-ui-mappings",
               !graph.tests.isEmpty, let artifact = graph.buildArtifact, artifact.schemaVersion == 1,
               !artifact.id.isEmpty, !artifact.toolchain.isEmpty, artifact.context["sdkAndArchitecture"]?.isEmpty == false,
               !artifact.products.isEmpty, artifact.products[artifact.xctestrun] != nil,

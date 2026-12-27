@@ -21,6 +21,8 @@ enum SwiftTestingCaseProviderProof {
     }
 
     static func analyze(_ raw: [String]) -> Evidence? {
+        // A SIL header survives the filter below and must declare this type.
+        if let first = raw.first, first.hasPrefix("sil "), !first.contains("Optional<Test.Case>") { return nil }
         let lines = raw.map {
             $0.silInstructionPrefix().trimmingCharacters(in: .whitespaces)
         }.filter { !$0.isEmpty && !$0.hasPrefix("//") && !$0.hasPrefix("debug_value ") && !$0.hasPrefix("debug_value_addr ") }
