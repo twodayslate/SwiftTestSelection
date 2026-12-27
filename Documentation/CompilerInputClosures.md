@@ -18,6 +18,13 @@ transformations and changed or missing inputs retain dynamic-loading fallback.
 The audit includes the rejected object or caller when available. This does not
 relax hosted application startup checks.
 
+Xcode may list a dynamically linked SwiftPM framework in the same link map
+as static objects. A sealed entry can be handled by the loader audit only if
+its path matches a direct framework load resolved for that image. A matching
+basename, a transitive dependency or another copy is insufficient. The child
+must pass its own image, startup, loader and export checks. A coverage
+initializer or unverified package lookup can still keep discovery open.
+
 Xcode can spell XCTestCore through
 `XCTest.framework/../../PrivateFrameworks//XCTestCore.framework/XCTestCore`.
 The capture accepts this exact layout only under the link invocation's selected
@@ -41,6 +48,14 @@ With builtin Xcode compilation caching, `-module-file-info` can omit the module
 map and part of the input inventory. The analyzer instead authenticates the PCM
 bytes against the sealed CAS import map's action result, reads the producer
 command from that exact key, and checks its module, map and dependency keys.
+While collecting compiler inputs, repeated imports of the same PCM reuse a
+successfully read include-tree identity within that inventory. Every import
+still checks the file bytes against the authenticated result. A fresh inventory
+reads the producer again, as does retained CAS verification.
+The `verify-build` command checks the retained graph seal and authenticates
+the CAS at the product handoff. It consumes the saved selection, so it skips
+the separate CAS walk used to reconstruct runtime imports for selection.
+Graph loads for selection and runtime audits still reconstruct those imports.
 Standalone input paths in the cached command preserve spaces and quote characters.
 Words such as `overlay` and `remap` remain valid in paths, include/map operands,
 module names and literal macro definitions. VFS overlay, remapping, cross-import

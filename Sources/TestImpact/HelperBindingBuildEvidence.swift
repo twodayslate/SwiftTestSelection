@@ -267,15 +267,8 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
                 try reader.authenticate(cachedOutputs, recording: &cas.outputs)
                 // One authenticated producer command per key in this seal.
                 // A refusal must never become an empty input inventory.
-                let missing = clangKeys.filter { cas.clangIncludeTrees?[$0] == nil }.sorted()
-                let trees = try BoundedWork.map(missing, workers: CASImportMap.Reader.workers) { key in
-                    (key, try? CachedClangInputs(reader: reader, key: key).tree)
-                }
-                for (key, tree) in trees {
-                    if let tree {
-                        if cas.clangIncludeTrees == nil { cas.clangIncludeTrees = [:] }
-                        cas.clangIncludeTrees?[key] = tree
-                    }
+                try cas.recordIncludeTrees(for: clangKeys) { key in
+                    try CachedClangInputs(reader: reader, key: key).tree
                 }
             }
             for (rawPath, digest) in inspectClangImports?(compiler, args, entries, casMap) ?? [:] {

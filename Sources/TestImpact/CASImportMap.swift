@@ -160,6 +160,21 @@ struct CASImportEvidence: Codable, Equatable, Sendable {
     var outputs: [String: Output] = [:]
     var clangIncludeTrees: [String: String]? = nil
     var clangInputFiles: [String: String]? = nil
+
+    // One inventory can import the same PCM from many Swift modules. Only
+    // successful producer reads are reusable, within this inventory alone.
+    mutating func recordIncludeTrees(for keys: Set<String>, read: @escaping @Sendable (String) throws -> String) throws {
+        let missing = keys.filter { clangIncludeTrees?[$0] == nil }.sorted()
+        let trees = try BoundedWork.map(missing, workers: CASImportMap.Reader.workers) { key in
+            (key, try? read(key))
+        }
+        for (key, tree) in trees {
+            if let tree {
+                if clangIncludeTrees == nil { clangIncludeTrees = [:] }
+                clangIncludeTrees?[key] = tree
+            }
+        }
+    }
 }
 
 extension HelperBindingBuildEvidence {

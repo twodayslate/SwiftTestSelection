@@ -5,6 +5,21 @@ import Foundation
 import Testing
 @testable import TestImpact
 
+@Test func cachedPCMProducerReadsAreLocalToOneInventory() throws {
+    var evidence = CASImportEvidence()
+    try evidence.recordIncludeTrees(for: ["first"]) { _ in throw ImpactError("missing producer") }
+    #expect(evidence.clangIncludeTrees == nil)
+    try evidence.recordIncludeTrees(for: ["first", "second"]) { "tree-" + $0 }
+    try evidence.recordIncludeTrees(for: ["first", "second", "third"]) { key in
+        #expect(key == "third")
+        return "tree-" + key
+    }
+    #expect(evidence.clangIncludeTrees == ["first": "tree-first", "second": "tree-second", "third": "tree-third"])
+    var fresh = CASImportEvidence()
+    try fresh.recordIncludeTrees(for: ["first"]) { "fresh-" + $0 }
+    #expect(fresh.clangIncludeTrees == ["first": "fresh-first"])
+}
+
 #if os(macOS)
 @Test func pcmDependenciesRequireOneExactBasenameAndKey() {
     let entry = ["clangModulePath": "/tmp/PCM path/Core.pcm", "clangModuleCacheKey": "original"]
