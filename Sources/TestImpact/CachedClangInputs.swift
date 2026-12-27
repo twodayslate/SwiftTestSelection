@@ -61,12 +61,13 @@ struct CachedClangInputs {
     func files(reader: CASImportMap.Reader, notes: [String: String], blobs: inout [String: String]) throws -> [String: String] {
         _ = try reader.read("--validate-object", tree)
         let printer = URL(fileURLWithPath: reader.tool).deletingLastPathComponent().appendingPathComponent("clang-cas-test")
-        let text = try CommandRunner.run(printer.path, ["--cas=" + reader.store.path, "--print-include-tree", tree], at: reader.store).text
+        let text = try CommandRunner.run(printer.path, ["--cas=" + reader.store.path, "--print-include-tree", tree],
+            at: reader.store, waitForTerminationSignal: true).text
         let parts = text.components(separatedBy: "\nFiles:\n")
         guard parts.count == 2, parts[0].contains("\nModule Map:\n"), !parts[1].isEmpty else {
             throw ImpactError("Incomplete cached PCM input coverage: " + tree)
         }
-        var result: [String: String] = [:]
+        var result: [String: String] = [:], pending: [String: String] = [:]
         var remaining = parts[1][...]
         while !remaining.isEmpty {
             if remaining.hasPrefix("APINotes:\n") {
@@ -90,9 +91,21 @@ struct CachedClangInputs {
             if line.isEmpty { continue }
             guard let split = line.range(of: " llvmcas://", options: .backwards) else { throw ImpactError("Malformed cached PCM input: " + String(line)) }
             let path = String(line[..<split.lowerBound]), id = String(line[split.lowerBound...].dropFirst())
-            guard path.hasPrefix("/"), result[path] == nil else { throw ImpactError("Ambiguous cached PCM input: " + path) }
-            if blobs[id] == nil { blobs[id] = XcodeGraphCache.digest(try reader.blob(id)) }
-            result[path] = blobs[id]
+            guard path.hasPrefix("/"), result[path] == nil, pending[path] == nil else {
+                throw ImpactError("Ambiguous cached PCM input: " + path)
+            }
+            pending[path] = id
+        }
+        // Many paths can share the same compiler blob. Authenticate every
+        // distinct ID before exposing any part of this tree to the caller.
+        let missing = Set(pending.values).filter { blobs[$0] == nil }.sorted()
+        let digests = try BoundedWork.map(missing, workers: CASImportMap.Reader.workers) { id in
+            (id, XcodeGraphCache.digest(try reader.blob(id)))
+        }
+        for (id, digest) in digests { blobs[id] = digest }
+        for (path, id) in pending {
+            guard let digest = blobs[id] else { throw ImpactError("Missing cached PCM input: " + path) }
+            result[path] = digest
         }
         return result
     }

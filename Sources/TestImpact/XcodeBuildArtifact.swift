@@ -237,10 +237,28 @@ extension XcodeAnalysis {
         return result.status
     }
 
+    /// Validate a graph on disk and its live inputs in one execution pass.
+    /// Unlike an independent executionGraph load followed by a later verify,
+    /// this call has no intervening opportunity to reuse stale CAS evidence.
+    public func verifyBuild(_ report: ImpactReport, graphAt path: URL, productsDirectory: URL? = nil) throws -> URL {
+        guard RetainedXcodeBuild.hasMarker(for: path) else {
+            return try verifyBuild(report, using: Self.executionGraph(at: path), productsDirectory: productsDirectory)
+        }
+        let graph = try RetainedXcodeBuild.sealedGraph(from: path)
+        return try verifyBuild(report, using: graph, productsDirectory: productsDirectory, restoringInventory: true)
+    }
+
     /// Validate a saved selection before handing its xctestrun to a custom runner.
     /// This performs no build or test execution. Empty selections remain empty.
     public func verifyBuild(_ report: ImpactReport, using graph: XcodeTestGraph, productsDirectory: URL? = nil) throws -> URL {
-        try validateMappings(in: graph, revision: graph.buildArtifact?.revision ?? report.headRevision ?? "HEAD")
+        try verifyBuild(report, using: graph, productsDirectory: productsDirectory, restoringInventory: false)
+    }
+
+    private func verifyBuild(_ report: ImpactReport, using graph: XcodeTestGraph, productsDirectory: URL?,
+                             restoringInventory: Bool) throws -> URL {
+        if !restoringInventory {
+            try validateMappings(in: graph, revision: graph.buildArtifact?.revision ?? report.headRevision ?? "HEAD")
+        }
         let root = try GitChanges.repositoryRoot(at: options.path.deletingLastPathComponent())
         let artifact = try validateArtifactGraph(graph, root: root)
         guard report.headRevision == artifact.revision, report.buildArtifactID == artifact.id,
@@ -254,7 +272,13 @@ extension XcodeAnalysis {
         guard try artifact.toolchain == ArtifactFiles.toolchain(at: root) else {
             throw ImpactError("Execution toolchain differs from the captured build.")
         }
-        try artifact.verifyCAS()
+        if restoringInventory {
+            var restored = graph
+            try restored.verifyAndRestoreCASRuntimeInventory()
+            try validateMappings(in: restored, revision: artifact.revision)
+        } else {
+            try artifact.verifyCAS()
+        }
         if let expected = artifact.simulatorRuntimes,
            try expected != ArtifactFiles.runtimeFingerprint(options: options, at: root) {
             throw ImpactError("Simulator runtimes differ from the captured build; build and select again.")

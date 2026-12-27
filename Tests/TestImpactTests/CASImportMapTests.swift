@@ -318,7 +318,23 @@ func cachedPCMInputPathsDoNotActAsCompilerOptions(_ folder: String) throws {
     artifact.helperBindingBuild = binding
     artifact.helperBindingInputs = binding.fingerprint
     let restored = try JSONDecoder().decode(XcodeBuildArtifact.self, from: JSONEncoder().encode(artifact))
-    try restored.verifyCAS()
+    #expect(try restored.verifyCAS() == imports)
+    let first = try #require(evidence?.outputs.first)
+    var recorded: [String: CASImportEvidence.Output] = [:]
+    // One matching duplicate can share the proof. A conflict within this
+    // batch or with an earlier import must abort the seal.
+    #expect(throws: ImpactError.self) {
+        try reader.authenticate([(first.key, first.value.digest), (first.key, "other")], recording: &recorded)
+    }
+    #expect(recorded.isEmpty)
+    try reader.authenticate([(first.key, first.value.digest), (first.key, first.value.digest)], recording: &recorded)
+    #expect(recorded == [first.key: first.value])
+    var repeatedPCM = CASImportMap.Reader.PCMChecks()
+    let repeatedInput = [(pcmKey, try #require(evidence?.outputs[pcmKey]).digest)]
+    try repeatedPCM.verify(repeatedInput, with: reader)
+    try repeatedPCM.verify(repeatedInput, with: reader)
+    #expect(throws: ImpactError.self) { try repeatedPCM.verify([(pcmKey, "changed")], with: reader) }
+    #expect(throws: ImpactError.self) { try reader.authenticate([(first.key, "other")], recording: &recorded) }
     artifact.requiredCASMaps?["MissingModule"] = map
     #expect(throws: ImpactError.self) { try artifact.verifyCAS() }
     var altered = binding
@@ -341,10 +357,16 @@ func cachedPCMInputPathsDoNotActAsCompilerOptions(_ folder: String) throws {
         "PRODUCT_MODULE_NAME": "Example", "TEST_HOST": ""]]])
     try Data((cachedLog + " -load-plugin-executable /tmp/Macros#Macros").utf8).write(to: logFile)
     capture.buildSeal = (directory, try ArtifactFiles.manifest(at: directory), try ArtifactFiles.digest(logFile), XcodeGraphCache.digest(settings))
-    var graph = XcodeTestGraph(targets: [], tests: [])
+    _ = try CommandRunner.run("git", ["init", "-q"], at: root)
+    var options = XcodeConfiguration(container: .project, path: root.appendingPathComponent("App.xcodeproj"),
+        scheme: "Example", destination: "platform=macOS", testPlan: "All")
+    options.strictMappings = true
+    let analysis = XcodeAnalysis(options: options)
+    var graph = XcodeTestGraph(targets: [], tests: ["Tests/Suite/test()"])
+    graph.dependencies = DependencyGraph()
     func publish() throws -> URL {
-        try RetainedXcodeBuild.publish(graph: &graph, revision: "head", context: ["testPlan": "All"], toolchain: "swift",
-            workspace: bundle, settings: settings, inputIdentity: [:], capture: capture)
+        try RetainedXcodeBuild.publish(graph: &graph, revision: "head", context: analysis.artifactContext(root: root),
+            toolchain: ArtifactFiles.toolchain(at: root), workspace: bundle, settings: settings, inputIdentity: [:], capture: capture)
     }
     let disk = root.appendingPathComponent("Example-dependencies-1.json")
     try JSONSerialization.data(withJSONObject: entries.map { $0.filter { !$0.key.hasSuffix("CacheKey") } }).write(to: disk)
@@ -362,12 +384,25 @@ func cachedPCMInputPathsDoNotActAsCompilerOptions(_ folder: String) throws {
     #expect(retained.helperBindingBuild == nil)
     #expect(retained.helperBindingInputs == nil)
     try retained.verifyCAS()
+    let report = ImpactReport(baseRevision: "base", totalTests: 1, selectedTests: loaded.tests, explanations: [],
+        fullRunReasons: [], changedFiles: [], unreferencedChanges: [], limitations: [], headRevision: "head",
+        buildArtifactID: retained.id)
+    let testRun = try analysis.verifyBuild(report, graphAt: file)
+    #expect(testRun.path == directory.appendingPathComponent("All.xctestrun").path)
+    var foreign = report
+    foreign.buildArtifactID = "other"
+    #expect(throws: ImpactError.self) { try analysis.verifyBuild(foreign, graphAt: file) }
+    let binary = directory.appendingPathComponent("Test.xctest")
+    try Data("modified".utf8).write(to: binary)
+    #expect(throws: ImpactError.self) { try analysis.verifyBuild(report, graphAt: file) }
+    try Data("binary".utf8).write(to: binary)
     // Recovering an old graph never adopts changed settings as host evidence.
     let settingsFile = bundle.appendingPathComponent("build-settings.json")
     try Data("[]".utf8).write(to: settingsFile)
     let stale = try RetainedXcodeBuild.load(from: file)
     #expect(stale.runtimeInventory?.requiredModules(for: "Tests") == nil)
     #expect(stale.runtimeInventory?.diagnostics.contains(where: { $0.contains("log/settings differ") }) == true)
+    #expect(throws: ImpactError.self) { try analysis.verifyBuild(report, graphAt: file) }
     try settings.write(to: settingsFile)
     var mismatched = retained
     mismatched.buildLogDigest = "changed"
@@ -376,12 +411,14 @@ func cachedPCMInputPathsDoNotActAsCompilerOptions(_ folder: String) throws {
     mismatched.requiredCASMaps = nil
     #expect(throws: ImpactError.self) { try mismatched.verifyCAS() }
     try FileManager.default.removeItem(at: store)
+    #expect(throws: ImpactError.self) { try repeatedPCM.verify(repeatedInput, with: reader) }
     var missing = loaded
     missing.restoreCASRuntimeInventory()
     #expect(missing.runtimeInventory?.requiredModules(for: "Tests") == nil)
     #expect(missing.runtimeInventory?.diagnostics.isEmpty == false)
     #expect(throws: ImpactError.self) { try restored.verifyCAS() }
     #expect(throws: ImpactError.self) { try retained.verifyCAS() }
+    #expect(throws: ImpactError.self) { try analysis.verifyBuild(report, graphAt: file) }
 }
 
 @Test(arguments: [true, false])

@@ -76,6 +76,18 @@ struct LinkedProcessLookups {
     static func inspect(image: URL, objects: [String: String], map: String,
                         files: [String: String], disassembly: String, symbolInventories: [String: String]) throws -> Self {
         func reject(_ reason: String) -> ImpactError { ImpactError("Process-handle lookup proof: " + reason) }
+        // Most images have SDK lookups only. Check every object inventory
+        // first. The full instruction and incoming-branch index is required
+        // only if an object actually imports dlopen. The enclosing proof
+        // still inspects all final callers and every loader reference.
+        let candidates = try Set(objects.values).sorted().filter { path in
+            guard path.hasSuffix(".o") else { return false }
+            guard let symbols = symbolInventories[path] else { throw reject("missing object symbol inventory " + path) }
+            return symbols.contains("_dlopen") && symbols.components(separatedBy: "\n").contains {
+                $0.contains("(undefined)") && $0.split(whereSeparator: \.isWhitespace).last == "_dlopen"
+            }
+        }
+        guard !candidates.isEmpty else { return Self() }
         let final = functions(disassembly)
         let finalIncoming = directTargets(in: final.flatMap(\.code))
         let expression = try NSRegularExpression(pattern: #"^(0x[0-9A-Fa-f]+)\s+(0x[0-9A-Fa-f]+)\s+\[\s*([0-9]+)\]\s+([^\s]+)\s*$"#, options: .anchorsMatchLines)
@@ -88,12 +100,8 @@ struct LinkedProcessLookups {
             return Owner(address: address, size: size, object: object, name: values[3])
         }
         var result = Self()
-        for path in Set(objects.values).sorted() where path.hasSuffix(".o") {
+        for path in candidates {
             let file = URL(fileURLWithPath: path)
-            guard let symbols = symbolInventories[path] else { throw reject("missing object symbol inventory " + path) }
-            guard symbols.components(separatedBy: "\n").contains(where: {
-                $0.contains("(undefined)") && $0.split(whereSeparator: \.isWhitespace).last == "_dlopen"
-            }) else { continue }
             guard PackageClangInputs.regular(path), let digest = files[path], try ArtifactFiles.digest(file) == digest else {
                 throw reject("missing or substituted object " + path)
             }

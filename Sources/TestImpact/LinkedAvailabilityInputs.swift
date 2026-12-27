@@ -195,7 +195,8 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
             }
         }
         guard Set(resolutions?.keys.map { $0 } ?? []).isSubset(of: Set(objects.values)) else { throw reject("unused platform link resolution") }
-        let disassembly = try CommandRunner.run("xcrun", ["llvm-objdump", "--macho", "--disassemble", "--no-show-raw-insn", image.path], at: image.deletingLastPathComponent()).text
+        let disassembly = try CommandRunner.run("xcrun", ["llvm-objdump", "--macho", "--disassemble", "--no-show-raw-insn", image.path],
+            at: image.deletingLastPathComponent(), streamOutput: true).text
         let compatibility = try LinkedSwift56Lookups.inspect(image: image, toolchain: toolchain, sdk: sdk,
             objects: objects, map: text, files: files, disassembly: disassembly)
         var protected = compatibility.protected
@@ -230,7 +231,8 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
             if let logical = XcodeResourceInputs.path(path, relativeTo: ""), linkedImages.contains(logical) { continue }
             if sectionInputs[path] != nil { continue }
             guard path.hasSuffix(".o") || path.hasSuffix(".a") else { throw reject("unsupported code input " + value) }
-            let symbols = try CommandRunner.run("xcrun", ["nm", "-arch", "arm64", "-A", "-m", path], at: image.deletingLastPathComponent()).text
+            let symbols = try CommandRunner.run("xcrun", ["nm", "-arch", "arm64", "-A", "-m", path],
+                at: image.deletingLastPathComponent(), waitForTerminationSignal: true).text
             guard !symbols.isEmpty else { throw reject("missing object symbol inventory " + value) }
             objectSymbols.append((path, symbols))
             if path == runtimePath {
@@ -248,7 +250,7 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
         }
         for (path, symbols) in objectSymbols {
             for line in symbols.components(separatedBy: "\n") {
-                guard let symbol = line.split(whereSeparator: \.isWhitespace).last else { continue }
+                guard let symbol = LinkedImageText.symbol(line) else { continue }
                 if symbol == "_dlsym" {
                     guard (path == runtimePath && line.contains(":os_version_check.c.o:") && line.contains("(undefined)")) ||
                           compatibility.acceptsReference(line, from: path) || process.acceptsReference(line, from: path) else {
@@ -263,7 +265,7 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
         guard runtimeLookup || !process.openSites.isEmpty else { throw reject("missing authenticated runtime relocation import in " + image.path) }
         for (path, symbols) in objectSymbols {
             for line in symbols.components(separatedBy: "\n") where !line.contains("(undefined)") {
-                if let name = line.split(whereSeparator: \.isWhitespace).last, protected.contains(String(name)),
+                if let name = LinkedImageText.symbol(line), protected.contains(String(name)),
                    !compatibility.acceptsDefinition(String(name), from: path) {
                     throw reject("interposed runtime symbol in object " + line)
                 }
@@ -295,7 +297,8 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
             availabilityRange = address..<(address + size)
         } else if !matches.isEmpty { throw reject("unowned availability caller range") }
         var calls = 0
-        for line in disassembly.components(separatedBy: "\n") where line.contains("_dlsym") {
+        let references = LinkedImageText.loaderReferences(disassembly)
+        for line in references.symbols {
             let fields = line.split(whereSeparator: \.isWhitespace)
             guard fields.count >= 2, fields[0].hasSuffix(":"), let site = UInt64(fields[0].dropLast(), radix: 16),
                   fields[1] == "bl", line.hasSuffix("symbol stub for: _dlsym"),
@@ -306,7 +309,7 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
         }
         guard calls > 0 || !process.openSites.isEmpty else { throw reject("missing actual runtime lookup callers in " + image.path) }
         var opens = Set<UInt64>()
-        for line in disassembly.components(separatedBy: "\n") where line.contains("_dlopen") {
+        for line in references.opens {
             let fields = line.split(whereSeparator: \.isWhitespace)
             guard fields.count >= 2, fields[0].hasSuffix(":"), let site = UInt64(fields[0].dropLast(), radix: 16),
                   fields[1] == "bl", line.hasSuffix("symbol stub for: _dlopen"), process.openSites.contains(site),

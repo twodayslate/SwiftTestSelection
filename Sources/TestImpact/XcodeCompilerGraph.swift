@@ -48,8 +48,11 @@ enum XcodeCompilerGraph {
         }
         if seen.isEmpty { graph.diagnostics.append("No supported SwiftDriver invocations found in Xcode build output.") }
         progress("Extracting \(jobs.count) Xcode modules with \(workers) worker(s)…")
+        // With sealed primaries, spend the worker budget inside one module.
+        // Avoid both nested worker pools and staging whole captured modules.
+        let moduleWorkers = captured == nil ? workers : 1
         let queue = OperationQueue()
-        queue.maxConcurrentOperationCount = workers
+        queue.maxConcurrentOperationCount = moduleWorkers
         let results = jobs.map { _ in XcodeModuleResult() }
         let access = ModuleCacheAccess(moduleCache)
         // Only workers retain parsed fragments. Completed jobs publish small disk
@@ -68,7 +71,7 @@ enum XcodeCompilerGraph {
                     let stage = spool.appendingPathComponent(String(index))
                     func publish(_ fragment: SILModule) throws -> XcodeModuleFragment {
                         let module = try SILOwnership.resolve(fragment, module: job.module, compiler: job.compiler, directory: directory)
-                        if workers == 1 { return .memory(module) }
+                        if moduleWorkers == 1 { return .memory(module) }
                         try GraphArchive.encodeValue(module).write(to: stage)
                         return .file(stage)
                     }
@@ -79,7 +82,8 @@ enum XcodeCompilerGraph {
                     let consumption = AnalysisMeasurement()
                     let captureStart = Date()
                     do {
-                        if let capturedModule = try captured?.parse(module: job.module, sourceRoot: sourceRoot) {
+                        if let capturedModule = try captured?.parse(module: job.module, sourceRoot: sourceRoot,
+                                workers: workers, cancellation: cancellation) {
                             result.measurements["captureConsumption"] = Date().timeIntervalSince(captureStart)
                             return (try publish(capturedModule), [consumption.report("Captured SIL \(job.module): validated primary coverage; skipped compiler replay")], false)
                         }
@@ -116,7 +120,7 @@ enum XcodeCompilerGraph {
                 }
             }
         }
-        for index in 0..<(workers == 1 ? min(1, jobs.count) : jobs.count) { schedule(index) }
+        for index in 0..<(moduleWorkers == 1 ? min(1, jobs.count) : jobs.count) { schedule(index) }
         // Import ambiguity needs compiler type identities only when inline
         // policies are present. Read already-built modules; never rebuild tests.
         let annotatedModules = Set(ownership.compactMap { module, paths in
@@ -131,7 +135,7 @@ enum XcodeCompilerGraph {
         var externalWitnesses: [String: Set<String>] = [:]
         for (index, job) in jobs.enumerated() {
             let result = results[index]
-            defer { if workers == 1 && index + 1 < jobs.count { schedule(index + 1) } }
+            defer { if moduleWorkers == 1 && index + 1 < jobs.count { schedule(index + 1) } }
             do {
                 let (fragment, messages, hit) = try result.take()
                 for (phase, seconds) in result.measurements.sorted(by: { $0.key < $1.key }) { measurement(phase, seconds) }

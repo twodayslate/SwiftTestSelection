@@ -364,10 +364,11 @@ struct CapturedSIL: Sendable {
         try FunctionFreeSIL.validate(file)
     }
 
-    func parse(module: String, sourceRoot: URL) throws -> SILModule? {
+    func parse(module: String, sourceRoot: URL, workers: Int = 1,
+               cancellation: XcodeExtractionCancellation = .init()) throws -> SILModule? {
         guard let files = modules[module] else { return nil }
-        var result = SILModule(importedSymbols: [], sharedSymbols: [], functions: [:], dispatchTargets: [:])
-        for file in files.sorted(by: { $0.path < $1.path }) {
+        @Sendable func parsePrimary(_ file: URL) throws -> SILModule {
+            try cancellation.check()
             // A changed/missing sealed file is an integrity failure, not a
             // layout fallback. Do not silently replay a tampered capture.
             if let expected = fingerprints[file.path], try ArtifactFiles.digest(file) != expected {
@@ -375,6 +376,11 @@ struct CapturedSIL: Sendable {
             }
             let parsed = try SILParser.parse(file: file, module: module, sourceRoot: sourceRoot)
             if parsed.functions.isEmpty { try Self.validateEmptyFragment(file) }
+            return parsed
+        }
+
+        var result = SILModule(importedSymbols: [], sharedSymbols: [], functions: [:], dispatchTargets: [:])
+        func merge(_ parsed: SILModule) {
             result.sharedSymbols!.formUnion(parsed.sharedSymbols ?? [])
             for (id, node) in parsed.functions {
                 if parsed.importedSymbols?.contains(id) == true {
@@ -390,6 +396,36 @@ struct CapturedSIL: Sendable {
             if result.externalWitnesses == nil { result.externalWitnesses = [:] }
             for (key, owners) in parsed.externalWitnesses ?? [:] { result.externalWitnesses![key, default: []].formUnion(owners) }
         }
+
+        // Retain at most one batch of primaries. Use file sizes only for
+        // scheduling. Every fragment is still hashed and parsed independently.
+        // Oversized or unknown-size inputs run alone. Both errors and evidence
+        // merge in the same path order as a single worker.
+        let limit = min(max(1, workers), 8)
+        let budget = 48 * 1024 * 1024
+        var batch: [URL] = [], remaining = budget
+        func flush() throws {
+            if batch.count == 1, let file = batch.first {
+                merge(try parsePrimary(file))
+            } else {
+                for parsed in try BoundedWork.map(batch, workers: limit, parsePrimary) { merge(parsed) }
+            }
+            batch.removeAll(keepingCapacity: true)
+            remaining = budget
+        }
+        for file in files.sorted(by: { $0.path < $1.path }) {
+            if limit == 1 {
+                merge(try parsePrimary(file))
+                continue
+            }
+            let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            let cost = size.flatMap { (0...budget).contains($0) ? max($0, 1) : nil } ?? budget
+            if !batch.isEmpty, cost > remaining { try flush() }
+            batch.append(file)
+            remaining -= cost
+            if batch.count == limit || remaining == 0 { try flush() }
+        }
+        if !batch.isEmpty { try flush() }
         return result
     }
 }

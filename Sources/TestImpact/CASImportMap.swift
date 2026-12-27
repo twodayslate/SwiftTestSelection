@@ -45,17 +45,21 @@ struct CASImportMap: Codable, Hashable, Sendable {
         return URL(fileURLWithPath: arguments[i + 1]).resolvingSymlinksInPath().path == store
     }
 
-    struct Reader {
+    struct Reader: Equatable, Sendable {
+        // Independent read-only CAS queries use short-lived, file-backed
+        // subprocesses. Keep the number of simultaneous readers small and
+        // bound memory by returning only hashes, never bodies, from workers.
+        static let workers = min(4, ProcessInfo.processInfo.activeProcessorCount)
+
         let tool: String
         let store: URL
-        var outputs: [String: (result: String, digest: String)] = [:]
 
         init(_ map: CASImportMap) throws {
             store = URL(fileURLWithPath: map.store)
             guard store.resolvingSymlinksInPath().path == map.store, FileManager.default.fileExists(atPath: map.store) else {
                 throw ImpactError("Missing or redirected compiler CAS")
             }
-            tool = try CommandRunner.run("/usr/bin/xcrun", ["--find", "llvm-cas"], at: store).text.trimmingCharacters(in: .whitespacesAndNewlines)
+            tool = try CommandRunner.run("/usr/bin/xcrun", ["--find", "llvm-cas"], at: store, waitForTerminationSignal: true).text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard tool.hasPrefix("/"), URL(fileURLWithPath: tool).deletingLastPathComponent().resolvingSymlinksInPath() ==
                 URL(fileURLWithPath: map.compiler).deletingLastPathComponent().resolvingSymlinksInPath() else {
                 throw ImpactError("CAS toolchain differs from captured compiler")
@@ -75,18 +79,70 @@ struct CASImportMap: Codable, Hashable, Sendable {
 
         // A cache key addresses a mutable action-cache mapping. Bind both
         // the resolved result and its primary output to the captured files.
-        mutating func authenticate(_ key: String, digest: String) throws -> String {
-            if outputs[key] == nil {
-                _ = try read("--validate-object", key)
-                let result = try read("--get-cache-result", key).text.trimmingCharacters(in: .whitespacesAndNewlines)
-                _ = try read("--validate-object", result)
-                guard let first = try read("--ls-node-refs", result).text.split(whereSeparator: \.isWhitespace).first else {
-                    throw ImpactError("Missing cached module output")
+        fileprivate typealias CheckedOutput = (proof: CASImportEvidence.Output, blob: String)
+
+        fileprivate func authenticate(_ key: String, digest: String, previous: CheckedOutput? = nil) throws -> CheckedOutput {
+            _ = try read("--validate-object", key)
+            let result = try read("--get-cache-result", key).text.trimmingCharacters(in: .whitespacesAndNewlines)
+            _ = try read("--validate-object", result)
+            if let previous {
+                // The authenticated result ID binds its primary blob. Even on
+                // a repeat, check the live mapping, disk bytes and every CAS
+                // object (including blob content) before accepting this proof.
+                guard previous.proof.result == result, previous.proof.digest == digest else {
+                    throw ImpactError("Cached PCM mapping or module bytes changed")
                 }
-                outputs[key] = (result, try XcodeGraphCache.digest(blob(String(first))))
+                _ = try read("--validate-object", previous.blob)
+                return previous
             }
-            guard let output = outputs[key], output.digest == digest else { throw ImpactError("Cached module bytes disagree with compiler input") }
-            return output.result
+            guard let first = try read("--ls-node-refs", result).text.split(whereSeparator: \.isWhitespace).first else {
+                throw ImpactError("Missing cached module output")
+            }
+            guard try XcodeGraphCache.digest(blob(String(first))) == digest else {
+                throw ImpactError("Cached module bytes disagree with compiler input")
+            }
+            return (.init(result: result, digest: digest), String(first))
+        }
+
+        /// Dedicated to one importer's lifetime. Never serialized, shared
+        /// across stores or used by execution-time verification.
+        struct PCMChecks {
+            private var context: Reader?
+            private var checked: [String: CheckedOutput] = [:]
+
+            mutating func verify(_ inputs: [(key: String, digest: String)], with reader: Reader) throws {
+                if context != reader { context = reader; checked.removeAll() }
+                var unique: [String: String] = [:]
+                for (key, digest) in inputs {
+                    guard unique[key] == nil || unique[key] == digest else {
+                        throw ImpactError("Conflicting cached PCM input")
+                    }
+                    unique[key] = digest
+                }
+                let previous = checked
+                let verified = try BoundedWork.map(unique.sorted { $0.key < $1.key }, workers: Reader.workers) { key, digest in
+                    (key, try reader.authenticate(key, digest: digest, previous: previous[key]))
+                }
+                for (key, output) in verified { checked[key] = output }
+            }
+        }
+
+        /// The caller owns the results for exactly one evidence collection.
+        /// Never drop a conflicting digest for a repeated action-cache key.
+        func authenticate(_ inputs: [(key: String, digest: String)],
+                          recording outputs: inout [String: CASImportEvidence.Output]) throws {
+            var pending: [String: String] = [:]
+            for (key, digest) in inputs {
+                if let previous = outputs[key]?.digest ?? pending[key] {
+                    guard previous == digest else { throw ImpactError("Cached module bytes disagree with compiler input") }
+                } else {
+                    pending[key] = digest
+                }
+            }
+            let checked = try BoundedWork.map(pending.sorted { $0.key < $1.key }, workers: Self.workers) { key, digest in
+                (key, try authenticate(key, digest: digest).proof)
+            }
+            for (key, proof) in checked { outputs[key] = proof }
         }
     }
 }
@@ -116,19 +172,28 @@ extension HelperBindingBuildEvidence {
         try verifyClangInputs()
         guard let casEvidence else { return }
         guard let first = casEvidence.maps.values.first, !casEvidence.outputs.isEmpty else { throw ImpactError("Incomplete CAS inventory") }
-        var reader = try CASImportMap.Reader(first)
+        let reader = try CASImportMap.Reader(first)
         let tool = URL(fileURLWithPath: reader.tool).resolvingSymlinksInPath()
         guard try ArtifactFiles.digest(tool) == inputFiles[tool.path] else { throw ImpactError("CAS tool changed") }
-        for map in casEvidence.maps.values {
-            guard map.store == first.store, map.compiler == first.compiler else { throw ImpactError("CAS context changed") }
+        let workers = CASImportMap.Reader.workers
+        let maps = casEvidence.maps.sorted { $0.key < $1.key }
+        guard maps.allSatisfy({ $0.value.store == first.store && $0.value.compiler == first.compiler }) else {
+            throw ImpactError("CAS context changed")
+        }
+        _ = try BoundedWork.map(maps, workers: workers) { _, map in
             _ = try reader.blob(map.id)
         }
-        for (key, tree) in casEvidence.clangIncludeTrees ?? [:] {
-            guard casEvidence.outputs[key] != nil, try CachedClangInputs(reader: reader, key: key).tree == tree else { throw ImpactError("Cached PCM include tree changed") }
+        let trees = (casEvidence.clangIncludeTrees ?? [:]).sorted { $0.key < $1.key }
+        _ = try BoundedWork.map(trees, workers: workers) { key, tree in
+            guard casEvidence.outputs[key] != nil, try CachedClangInputs(reader: reader, key: key).tree == tree else {
+                throw ImpactError("Cached PCM include tree changed")
+            }
             _ = try reader.read("--validate-object", tree)
         }
-        for (key, output) in casEvidence.outputs {
-            guard try reader.authenticate(key, digest: output.digest) == output.result else {
+        // Each action-cache mapping is mutable. Authenticate every key again
+        // with a fresh reader, even after another verify in the same process.
+        _ = try BoundedWork.map(casEvidence.outputs.sorted { $0.key < $1.key }, workers: workers) { key, output in
+            guard try reader.authenticate(key, digest: output.digest).proof == output else {
                 throw ImpactError("Compiler cache result changed")
             }
         }
@@ -156,7 +221,9 @@ extension XcodeBuildArtifact {
         }
     }
 
-    func verifyCAS() throws {
+    /// Return only imports from the seal authenticated by this verification.
+    @discardableResult
+    func verifyCAS() throws -> [String: [String]]? {
         try verifyCapturedCompilerInputs()
         if let missingCASModules {
             throw ImpactError("Missing required CAS import maps for " + missingCASModules.joined(separator: ", "))
@@ -165,15 +232,16 @@ extension XcodeBuildArtifact {
             guard let requiredCASMaps, !requiredCASMaps.isEmpty, helperBindingBuild == nil, helperBindingInputs == nil else {
                 throw ImpactError("Missing or conflicting CAS seal requirements")
             }
-            return try casSeal.verify(self, required: requiredCASMaps)
+            return try casSeal.runtimeImports(self, required: requiredCASMaps)
         }
         // Older archives may carry verified maps without the separate requirement.
-        guard let required = requiredCASMaps ?? helperBindingBuild?.casEvidence?.maps else { return }
+        guard let required = requiredCASMaps ?? helperBindingBuild?.casEvidence?.maps else { return nil }
         guard !required.isEmpty, let binding = helperBindingBuild,
               binding.casEvidence?.maps == required, binding.matches(self),
               binding.fingerprint == helperBindingInputs else {
             throw ImpactError("Missing or mismatched required CAS evidence for the captured build")
         }
         try binding.verifyCAS()
+        return binding.importedModules
     }
 }

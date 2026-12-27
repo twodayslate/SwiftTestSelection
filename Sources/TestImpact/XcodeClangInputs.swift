@@ -8,6 +8,7 @@ extension XcodeResourceInputs {
         private let packages: PackageClangInputs?
         private let systemInputs: [String: String]
         private var producers: [String: CachedClangInputs] = [:]
+        private var pcmChecks = CASImportMap.Reader.PCMChecks()
         private var blobs: [String: String] = [:]
         private var checkedFiles: [String: String] = [:]
         private var cachedFiles: [String: [String: String]] = [:]
@@ -44,6 +45,7 @@ extension XcodeResourceInputs {
                     return roots.contains(original)
                 }
                 var identities: [String: (name: String, map: String)] = [:], basenames: [String: String] = [:], names = Set<String>()
+                var cacheKeys: [String: String] = [:]
                 for entry in imports where entry["clangModulePath"] != nil {
                     guard let path = entry["clangModulePath"] as? String, path.hasPrefix("/"),
                           let name = entry["moduleName"] as? String, let map = entry["clangModuleMapPath"] as? String,
@@ -52,6 +54,7 @@ extension XcodeResourceInputs {
                     let basename = URL(fileURLWithPath: path).lastPathComponent
                     guard basenames[basename] == nil else { throw ImpactError("Ambiguous PCM basename: " + basename) }
                     identities[path] = (name, map)
+                    cacheKeys[path] = entry["clangModuleCacheKey"] as? String
                     basenames[basename] = path
                 }
                 // Clang opens serialized relative imports from its working directory.
@@ -61,15 +64,26 @@ extension XcodeResourceInputs {
                 try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
                 defer { try? FileManager.default.removeItem(at: staging) }
                 for (basename, path) in basenames { try FileManager.default.createSymbolicLink(atPath: staging.appendingPathComponent(basename).path, withDestinationPath: path) }
-                var reader = try cas.map { try CASImportMap.Reader($0) }
+                let reader = try cas.map { try CASImportMap.Reader($0) }
                 var seals: [String: String] = [:]
                 for path in identities.keys { seals[path] = try ArtifactFiles.digest(URL(fileURLWithPath: path)) }
                 let inventory = try XcodeGraphCache.key(seals)
+                // The same PCM may occur in many import maps. Authenticate
+                // each invocation's current action-cache mappings against its
+                // own on-disk inventory before consulting producer evidence.
+                if let reader {
+                    let cached = try cacheKeys.map { path, key in
+                        guard let digest = seals[path] else { throw ImpactError("Missing PCM digest: " + path) }
+                        return (key, digest)
+                    }
+                    try pcmChecks.verify(cached, with: reader)
+                }
                 var headers = Set<String>()
                 for path in identities.keys.sorted() {
                     if modules[path]?.inventory != inventory {
                         let inspector = URL(fileURLWithPath: compiler).deletingLastPathComponent().appendingPathComponent("clang").path
-                        let output = try CommandRunner.run(inspector, ["-module-file-info", "-x", "pcm", path], at: staging, allowFailure: true)
+                        let output = try CommandRunner.run(inspector, ["-module-file-info", "-x", "pcm", path],
+                            at: staging, allowFailure: true, waitForTerminationSignal: true)
                         guard output.status == 0 else {
                             throw ImpactError("PCM \(path): " + String(decoding: output.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
                         }
@@ -77,15 +91,13 @@ extension XcodeResourceInputs {
                     }
                     guard let info = modules[path]?.info, let identity = identities[path], info.name == identity.name else { throw ImpactError("PCM module identity mismatch: " + path) }
                     var inputs = info.headers
-                    if let key = imports.first(where: { $0["clangModulePath"] as? String == path })?["clangModuleCacheKey"] as? String {
-                        guard var active = reader else { throw ImpactError("Missing sealed CAS evidence for PCM: " + path) }
-                        _ = try active.authenticate(key, digest: seals[path]!)
+                    if let key = cacheKeys[path] {
+                        guard let active = reader else { throw ImpactError("Missing sealed CAS evidence for PCM: " + path) }
                         if producers[key] == nil { producers[key] = try CachedClangInputs(reader: active, key: key) }
                         let proof = producers[key]!
                         try proof.validateIdentity(name: identity.name, map: identity.map, imports: imports)
                         guard info.map.isEmpty || info.map == identity.map else { throw ImpactError("PCM module/map identity mismatch: " + path) }
                         if cachedFiles[key] == nil { cachedFiles[key] = try proof.files(reader: active, notes: systemInputs.merging(packages?.evidence.files ?? [:]) { saved, _ in saved }, blobs: &blobs) }
-                        reader = active
                         guard let complete = cachedFiles[key] else { throw ImpactError("Missing cached PCM input coverage: " + path) }
                         func canonical(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
                         guard Set(info.headers.map(canonical)).isSubset(of: Set(complete.keys.map(canonical))) else { throw ImpactError("Incomplete cached PCM input coverage: " + path) }

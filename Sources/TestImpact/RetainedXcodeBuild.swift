@@ -103,17 +103,31 @@ enum RetainedXcodeBuild {
     }
 
     static func load(from path: URL) throws -> XcodeTestGraph {
+        var graph = try sealedGraph(from: path)
+        graph.restoreCASRuntimeInventory()
+        return graph
+    }
+
+    /// Decode exactly the bytes bound by the completion marker. Selection
+    /// restores runtime imports immediately; verification authenticates them
+    /// together with the other executable inputs, before using the inventory.
+    static func sealedGraph(from path: URL) throws -> XcodeTestGraph {
         guard !FileManager.default.fileExists(atPath: path.deletingLastPathComponent().appendingPathComponent("state").path) else {
             throw ImpactError("Retained build is incomplete. Build and select again into a new directory.")
         }
         let completion = try JSONDecoder().decode(Completion.self, from: Data(contentsOf: path.deletingLastPathComponent().appendingPathComponent("complete.json")))
-        guard completion.schemaVersion == 1, completion.graphDigest == (try ArtifactFiles.digest(path)) else {
+        let bytes = try Data(contentsOf: path)
+        guard completion.schemaVersion == 1, completion.graphDigest == XcodeGraphCache.digest(bytes) else {
             throw ImpactError("Retained head graph is incomplete, corrupt, or incompatible. Build and select again.")
         }
-        var graph = try GraphArchive.decodeValue(XcodeTestGraph.self, from: Data(contentsOf: path))
+        let graph = try GraphArchive.decodeValue(XcodeTestGraph.self, from: bytes)
         try graph.buildArtifact?.verifyCapturedCompilerInputs()
-        graph.restoreCASRuntimeInventory()
         return graph
+    }
+
+    static func hasMarker(for path: URL) -> Bool {
+        let parent = path.deletingLastPathComponent()
+        return ["state", "complete.json"].contains { FileManager.default.fileExists(atPath: parent.appendingPathComponent($0).path) }
     }
 }
 
@@ -121,8 +135,7 @@ extension XcodeAnalysis {
     /// Loads manual captures or completed retained bundles; partial retained builds
     /// cannot be adopted as ordinary saved graphs after cancellation.
     public static func executionGraph(at path: URL) throws -> XcodeTestGraph {
-        let parent = path.deletingLastPathComponent()
-        if ["state", "complete.json"].contains(where: { FileManager.default.fileExists(atPath: parent.appendingPathComponent($0).path) }) {
+        if RetainedXcodeBuild.hasMarker(for: path) {
             return try RetainedXcodeBuild.load(from: path)
         }
         let graph = try GraphArchive.decodeValue(XcodeTestGraph.self, from: Data(contentsOf: path))

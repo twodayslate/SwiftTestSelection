@@ -438,7 +438,7 @@ extension XcodeAnalysis {
             var measured = self
             measured.measurement = { phase, seconds in
                 events.append(.init(phase: phase, revision: revision, seconds: seconds, detail: "fresh analysis",
-                    parentPhase: ["captureConsumption", "compilerReplay", "silParsing"].contains(phase) ? "extraction" : nil))
+                    parentPhase: ["linkedTestingRecords", "captureConsumption", "compilerReplay", "silParsing"].contains(phase) ? "extraction" : nil))
             }
             var result: XcodeTestGraph
             // A rebuilt product can load a different image even when its Swift source inventory matches.

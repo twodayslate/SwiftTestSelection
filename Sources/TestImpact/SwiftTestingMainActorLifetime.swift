@@ -8,13 +8,15 @@ import Foundation
 enum SwiftTestingMainActorLifetime {
     static let getter = "$sScM6sharedScMvgZ"
 
+    private static let reference = try? NSRegularExpression(pattern:
+        #"^(%\d+) = function_ref @"# + NSRegularExpression.escapedPattern(for: getter) +
+            #" : \$@convention\(method\) \(@thick MainActor.Type\) -> @owned MainActor$"#)
+
     static func removingVerifiedOperations(_ raw: [String]) -> [String]? {
+        guard let reference else { return nil }
         let lines = raw.map {
-            $0.components(separatedBy: ", loc ")[0].components(separatedBy: ", scope ")[0]
-                .components(separatedBy: " // ")[0].trimmingCharacters(in: .whitespaces)
+            $0.silInstructionPrefix().trimmingCharacters(in: .whitespaces)
         }.filter { !$0.isEmpty && !$0.hasPrefix("//") && !$0.hasPrefix("debug_value") }
-        let reference = #"^(%\d+) = function_ref @"# + NSRegularExpression.escapedPattern(for: getter) +
-            #" : \$@convention\(method\) \(@thick MainActor.Type\) -> @owned MainActor$"#
         let matches = lines.compactMap { Pattern.groups(reference, in: $0)?.first }
         guard matches.count == 1, let function = matches.first else { return nil }
         let application = #"^(%\d+) = apply "# + NSRegularExpression.escapedPattern(for: function) +
@@ -87,8 +89,7 @@ enum SwiftTestingMainActorLifetime {
         }
         guard visit("bb0", acquired: 0, released: 0), reached == Set(blocks.keys) else { return nil }
         return raw.filter { original in
-            let line = original.components(separatedBy: ", loc ")[0].components(separatedBy: ", scope ")[0]
-                .components(separatedBy: " // ")[0].trimmingCharacters(in: .whitespaces)
+            let line = original.silInstructionPrefix().trimmingCharacters(in: .whitespaces)
             return !erased.contains(line)
         }
     }

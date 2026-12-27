@@ -204,32 +204,37 @@ extension XcodeTestGraph {
     /// retained graphs whose inventory reader understood only filesystem maps.
     /// This reduced CAS evidence grants no helper, macro or effect proof.
     mutating func restoreCASRuntimeInventory() {
-        guard let artifact = buildArtifact, let required = artifact.requiredCASMaps, !required.isEmpty,
-              let workspace = artifact.retainedWorkspace else { return }
+        guard let artifact = buildArtifact, artifact.requiredCASMaps?.isEmpty == false,
+              artifact.retainedWorkspace != nil else { return }
         do {
-            let log = try Data(contentsOf: workspace.appendingPathComponent("build.log"))
-            let settings = try Data(contentsOf: workspace.appendingPathComponent("build-settings.json"))
-            guard XcodeGraphCache.digest(log) == artifact.buildLogDigest,
-                  XcodeGraphCache.digest(settings) == artifact.buildSettingsDigest else {
-                throw ImpactError("Runtime inventory log/settings differ from the captured build")
-            }
-            let imported: [String: [String]]
-            if let seal = artifact.casSeal {
-                imported = try seal.runtimeImports(artifact, required: required)
-            } else {
-                try artifact.verifyCAS()
-                guard let evidence = artifact.helperBindingBuild else { throw ImpactError("Missing authenticated runtime imports") }
-                imported = evidence.importedModules
-            }
-            guard Set(required.keys).isSubset(of: Set(imported.keys)) else { throw ImpactError("Incomplete authenticated runtime import inventory") }
-            // Full binding evidence also seals disk-module imports. Reduced
-            // CAS seals contain only their authenticated CAS modules.
-            runtimeInventory = .capture(log: String(decoding: log, as: UTF8.self),
-                settings: try JSONDecoder().decode([XcodeBuildSettings].self, from: settings),
-                verifiedCASImports: imported)
+            try verifyAndRestoreCASRuntimeInventory()
         } catch {
             runtimeInventory = .init(imports: [:], hosts: [:], diagnostics: ["Runtime CAS inventory unavailable: \(error)"])
         }
+    }
+
+    /// CLI execution validates CAS after checking the products and reuses only
+    /// this invocation's verified imports for strict inline mapping validation.
+    /// Authentication errors are fatal here, even on legacy or non-CAS builds
+    /// with other mandatory compiler inputs.
+    mutating func verifyAndRestoreCASRuntimeInventory() throws {
+        guard let artifact = buildArtifact else { throw ImpactError("Missing captured build") }
+        let verified = try artifact.verifyCAS()
+        guard let required = artifact.requiredCASMaps, !required.isEmpty,
+              let workspace = artifact.retainedWorkspace else { return }
+        let log = try Data(contentsOf: workspace.appendingPathComponent("build.log"))
+        let settings = try Data(contentsOf: workspace.appendingPathComponent("build-settings.json"))
+        guard XcodeGraphCache.digest(log) == artifact.buildLogDigest,
+              XcodeGraphCache.digest(settings) == artifact.buildSettingsDigest else {
+            throw ImpactError("Runtime inventory log/settings differ from the captured build")
+        }
+        guard let imported = verified else { throw ImpactError("Missing authenticated runtime imports") }
+        guard Set(required.keys).isSubset(of: Set(imported.keys)) else { throw ImpactError("Incomplete authenticated runtime import inventory") }
+        // Full binding evidence also seals disk-module imports. Reduced
+        // CAS seals contain only their authenticated CAS modules.
+        runtimeInventory = .capture(log: String(decoding: log, as: UTF8.self),
+            settings: try JSONDecoder().decode([XcodeBuildSettings].self, from: settings),
+            verifiedCASImports: imported)
     }
 }
 

@@ -30,18 +30,27 @@ struct LinkedSwift56Lookups {
         let name: String
         var code: [Instruction]
     }
-    private static func functions(_ text: String) -> [Function] {
+    private static func functions(_ text: String, keeping names: Set<String>? = nil) -> [Function] {
         var result: [Function] = []
-        for line in text.components(separatedBy: "\n") {
+        var sawLabel = false, keep = false
+        LinkedImageText.lines(text) { bytes in
+            // The SDK object itself needs a complete scan. In a final image,
+            // only functions with an SDK link-map owner can satisfy the proof.
+            // Always visit potential labels, including duplicates, so a local
+            // label cannot extend the body of the previous function.
+            guard keep || bytes.last == 58 else { return }
+            let line = String(decoding: bytes, as: UTF8.self)
             let fields = line.split(maxSplits: 1, whereSeparator: \.isWhitespace)
-            if fields.count == 2, fields[0].hasSuffix(":"),
-               let address = UInt64(fields[0].dropLast(), radix: 16), !result.isEmpty {
+            if sawLabel, fields.count == 2, fields[0].hasSuffix(":"),
+               let address = UInt64(fields[0].dropLast(), radix: 16) {
+                guard keep else { return }
                 result[result.count - 1].code.append(.init(address: address,
                     text: fields[1].split(whereSeparator: \.isWhitespace).joined(separator: " ")))
             } else if !line.hasPrefix(" "), line.hasSuffix(":"), !line.contains("/"), !line.contains(" ") {
-                // Local labels may share a spelling across linked objects.
-                // Their map address and native bytes establish the identity.
-                result.append(.init(name: String(line.dropLast()), code: []))
+                let name = String(line.dropLast())
+                sawLabel = true
+                keep = names?.contains(name) ?? true
+                if keep { result.append(.init(name: name, code: [])) }
             }
         }
         return result
@@ -79,7 +88,7 @@ struct LinkedSwift56Lookups {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("swift56-lookups-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        func query(_ args: [String]) throws -> String { try CommandRunner.run("xcrun", args, at: directory).text }
+        func query(_ args: [String]) throws -> String { try CommandRunner.run("xcrun", args, at: directory, waitForTerminationSignal: true).text }
         let thin = directory.appendingPathComponent("Runtime.a")
         let architectures = try query(["lipo", "-archs", archive]).split(whereSeparator: \.isWhitespace)
         guard architectures.contains("arm64"), Set(architectures).isSubset(of: ["arm64", "x86_64"]) else {
@@ -112,7 +121,6 @@ struct LinkedSwift56Lookups {
             }
         }
         guard !lookupMembers.isEmpty else { throw reject("missing SDK lookup operands") }
-        let final = functions(disassembly)
         let symbolPattern = try NSRegularExpression(pattern: #"^(0x[0-9A-Fa-f]+)\s+(0x[0-9A-Fa-f]+)\s+\[\s*([0-9]+)\]\s+(\S+)\s*$"#,
                                                      options: .anchorsMatchLines)
         var ranges: [String: [(UInt64, UInt64, String)]] = [:]
@@ -122,6 +130,13 @@ struct LinkedSwift56Lookups {
                   let size = UInt64(fields[1].dropFirst(2), radix: 16) else { throw reject("invalid final symbol range") }
             ranges[fields[3], default: []].append((address, size, fields[2]))
         }
+        let memberIDs = Set(objects.compactMap { id, path in
+            path.hasPrefix(archive + "(") ? id : nil
+        })
+        let names = Set(ranges.compactMap { name, entries in
+            entries.contains { memberIDs.contains($0.2) } ? name : nil
+        })
+        let final = functions(disassembly, keeping: names)
         var proof = Self()
         proof.archive = archive
         proof.members = lookupMembers
@@ -137,7 +152,7 @@ struct LinkedSwift56Lookups {
         }
         for member in lookupMembers.sorted() {
             let object = directory.appendingPathComponent(member)
-            let bytes = try CommandRunner.run("/usr/bin/ar", ["-p", thin.path, member], at: directory).stdout
+            let bytes = try CommandRunner.run("/usr/bin/ar", ["-p", thin.path, member], at: directory, waitForTerminationSignal: true).stdout
             guard !bytes.isEmpty else { throw reject("missing SDK object " + member) }
             try bytes.write(to: object)
             let assembly = try query(["llvm-objdump", "--macho", "--disassemble", "--no-show-raw-insn", object.path])

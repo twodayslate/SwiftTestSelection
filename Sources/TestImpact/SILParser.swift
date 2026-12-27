@@ -244,8 +244,11 @@ public enum SILParser {
         func location(_ line: String) -> SourceRegion? {
             guard line.containsASCII("loc "), let fields = Pattern.groups(Expressions.location, in: line),
                   let lineNumber = Int(fields[1]), lineNumber > 0 else { return nil }
-            let rawPath = fields[0].replacingOccurrences(of: #"\""#, with: "\"")
-                .replacingOccurrences(of: #"\\"#, with: "\\")
+            var rawPath = fields[0]
+            if rawPath.utf8.contains(UInt8(ascii: "\\")) {
+                rawPath = rawPath.replacingOccurrences(of: #"\""#, with: "\"")
+                    .replacingOccurrences(of: #"\\"#, with: "\\")
+            }
             guard rawPath.hasPrefix("/") else { return nil }
             let relative: String
             if let cached = paths[rawPath] {
@@ -711,65 +714,29 @@ public enum SILParser {
                     current!.receiverIndirectErrorEffects?.insert("Unproven indirect error effect: " + instruction)
                 }
             }
-            if line.containsASCII("global_addr ") || line.containsASCII("global_value ") {
+            let globalAccess = line.containsASCII("global_addr ") || line.containsASCII("global_value ")
+            let fieldAccess = line.containsASCII("ref_element_addr ")
+            if globalAccess {
                 if let start = line.firstIndex(of: "@") {
                     let end = line[start...].firstIndex(of: " ") ?? line.endIndex
                     current!.stateAccesses?.insert("global:" + line[line.index(after: start)..<end])
                 } else { current!.stateAccesses = nil }
             }
-            if line.containsASCII("ref_element_addr ") {
+            if fieldAccess {
                 if let start = line.firstIndex(of: "#") {
                     let end = line[start...].firstIndex(where: { $0 == "," || $0 == " " }) ?? line.endIndex
                     current!.stateAccesses?.insert("field:" + line[line.index(after: start)..<end])
                 } else { current!.stateAccesses = nil }
             }
-            if line.containsASCII("global_addr ") || line.containsASCII("global_value ") {
+            if globalAccess {
                 current!.uncertainties.insert("Global state access")
             }
-            if line.containsASCII("global_addr ") || line.containsASCII("global_value ") || line.containsASCII("ref_element_addr ") {
+            if globalAccess || fieldAccess {
                 current!.uncertainties.insert("Shared state access")
             }
             if line.containsASCII("builtin \""), line.containsASCII("RawPointer") {
                 current!.uncertainties.insert("Raw pointer operation")
             }
         }
-    }
-}
-
-// SIL keywords are ASCII. Avoid Foundation's Unicode substring-search machinery
-// on every instruction; Unicode source paths and identifiers stay intact.
-private extension String {
-    func containsASCII(_ token: StaticString) -> Bool {
-        token.withUTF8Buffer { needle in
-            let bytes = utf8
-            guard let first = needle.first else { return true }
-            for start in bytes.indices where bytes[start] == first {
-                var cursor = start
-                var matched = true
-                for byte in needle {
-                    guard cursor != bytes.endIndex, bytes[cursor] == byte else { matched = false; break }
-                    bytes.formIndex(after: &cursor)
-                }
-                if matched {
-                    // Preserve Foundation matching at a Unicode grapheme edge.
-                    // Ordinary SIL instruction tokens stay on the byte fast path.
-                    if cursor != bytes.endIndex, bytes[cursor] >= 128 {
-                        return contains(String(decoding: needle, as: UTF8.self))
-                    }
-                    return true
-                }
-            }
-            return false
-        }
-    }
-
-    func trimmingSILWhitespace() -> String {
-        let bytes = utf8
-        func isSpace(_ byte: UInt8) -> Bool { byte == 32 || (9...13).contains(byte) }
-        let trimmed = bytes.drop(while: isSpace).reversed().drop(while: isSpace).reversed()
-        // Preserve Foundation's handling of non-ASCII whitespace at either edge.
-        if let first = trimmed.first, first >= 128 { return trimmingCharacters(in: .whitespacesAndNewlines) }
-        if let last = trimmed.last, last >= 128 { return trimmingCharacters(in: .whitespacesAndNewlines) }
-        return String(decoding: trimmed, as: UTF8.self)
     }
 }

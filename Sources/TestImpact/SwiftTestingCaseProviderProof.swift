@@ -22,8 +22,7 @@ enum SwiftTestingCaseProviderProof {
 
     static func analyze(_ raw: [String]) -> Evidence? {
         let lines = raw.map {
-            $0.components(separatedBy: ", loc ")[0].components(separatedBy: ", scope ")[0]
-                .components(separatedBy: " // ")[0].trimmingCharacters(in: .whitespaces)
+            $0.silInstructionPrefix().trimmingCharacters(in: .whitespaces)
         }.filter { !$0.isEmpty && !$0.hasPrefix("//") && !$0.hasPrefix("debug_value ") && !$0.hasPrefix("debug_value_addr ") }
         guard lines.count <= 80, let header = lines.first, header.contains("Optional<Test.Case>"), lines.count > 2 else { return nil }
         if let witness = forwarding(lines, header: header) { return witness }

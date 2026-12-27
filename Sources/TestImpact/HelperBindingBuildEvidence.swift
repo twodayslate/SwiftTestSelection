@@ -233,6 +233,7 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
             var fields: Set<String> = ["moduleName", "modulePath", "isFramework", "clangModulePath", "clangModuleMapPath", "isBridgingHeaderDependency"]
             if casMap != nil { fields.formUnion(["moduleCacheKey", "clangModuleCacheKey"]) }
             var names = Set<String>(), clangOutputs = Set<String>()
+            var cachedOutputs: [(key: String, digest: String)] = [], clangKeys = Set<String>()
             for entry in entries {
                 guard Set(entry.keys).isSubset(of: fields),
                       let name = entry["moduleName"] as? String, !name.isEmpty,
@@ -250,27 +251,30 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
                     }
                     let file = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
                     try record(file)
-                    guard let digest = files[file.path], let result = try reader?.authenticate(key, digest: digest) else {
-                        throw ImpactError("Missing cached compiler input for " + name)
-                    }
-                    cas.outputs[key] = .init(result: result, digest: digest)
-                    if !swift { clangOutputs.insert(file.path) }
-                    // A content-addressed producer has the same command and
-                    // include tree in every importing module. Record each
-                    // successfully authenticated key once per seal; outputs
-                    // and live files are still checked for every import and
-                    // verifyCAS revalidates every distinct saved tree afresh.
-                    // Do not memoize a refusal as an empty input inventory.
-                    if !swift, cas.clangIncludeTrees?[key] == nil,
-                       let reader, let proof = try? CachedClangInputs(reader: reader, key: key) {
-                        if cas.clangIncludeTrees == nil { cas.clangIncludeTrees = [:] }
-                        cas.clangIncludeTrees?[key] = proof.tree
-                    }
+                    guard let digest = files[file.path] else { throw ImpactError("Missing cached compiler input for " + name) }
+                    cachedOutputs.append((key, digest))
+                    if !swift { clangOutputs.insert(file.path); clangKeys.insert(key) }
                 }
                 for key in ["modulePath", "clangModulePath", "clangModuleMapPath"] {
                     if let value = entry[key] {
                         guard let path = value as? String, path.hasPrefix("/") else { throw ImpactError("Invalid explicit import path") }
                         try record(URL(fileURLWithPath: path))
+                    }
+                }
+            }
+            if casMap != nil {
+                guard let reader else { throw ImpactError("Missing captured CAS reader for " + module) }
+                try reader.authenticate(cachedOutputs, recording: &cas.outputs)
+                // One authenticated producer command per key in this seal.
+                // A refusal must never become an empty input inventory.
+                let missing = clangKeys.filter { cas.clangIncludeTrees?[$0] == nil }.sorted()
+                let trees = try BoundedWork.map(missing, workers: CASImportMap.Reader.workers) { key in
+                    (key, try? CachedClangInputs(reader: reader, key: key).tree)
+                }
+                for (key, tree) in trees {
+                    if let tree {
+                        if cas.clangIncludeTrees == nil { cas.clangIncludeTrees = [:] }
+                        cas.clangIncludeTrees?[key] = tree
                     }
                 }
             }

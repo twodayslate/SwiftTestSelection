@@ -130,6 +130,9 @@ func availabilityRuntimeRequiresSealedObjectsAndActualCallers(driver: String) th
         }
         let native = try inspect()
         #expect(native.sites.count == 6)
+        // Filtering the final listing by SDK name must still reject two
+        // matching records at the same address.
+        #expect(throws: ImpactError.self) { _ = try inspect(code: assembly + "\n" + assembly) }
         for (before, after) in [
             ("mov\tx0, #-0x2", "mov\tx0, #-0x1"),
             ("str\tx0, [x19]", "str\tx0, [x20]"),

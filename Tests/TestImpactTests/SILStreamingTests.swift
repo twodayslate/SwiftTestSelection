@@ -166,3 +166,25 @@ func receiverMetatypeInputsExcludeOnlyProvenUnusedValues(kind: String) {
     let node = SILParser.parse(sil, module: "UI", sourceRoot: URL(fileURLWithPath: "/tmp")).functions["factory"]!
     #expect(node.receiverTypeOrigins?.contains("input:XCUIApplication") == !["unused", "samePrefix"].contains(kind))
 }
+
+@Test func silMetadataFastPathsPreserveDelimiterAndQuotationRules() {
+    let markers = ["", ", loc ", ", scope ", " // ", ", loc", ", scope", " //", " //x", ", locate ", ", loc \u{301}"]
+    for instruction in ["", "bb0:", "  %0 = load %1 : $*Int\t", "%2 = function_ref @Café", "😀"] {
+        for first in markers {
+            for second in markers {
+                let line = instruction + first + "body" + second + "tail"
+                let expected = line.components(separatedBy: ", loc ")[0].components(separatedBy: ", scope ")[0]
+                    .components(separatedBy: " // ")[0]
+                #expect(line.silInstructionPrefix() == expected)
+            }
+        }
+    }
+    // A branch constant can include literal metadata bytes and escaped quotes.
+    let instruction = #"%1 = string_literal utf8 "a\" // b, loc c, scope d""#
+    #expect(SILBranchReferences.clean("  " + instruction + #", loc "/tmp/Test.swift":1:1"#) == instruction)
+    #expect(SILBranchReferences.clean("  %2 = apply %1() // comment") == "%2 = apply %1()")
+    for line in ["", " \t\r\n", " global_addr ", "xglobal_addr \u{301}", "global_addr 😀", "\u{A0}x\u{2003}"] {
+        #expect(line.containsASCII("global_addr ") == line.contains("global_addr "))
+        #expect(line.trimmingSILWhitespace() == line.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+}

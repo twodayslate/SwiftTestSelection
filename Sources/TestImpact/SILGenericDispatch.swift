@@ -95,8 +95,7 @@ enum SILGenericDispatch {
         }
 
         mutating func consume(_ raw: String) {
-            let line = raw.components(separatedBy: ", loc ")[0].components(separatedBy: ", scope ")[0]
-                .components(separatedBy: " // ")[0]
+            let line = raw.silInstructionPrefix()
             if let layout, line.hasPrefix("bb0(") {
                 guard entry == nil else { complete = false; return }
                 entry = layout.entryOperands(line)
@@ -106,7 +105,7 @@ enum SILGenericDispatch {
                 return
             }
             if line.hasPrefix("//") || line.hasPrefix("[") || line.hasPrefix("debug_value") { return }
-            if let fields = Pattern.groups(reference, in: line) {
+            if line.containsASCII(" = function_ref "), let fields = Pattern.groups(reference, in: line) {
                 var ref = Reference(symbol: fields[1])
                 if let layout, layout.binder == nil, let entry, let method = MethodLayout(declaration: line),
                    let operands = method.forwardedOperands(from: layout, entry: entry, receiver: pendingReceiver),
@@ -122,16 +121,16 @@ enum SILGenericDispatch {
                 pendingReceiver = receiver.adapted(by: line, type: layout.receiver, entry: entry)
             }
             if line.hasPrefix("bb") { return }
-            if let fields = Pattern.groups(resultCall, in: line), let callee = references[fields[1]]?.symbol {
+            if line.containsASCII(" = apply "), let fields = Pattern.groups(resultCall, in: line), let callee = references[fields[1]]?.symbol {
                 origins[fields[0]] = callee
-            } else if let fields = Pattern.groups(store, in: line) {
+            } else if line.hasPrefix("store "), let fields = Pattern.groups(store, in: line) {
                 origins[fields[1]] = origins[fields[0]]
-            } else if let fields = Pattern.groups(load, in: line) {
+            } else if line.containsASCII(" = load"), let fields = Pattern.groups(load, in: line) {
                 origins[fields[0]] = origins[fields[1]]
             }
             let rhs = line.range(of: " = ").map { String(line[$0.upperBound...]) } ?? line
             var applied: String?
-            if let match = apply.firstMatch(in: rhs, range: NSRange(rhs.startIndex..., in: rhs)) {
+            if !references.isEmpty, rhs.utf8.contains(UInt8(ascii: "<")), let match = apply.firstMatch(in: rhs, range: NSRange(rhs.startIndex..., in: rhs)) {
                 let value = (rhs as NSString).substring(with: match.range(at: 1))
                 let tail = (rhs as NSString).substring(from: match.range.location + match.range.length)
                 // Compound substitutions, existentials and associated types
@@ -156,19 +155,23 @@ enum SILGenericDispatch {
                     }
                 }
             }
-            var consumedCallee = false
-            for match in values.matches(in: rhs, range: NSRange(rhs.startIndex..., in: rhs)) {
-                let value = (rhs as NSString).substring(with: match.range)
-                if value == applied && !consumedCallee { consumedCallee = true }
-                else { references[value]?.opaque = true }
+            if !references.isEmpty {
+                var consumedCallee = false
+                for match in values.matches(in: rhs, range: NSRange(rhs.startIndex..., in: rhs)) {
+                    let value = (rhs as NSString).substring(with: match.range)
+                    if value == applied && !consumedCallee { consumedCallee = true }
+                    else { references[value]?.opaque = true }
+                }
             }
-            for match in symbols.matches(in: rhs, range: NSRange(rhs.startIndex..., in: rhs)) {
-                opaqueSymbols.insert((rhs as NSString).substring(with: match.range(at: 1)))
+            if rhs.utf8.contains(UInt8(ascii: "@")) {
+                for match in symbols.matches(in: rhs, range: NSRange(rhs.startIndex..., in: rhs)) {
+                    opaqueSymbols.insert((rhs as NSString).substring(with: match.range(at: 1)))
+                }
             }
             if rhs.hasPrefix("witness_method ") {
                 guard let fields = Pattern.groups(witness, in: line) else { complete = false; return }
                 witnesses[fields[1].components(separatedBy: "!")[0], default: []].insert(fields[0])
-            } else if let fields = Pattern.groups(method, in: line) {
+            } else if line.utf8.contains(UInt8(ascii: "#")), let fields = Pattern.groups(method, in: line) {
                 opaqueMethods.insert(fields[0].components(separatedBy: "!")[0])
             }
         }

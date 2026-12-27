@@ -829,8 +829,19 @@ and build work. Archive size reduction alone does not establish a CI speedup.
 
 ### Build-time SIL capture (opt-in)
 
+In a fresh report, the `linkedTestingRecords` timing covers the linked image
+inventory and discovery inputs. Like `captureConsumption`, it is part of
+`extraction`. Count only the parent when totaling elapsed time. The loader
+audit reads the complete final image listing and checks every lookup site.
+The SDK proof builds instruction lists for link-map candidates. A process
+lookup still requires checking incoming branches throughout the image.
+
 Sealed frontend jobs can reference explicit import maps in Xcode's builtin
-LLVM compilation cache under DerivedData. Keep that cache with the retained
+LLVM compilation cache under DerivedData. Independent cache reads use up to
+four workers. Repeated module references in one inventory must agree on the
+output digest. Every verification authenticates the live maps, outputs and
+required include trees again. The CLI uses that same verified inventory for
+strict mapping checks within the call. Keep that cache with the retained
 products for verification. Missing objects, conflicting jobs and module bytes
 that disagree with cache results cannot establish a complete import inventory.
 If a complete CAS capture loses required evidence during publication, the
@@ -2107,10 +2118,15 @@ memory. This setting does not change the normal executable build or test executi
 Saved-graph selection needs no extraction workers.
 
 Fragments merge in original compiler-invocation order, preserving ownership and
-cross-module dispatch. At most N jobs/results are in flight, so an early slow
-module cannot accumulate every later parsed module in memory. Each job owns a
-unique temporary SIL file, removed on success or failure. Worker failures remain
-explicit conservative graph diagnostics.
+cross-module dispatch. For a sealed capture, one module at a time uses up to N
+workers to parse its primaries. Batches target at most 48 MiB of input. Larger
+or unknown-size primaries run alone. File size guides scheduling only. Each
+sealed fragment retains its digest check, and errors and evidence merge in
+path order. This avoids writing and decoding an archive per captured module.
+
+Without a capture, each compiler job owns a unique temporary SIL file, removed
+on success or failure. Worker failures remain explicit conservative graph
+diagnostics.
 
 Library clients can call `analysis.extractionCancellation.cancel()`. Cancellation
 is cooperative: queued jobs skip work, running compiler/parser jobs drain and
@@ -2177,8 +2193,8 @@ validation timing, and avoided compiler/parser work.
 Release measurements, fresh-extraction parity checks and reproduction commands
 are in [the module cache benchmark](Documentation/Benchmarks/ModuleCache.md).
 
-With multiple workers, completed extraction fragments are staged on disk and
-merged in compiler-inventory order. Single-worker extraction avoids this extra I/O. Workers immediately take another module, even when an earlier module is
+Without a capture, multiple workers stage completed fragments on disk, then
+merge in compiler-inventory order. Single-worker extraction avoids this extra I/O. Workers immediately take another module, even when an earlier module is
 slow. This bounds transient parsed-module memory by worker count and preserves
 ownership and diagnostic ordering. Extra staging I/O is the tradeoff; start with
 1–2 workers on memory-constrained CI runners and measure your project.
