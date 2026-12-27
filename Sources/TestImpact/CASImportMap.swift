@@ -111,6 +111,10 @@ struct CASImportMap: Codable, Hashable, Sendable {
             private var checked: [String: CheckedOutput] = [:]
 
             mutating func verify(_ inputs: [(key: String, digest: String)], with reader: Reader) throws {
+                guard reader.store.resolvingSymlinksInPath().path == reader.store.path,
+                      FileManager.default.fileExists(atPath: reader.store.path) else {
+                    throw ImpactError("Missing or redirected compiler CAS")
+                }
                 if context != reader { context = reader; checked.removeAll() }
                 var unique: [String: String] = [:]
                 for (key, digest) in inputs {
