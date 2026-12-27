@@ -88,7 +88,7 @@ struct XcodeHeadOnlySources {
         let hasBindingContracts = !(current.mappings?.helperBindingContracts?.isEmpty ?? true) || !(result.mappings?.helperBindingContracts?.isEmpty ?? true)
         let hasContracts = hasBindingContracts || !HelperFormattingContracts.declarations(current.sources, current.mappings).isEmpty || !(result.mappings?.helperFormattingContracts?.isEmpty ?? true)
         let hasOwnershipRules = [current.mappings, result.mappings].contains { $0?.helperOwnershipRules?.isEmpty == false }
-        let reviewsFileInputs = [current.mappings, result.mappings].contains { $0?.literalInputs != nil || $0?.testFileInputs?.isEmpty == false || $0?.features.contains { !($0.when?.filePatterns.isEmpty ?? true) } == true }
+        let reviewsFileInputs = [current.mappings, result.mappings].contains { $0?.testBundleIsolation?.isEmpty == false || $0?.literalInputs != nil || $0?.testFileInputs?.isEmpty == false || $0?.features.contains { !($0.when?.filePatterns.isEmpty ?? true) } == true }
         let reviewsTesting = [current.mappings, result.mappings].contains { $0?.reviewsTestingEffects == true || $0?.launchEnvironmentRules?.isEmpty == false }
         var auditCallers = reviewsTesting || reviewsFileInputs || hasOwnershipRules || !callerModules.isEmpty || hasContracts || !(current.mappings?.testRuntimeBoundaries?.isEmpty ?? true)
         if !auditCallers {
@@ -255,8 +255,8 @@ struct XcodeHeadOnlySources {
 }
 
 /// Supports surviving function bodies and proven isolated private test helper
-/// additions with unchanged ownership/build inputs. Other structural edits cannot recover vanished old edges:
-/// they select the full head inventory with an explicit uncertainty diagnostic.
+/// additions with unchanged ownership/build inputs. Structural edits retain
+/// uncertainty across the whole inventory or a verified isolated test bundle.
 /// This does not delegate to the two-graph selector with a synthetic previous.
 enum XcodeHeadOnlySelector {
     static func select(current: XcodeTestGraph, source: XcodeHeadOnlySources, changes: [FileChange],
@@ -294,6 +294,10 @@ enum XcodeHeadOnlySelector {
         func target(_ test: String) -> String { String(test.prefix { $0 != "/" }) }
         let uiTargets = Set(current.targets.filter(\.isUITest).map(\.name))
         let uiTests = inventory.filter { uiTargets.contains(target($0)) }
+        let bundle = TestBundleIsolation.review(.init(current: current, source: source,
+            baseRevision: baseRevision, buildFailure: buildEvidenceFailure), changes: changes)
+        let isolatedTarget = bundle?.status == "validated" ? bundle?.contract.target : nil
+        let bundleTests = isolatedTarget.map { name in inventory.filter { target($0) == name } }
         var selected = Set<String>(), ignored = Set<String>(), fullReasons = Set<String>()
         var explanations: [TestExplanation] = [], diagnostics: [SelectionDiagnostic] = []
         // Many independent failures refer to the same change set. Compute the
@@ -393,12 +397,12 @@ enum XcodeHeadOnlySelector {
         var launchDecisions: [LaunchEnvironmentDecision] = []
         var ownershipDecisions: [HelperOwnershipDecision] = []
         let ownershipRules = (current.mappings?.helperOwnershipRules ?? []) + (source.mappings?.helperOwnershipRules ?? [])
-        func reviewedFallback(_ code: String, _ reason: String) {
+        func reviewedFallback(_ code: String, _ reason: String, tests: Set<String>? = nil) {
             guard !ownershipRules.isEmpty, let unit = fallbackUnits.first, let declaration = unit.ownershipDeclaration,
                   let rule = ownershipRules.first(where: { $0.swiftTestingRuntime != true && current.modules[$0.target] == String(unit.key.prefix { $0 != ":" }) &&
                       $0.source == unit.region.path && $0.canonicalDeclaration == declaration }),
                   fallbackUnits.allSatisfy({ $0.key == unit.key && $0.region.path == unit.region.path })
-            else { fallback(code, reason); return }
+            else { fallback(code, reason, tests: tests); return }
             let decision = rule.decision(code: code, current: current, sourceEvidence: source, baseRevision: baseRevision,
                 buildFailure: buildEvidenceFailure, index: dependencyIndex, callerIndex: callerIndex)
             ownershipDecisions.append(decision)
@@ -493,7 +497,7 @@ enum XcodeHeadOnlySelector {
                 verifiedTestingSourceLocations: verifiedTestingSourceLocations, touching: paths)
             if !macroPaths.isEmpty {
                 semanticPaths.formUnion(macroPaths)
-                fallback("attached_macro_inputs", AttachedMacroInputs.reason(macroPaths))
+                fallback("attached_macro_inputs", AttachedMacroInputs.reason(macroPaths), tests: bundleTests)
             }
             if comparison.locationPolicy != .diagnostic {
                 let incomplete = SwiftSourceSnapshot.legacyCallerLocationPaths(in: current.sources, touching: paths)
@@ -613,12 +617,12 @@ enum XcodeHeadOnlySelector {
                   a.isExecutableBody, b.isExecutableBody, a.kind == b.kind, a.region.path == b.region.path, !movedBetweenBranches else {
                 declarationChanges.append(.describe(key: key, before: before, after: after, source: source, current: current, index: callerIndex))
                 let affectedPaths = Set(fallbackUnits.map(\.region.path)).sorted()
-                reviewedFallback("head_only_declaration_change", "Added, deleted, ambiguous or changed declaration/header has no base compiler edges: \(affectedPaths.isEmpty ? key : affectedPaths.joined(separator: ", "))")
+                reviewedFallback("head_only_declaration_change", "Added, deleted, ambiguous or changed declaration/header has no base compiler edges: \(affectedPaths.isEmpty ? key : affectedPaths.joined(separator: ", "))", tests: bundleTests)
                 continue
             }
             let unusedInline = effects.unusedInline.contains(.init(b))
             guard unusedInline || entryEdits[key] != nil || registrations.supportedBodies.contains(key) || supportedMacroHelpers.contains(key) || (a.headOnlyBodySupported == true && b.headOnlyBodySupported == true) else {
-                fallback("head_only_unsupported_body", "Attributes, macros or opaque result types can change callers outside a surviving body: \(b.region.path):\(b.region.startLine)")
+                fallback("head_only_unsupported_body", "Attributes, macros or opaque result types can change callers outside a surviving body: \(b.region.path):\(b.region.startLine)", tests: bundleTests)
                 continue
             }
             // A separate execution of this entry does not cover effects from
@@ -800,7 +804,9 @@ enum XcodeHeadOnlySelector {
             let valueBounded = literal?.validated == true
             let affectedPaths = index.paths(to: affected)
             let opaque = index.paths(to: Set(graph.functions.values.filter(\.hasOpaqueRuntimeDependency).map(\.id)))
-            var boundedTargets = Set<String>()
+            // Only runtime uncertainty is bounded. Compiled dependency paths,
+            // explicit observers, incomplete roots and other fallbacks still win.
+            var boundedTargets = isolatedTarget.map { Set(inventory.map(target)).subtracting([$0]) } ?? []
             let changedModules = Set(changed.map { String($0.key.prefix { $0 != ":" }) })
             let hasRuntimeChange = !changed.isEmpty || !excludedChanges.isEmpty || registrations.hasSemanticChanges
             for boundary in hasRuntimeChange && !valueBounded ? current.mappings?.testRuntimeBoundaries ?? [] : [] {
@@ -995,7 +1001,7 @@ enum XcodeHeadOnlySelector {
         func finishReport() -> (report: ImpactReport, hasContracts: Bool) {
             var report = ImpactReport(baseRevision: baseRevision, totalTests: inventory.count, selectedTests: selected.sorted(), explanations: explanations,
                 fullRunReasons: fullReasons.sorted(), changedFiles: changes.map(\.path).sorted(), unreferencedChanges: [], limitations: [
-                    "Head-only mode has no base compiler graph. Except for proven isolated private test helper additions and verified case-only reference contracts, added/deleted/moved declarations, signature, dispatch, state, resource and configuration changes conservatively select all head tests.",
+                    "Head-only mode has no base compiler graph. Except for verified test bundle isolation, isolated private test helper additions and verified case-only reference contracts, added/deleted/moved declarations, signature, dispatch, state, resource and configuration changes conservatively select all head tests.",
                     "Focused selection supports surviving function bodies with unchanged headers and private test helpers whose nonescaping source callers and compiler bindings prove isolation. Head dependency paths are evidence; absent old edges are never treated as proof for structural changes.",
                     "Tests are assumed independent. Non-UI runtime isolation is not inferred from base source imports; app-hosted and opaque runtime effects retain explicit fallbacks.",
                     "UI feature mappings are explicit dependency contracts, not measured coverage. Validate selections with full runs."])
@@ -1011,6 +1017,7 @@ enum XcodeHeadOnlySelector {
                 report.limitations.append("Case-only reference consumers are complete reviewed dependency declarations, not inferred coverage. The full comparison must preserve all code and build inputs; unknown or changed ownership retains the resource fallback.")
             }
             report.helperOwnershipDecisions = ownershipDecisions.isEmpty ? nil : ownershipDecisions
+            report.testBundleIsolationDecision = bundle
             report.runtimeBoundaryDecisions = runtimeDecisions.isEmpty ? nil : runtimeDecisions.sorted { $0.target < $1.target }
             report.headOnlyDeclarationChanges = declarationChanges.isEmpty ? nil : declarationChanges
             report.schemaVersion = 2; report.analysisMode = "head-only-git-syntax"

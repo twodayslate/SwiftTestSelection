@@ -549,6 +549,43 @@ semantic body fingerprints and may select extra tests for comments. Under either
 full run with `incomplete_caller_locations`. Legacy evidence is never treated as
 proof that a file identity change is harmless.
 
+### Isolated test bundles (head-only, opt-in)
+
+For an app-hosted or hostless unit-test bundle whose effects stay inside
+its own test process, version 3 mappings with `runtimeDependencyPolicy`
+set to `declared` can include this contract.
+
+```json
+"testBundleIsolation": [
+  {
+    "target": "HostedTests",
+    "rationale": "The hosted bundle loads only for this target. Its macros, registration, callbacks and state cannot affect other test processes. Source readers are declared separately."
+  }
+]
+```
+
+Use the Xcode target name. The bundle can consume app code. The contract
+asserts that other test targets cannot load this bundle or observe its
+effects, including generated code, shared files, preferences or IPC.
+Declare independent raw-source readers with `fileChanged`. Review this
+guarantee whenever test infrastructure or shared state changes.
+
+Both revisions must have the same contract. The full comparison must edit
+only existing Swift sources owned exclusively by that target, optionally
+alongside verified ignored documentation. Selection checks Git exports,
+build and resource inputs, compiler roots, imports, process roles and Swift
+Testing registration inventories. Contradictory linked registrations,
+missing compiler or process evidence, mixed changes or overlapping feature
+ownership keep conservative behavior. When the native image audit cannot
+verify process loading, this rule relies on the explicit isolation guarantee.
+The report records those audit failures in `declaredProcessIsolation`.
+
+The report records `testBundleIsolationDecision` when a rule is considered.
+A validated rule bounds declaration, attached macro, unsupported body and
+opaque runtime uncertainty to that bundle. Same-target fallback, positive
+compiler paths, explicit consumers and independent diagnostics remain.
+This rule never isolates a test bundle from edits to its host.
+
 ### Non-UI runtime boundaries (opt-in)
 
 Validated boundaries continue to apply to mixed production changes and edits to

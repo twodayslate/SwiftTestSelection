@@ -121,7 +121,13 @@ struct TestFileInputReview {
         return result
     }
 
-    func verifiedFiles(literalSource: String? = nil) throws -> TestingReviewFiles {
+    enum Scope {
+        case references
+        case literal(String)
+        case testBundle(Set<String>)
+    }
+
+    func verifiedFiles(_ scope: Scope = .references) throws -> TestingReviewFiles {
         if let failure = source.reviewFailure ?? buildFailure { throw ImpactError(failure) }
         guard let files = source.reviewFiles, let head = current.mappings, let base = source.mappings else {
             throw ImpactError("Missing captured Git comparison or reference policies")
@@ -155,13 +161,23 @@ struct TestFileInputReview {
         let documentation = HeadOnlyRuntimeSourceEvidence.reviewedDocumentation(captured: build.documentation, current: head, historical: base,
             owned: Set(current.targets.flatMap(\.sourceFiles)))
         let paths = files.evidence.changedPaths.subtracting(documentation)
-        if let literalSource {
+        let editedSources: Set<String>
+        switch scope {
+        case .testBundle(let sources):
+            guard !sources.isEmpty, paths == sources, sources.allSatisfy({ $0.hasSuffix(".swift") }),
+                  files.evidence.ownershipValidationFailure(ignoringDocumentation: documentation) == nil else {
+                throw ImpactError("Expected only existing test-bundle Swift inputs across the complete comparison")
+            }
+            editedSources = sources
+        case .literal(let literalSource):
+            editedSources = [literalSource]
             guard paths == [literalSource], literalSource.hasSuffix(".swift"),
                   let policy = head.literalInputs, base.literalInputs == policy,
                   files.evidence.ownershipValidationFailure(ignoringDocumentation: documentation) == nil else {
                 throw ImpactError("Expected one reviewed Swift input across the complete comparison")
             }
-        } else {
+        case .references:
+            editedSources = []
             let contracts = head.testFileInputs ?? []
             guard !paths.isEmpty, paths.isSubset(of: Set(contracts.filter { input in
                 base.testFileInputs?.filter({ $0.path == input.path }) == [input]
@@ -185,7 +201,7 @@ struct TestFileInputReview {
                   let id = file.sourceIdentity(storedAs: key), file.diagnostics.isEmpty,
                   let blob = after.regularBlobs[id.path], let prior = before.regularBlobs[id.path],
                   file.sourceBlobIDs?.contains(blob) == true,
-                  prior == blob || (id.path == literalSource && source.base[key]?.sourceBlobIDs?.contains(prior) == true)
+                  prior == blob || (editedSources.contains(id.path) && source.base[key]?.sourceBlobIDs?.contains(prior) == true)
             else { throw ImpactError("Changed or unauthenticated compiled source " + key) }
         }
         // Package manifests and maintenance scripts can be tracked Swift without

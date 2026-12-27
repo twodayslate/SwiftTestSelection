@@ -255,7 +255,7 @@ struct LiteralInputReview {
     private func verifiedLiteral(unit: SourceUnit, digest: String) throws -> (SourceFileSyntax, TokenSyntax) {
         let path = unit.region.path
         let files = try TestFileInputReview(current: review.current, source: review.source, baseRevision: review.baseRevision,
-            buildFailure: review.buildFailure).verifiedFiles(literalSource: path)
+            buildFailure: review.buildFailure).verifiedFiles(.literal(path))
         guard let before = try files.base.sourceTree(), let after = try files.head.sourceTree(),
               [before,after].contains(where: { ReviewedLiteralInputs.digest($0.regularBlobs) == digest })
         else { throw ImpactError("The reviewed source, launch and build inventory has changed") }

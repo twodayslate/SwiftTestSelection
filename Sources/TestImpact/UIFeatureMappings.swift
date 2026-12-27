@@ -61,7 +61,7 @@ public struct UIFeatureMappings: Codable, Sendable {
         case helperFormattingContracts, fixtureStates, testRuntimeBoundaries, fixtures, features
         case swiftTestingDiscoveryRules, swiftTestingScopeRules
         case launchEnvironmentRules
-        case testFileInputs, literalInputs
+        case testFileInputs, literalInputs, testBundleIsolation
         case ownershipEntries = "helperOwnershipRules"
     }
     public var swiftTestingDiscoveryRules: [SwiftTestingDiscoveryRule]? = nil
@@ -74,6 +74,7 @@ public struct UIFeatureMappings: Codable, Sendable {
         get { ownershipEntries?.flatMap(\.rules) }
         set { ownershipEntries = newValue?.map(HelperOwnershipRuleEntry.init) }
     }
+    public var testBundleIsolation: [TestBundleIsolation]? = nil
     public var testRuntimeBoundaries: [TestRuntimeBoundary]? = nil
     public var fixtures: [String: [String]]?
     public var features: [Feature]
@@ -115,6 +116,16 @@ public struct UIFeatureMappings: Codable, Sendable {
             }
         }
         let names = Set(features.map(\.name))
+        var isolatedTargets = Set<String>()
+        for contract in testBundleIsolation ?? [] {
+            let name = contract.target
+            guard version == 3, runtimeDependencyPolicy == .declared,
+                  !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !name.contains("/"), !name.contains("*"), isolatedTargets.insert(name).inserted,
+                  !contract.rationale.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw ImpactError("Test bundle isolation requires mapping version 3, declared runtime dependencies, a unique target and an isolation rationale")
+            }
+        }
         let boundaries = testRuntimeBoundaries ?? []
         guard Set(boundaries.map(\.target)).count == boundaries.count else {
             throw ImpactError("Test runtime boundary targets must be unique")

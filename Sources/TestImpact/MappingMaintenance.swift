@@ -134,6 +134,9 @@ public struct MappingMaintenance: Codable, Sendable {
                 try mappings.validate()
                 let inventory = Set(snapshot.tests)
                 errors += resetPinErrors(in: mappings, snapshot: snapshot, gitBlobs: gitBlobs)
+                for contract in mappings.testBundleIsolation ?? [] where contract.owner(in: combined) == nil {
+                    errors.append("Test bundle isolation requires a unique non-UI unit test target: " + contract.target)
+                }
                 for input in mappings.testFileInputs ?? [] {
                     if let failure = input.inventoryFailure(in: combined) { errors.append(input.path + ": " + failure) }
                 }
