@@ -28,11 +28,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check toolchain
-        run: |
-          xcodebuild -version
-          swift --version
-          python3 --version
+      - name: Pin Xcode for this job
+        uses: twodayslate/apple-ci/actions/setup-xcode@566359a02b1abce893cae9c779804dd3c75fd6d7 # v1.0.0
+        with:
+          version: '26.6'
       - name: Swift unit tests
         # Several tests launch compiler processes; keep memory bounded on the
         # standard hosted runner while still running the entire test suite.
