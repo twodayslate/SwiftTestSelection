@@ -1,0 +1,12 @@
+name: Apple CI checks
+on:
+  pull_request:
+    paths:
+      - '.github/**'
+      - 'Scripts/CI/**'
+      - 'Configuration/TestFlightExportOptions.plist'
+permissions:
+  contents: read
+jobs:
+  lint:
+    uses: twodayslate/apple-ci/.github/workflows/validate.yml@566359a02b1abce893cae9c779804dd3c75fd6d7 # v1.0.0
