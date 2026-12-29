@@ -103,6 +103,12 @@ enum RetainedXcodeBuild {
     }
 
     static func load(from path: URL) throws -> XcodeTestGraph {
+        var graph = try readSealedGraph(from: path)
+        graph.restoreCASRuntimeInventory()
+        return graph
+    }
+
+    fileprivate static func readSealedGraph(from path: URL) throws -> XcodeTestGraph {
         guard !FileManager.default.fileExists(atPath: path.deletingLastPathComponent().appendingPathComponent("state").path) else {
             throw ImpactError("Retained build is incomplete. Build and select again into a new directory.")
         }
@@ -110,9 +116,8 @@ enum RetainedXcodeBuild {
         guard completion.schemaVersion == 1, completion.graphDigest == (try ArtifactFiles.digest(path)) else {
             throw ImpactError("Retained head graph is incomplete, corrupt, or incompatible. Build and select again.")
         }
-        var graph = try GraphArchive.decodeValue(XcodeTestGraph.self, from: Data(contentsOf: path))
+        let graph = try GraphArchive.decodeValue(XcodeTestGraph.self, from: Data(contentsOf: path))
         try graph.buildArtifact?.verifyCapturedCompilerInputs()
-        graph.restoreCASRuntimeInventory()
         return graph
     }
 }
@@ -121,8 +126,20 @@ extension XcodeAnalysis {
     /// Loads manual captures or completed retained bundles; partial retained builds
     /// cannot be adopted as ordinary saved graphs after cancellation.
     public static func executionGraph(at path: URL) throws -> XcodeTestGraph {
+        try loadGraph(at: path, restoreRuntime: true)
+    }
+
+    /// Verification consumes an existing selection. Reconstructing the runtime
+    /// inventory here would walk the entire CAS before the mandatory final check
+    /// in verifyBuild. Keep the graph without that inventory private to this path.
+    package func verifyBuild(_ report: ImpactReport, usingGraphAt path: URL, productsDirectory: URL? = nil) throws -> URL {
+        try verifyBuild(report, using: Self.loadGraph(at: path, restoreRuntime: false), productsDirectory: productsDirectory)
+    }
+
+    private static func loadGraph(at path: URL, restoreRuntime: Bool) throws -> XcodeTestGraph {
         let parent = path.deletingLastPathComponent()
         if ["state", "complete.json"].contains(where: { FileManager.default.fileExists(atPath: parent.appendingPathComponent($0).path) }) {
+            if !restoreRuntime { return try RetainedXcodeBuild.readSealedGraph(from: path) }
             return try RetainedXcodeBuild.load(from: path)
         }
         let graph = try GraphArchive.decodeValue(XcodeTestGraph.self, from: Data(contentsOf: path))
