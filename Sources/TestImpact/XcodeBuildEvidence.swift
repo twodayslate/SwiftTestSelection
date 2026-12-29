@@ -230,6 +230,44 @@ struct XcodeBuildEvidence {
             fingerprints: inputs, exportedFiles: exportedFiles(), historical: true)
     }
 
+    /// Xcode 27.3 can emit multiple PIF snapshots for a JSON project's target
+    /// during settings queries and compilation. Only the assignment of opaque
+    /// build-file IDs to the same ordered package products may vary. Retain
+    /// every original snapshot in the evidence fingerprints.
+    private static func equivalentPackageSnapshots(_ matches: [[String: Any]]) throws -> Bool {
+        var permutations = Set<[String]>()
+        var baseline: (metadata: Data, ids: Set<String>)?
+        for var target in matches {
+            guard var phases = target["buildPhases"] as? [[String: Any]] else { return false }
+            let frameworks = phases.indices.filter { phases[$0]["type"] as? String == "com.apple.buildphase.frameworks" }
+            guard frameworks.count == 1, let index = frameworks.first,
+                  let files = phases[index]["buildFiles"] as? [[String: String]], files.count > 1 else { return false }
+            var ids: [String] = []
+            var references = Set<String>()
+            for file in files {
+                guard file.count == 2, let id = file["guid"], id.utf8.count == 64, id.allSatisfy(\.isHexDigit),
+                      let reference = file["targetReference"], reference.hasPrefix("PACKAGE-PRODUCT:"),
+                      reference != "PACKAGE-PRODUCT:", references.insert(reference).inserted else { return false }
+                ids.append(id)
+            }
+            let idSet = Set(ids)
+            guard idSet.count == ids.count, permutations.insert(ids).inserted else { return false }
+            // A GUID used elsewhere could give its pairing semantic meaning.
+            // Compare all other metadata, including the exact reference order.
+            phases[index]["buildFiles"] = files.map { $0.filter { $0.key != "guid" } }
+            target["buildPhases"] = phases
+            let data = try JSONSerialization.data(withJSONObject: target, options: [.sortedKeys, .withoutEscapingSlashes])
+            let remainder = String(decoding: data, as: UTF8.self)
+            guard !ids.contains(where: { remainder.contains($0) }) else { return false }
+            if let baseline {
+                guard baseline.metadata == data, baseline.ids == idSet else { return false }
+            } else {
+                baseline = (data, idSet)
+            }
+        }
+        return baseline != nil
+    }
+
     private func record(module: String, list: URL) throws -> [String: Any] {
         let tasks = commands.filter { $0.value.tool == "swift-driver-compilation" &&
             ($0.value.inputs ?? []).contains { $0.hasPrefix("/") && canonical($0) == list.path } }
@@ -241,7 +279,8 @@ struct XcodeBuildEvidence {
             return task.key.hasPrefix("P0:target-" + name + "-" + guid + "-") ||
                 task.key.hasPrefix("P2:target-" + name + "-" + guid + "-")
         }
-        guard matches.count == 1, let record = matches.first, record["type"] as? String == "standard",
+        guard let record = matches.first, record["type"] as? String == "standard",
+              try matches.count == 1 || Self.equivalentPackageSnapshots(matches),
               let configurations = record["buildConfigurations"] as? [[String: Any]], !configurations.isEmpty else {
             throw ImpactError("Missing, conflicting or unsupported active target metadata for \(module)")
         }

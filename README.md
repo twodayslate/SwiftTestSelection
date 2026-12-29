@@ -1237,6 +1237,10 @@ file list to its target GUID and Xcode PIF target metadata. Supported production
 products (including local package libraries, frameworks and app extensions) gain
 `recoveredRole` evidence. Test products, contradictory host/module settings,
 unknown product types, ambiguous records, and missing metadata remain unproved.
+For JSON projects, Xcode may permute the internal build-file IDs of linked
+package products between settings queries. Such snapshots must agree on the
+ID set, ordered product references and every other target field. Each ID must
+be unreferenced elsewhere in that target. All snapshots remain fingerprinted.
 The role and compiler import inventory must agree in both revisions before an
 existing declared UI/runtime boundary can narrow uncertainty. This does not create
 a runtime contract or UI feature mapping. Hosted tests still require their host
