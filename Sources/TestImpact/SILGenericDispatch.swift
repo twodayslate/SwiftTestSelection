@@ -47,8 +47,6 @@ enum SILGenericDispatch {
     }
 
     private static let reference = try! NSRegularExpression(pattern: #"^(%\w+) = function_ref @([^\s:]+) : "#)
-    private static let values = try! NSRegularExpression(pattern: #"%\w+"#)
-    private static let symbols = try! NSRegularExpression(pattern: #"@([^\s:]+)"#)
     private static let apply = try! NSRegularExpression(pattern: #"^(?:apply|try_apply|begin_apply)(?: \[[^\]]*\])* (%\w+)<"#)
     private static let witness = try! NSRegularExpression(pattern: #"witness_method \$([\w.]+), #([^\s:]+)"#)
     private static let method = try! NSRegularExpression(pattern: #"\b\w+_method\b.*#([^\s:]+)"#)
@@ -128,7 +126,7 @@ enum SILGenericDispatch {
             } else if line.containsASCII(" = load"), let fields = Pattern.groups(load, in: line) {
                 origins[fields[0]] = origins[fields[1]]
             }
-            let rhs = line.range(of: " = ").map { String(line[$0.upperBound...]) } ?? line
+            let rhs = line.silRightHandSide()
             var applied: String?
             if !references.isEmpty, rhs.utf8.contains(UInt8(ascii: "<")), let match = apply.firstMatch(in: rhs, range: NSRange(rhs.startIndex..., in: rhs)) {
                 let value = (rhs as NSString).substring(with: match.range(at: 1))
@@ -157,21 +155,17 @@ enum SILGenericDispatch {
             }
             if !references.isEmpty {
                 var consumedCallee = false
-                for match in values.matches(in: rhs, range: NSRange(rhs.startIndex..., in: rhs)) {
-                    let value = (rhs as NSString).substring(with: match.range)
+                SILToken.value.forEach(in: rhs) { value in
                     if value == applied && !consumedCallee { consumedCallee = true }
                     else { references[value]?.opaque = true }
                 }
             }
-            if rhs.utf8.contains(UInt8(ascii: "@")) {
-                for match in symbols.matches(in: rhs, range: NSRange(rhs.startIndex..., in: rhs)) {
-                    opaqueSymbols.insert((rhs as NSString).substring(with: match.range(at: 1)))
-                }
-            }
+            SILToken.symbol.forEach(in: rhs) { opaqueSymbols.insert($0) }
             if rhs.hasPrefix("witness_method ") {
                 guard let fields = Pattern.groups(witness, in: line) else { complete = false; return }
                 witnesses[fields[1].components(separatedBy: "!")[0], default: []].insert(fields[0])
-            } else if line.utf8.contains(UInt8(ascii: "#")), let fields = Pattern.groups(method, in: line) {
+            } else if line.utf8.contains(UInt8(ascii: "#")), line.containsASCII("_method"),
+                      let fields = Pattern.groups(method, in: line) {
                 opaqueMethods.insert(fields[0].components(separatedBy: "!")[0])
             }
         }

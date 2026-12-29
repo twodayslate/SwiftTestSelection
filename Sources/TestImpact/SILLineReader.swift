@@ -21,18 +21,21 @@ enum SILLineReader {
         var pending = Data()
         while try withSILAutoreleasePool({
             guard let chunk = try handle.read(upToCount: chunkSize), !chunk.isEmpty else { return false }
-            var start = chunk.startIndex
-            for end in chunk.indices where chunk[end] == 10 {
-                if pending.isEmpty {
-                    try emit(chunk[start..<end], consume: consume)
-                } else {
-                    pending.append(chunk[start..<end])
-                    try emit(pending, consume: consume)
-                    pending.removeAll(keepingCapacity: true)
+            try chunk.withUnsafeBytes { bytes in
+                var start = chunk.startIndex
+                for offset in bytes.indices where bytes[offset] == 10 {
+                    let end = chunk.startIndex + offset
+                    if pending.isEmpty {
+                        try emit(chunk[start..<end], consume: consume)
+                    } else {
+                        pending.append(chunk[start..<end])
+                        try emit(pending, consume: consume)
+                        pending.removeAll(keepingCapacity: true)
+                    }
+                    start = chunk.index(after: end)
                 }
-                start = chunk.index(after: end)
+                pending.append(chunk[start...])
             }
-            pending.append(chunk[start...])
             return true
         }) {}
         if !pending.isEmpty { try withSILAutoreleasePool { try emit(pending, consume: consume) } }

@@ -940,11 +940,20 @@ enum XcodeHeadOnlySelector {
                             (!(feature.sources ?? []).isEmpty || !(feature.symbols ?? []).isEmpty) && (mi.roots[feature.name]?.isEmpty ?? true) {
                             fallback("head_only_unresolved_mapping", "Unresolved UI tests or source boundary for \(feature.name)", tests: uiTests)
                         }
-                        if feature.when != nil { continue }
-                        for unit in production {
-                            let ids = Set((index.byFile[unit.region.path] ?? []).filter { id in graph.functions[id]!.regions.contains { $0.intersects(unit.region) } }).intersection(affected)
-                            let chain = index.paths(to: ids, excludingEdges: literal?.guardedEdges ?? [:])
-                                .path(from: mi.roots[feature.name] ?? [])
+                    }
+                    let productionChanges = production.map { unit in
+                        LaunchFeatureSelection.Change(path: unit.region.path, functions: Set((index.byFile[unit.region.path] ?? []).filter { id in
+                            graph.functions[id]!.regions.contains { $0.intersects(unit.region) }
+                        }).intersection(affected))
+                    }
+                    // Every unconditional feature queries the same changed symbols
+                    // and guarded edges. Keep one reverse traversal live per unit
+                    // and preserve the order of evidence for each feature.
+                    let unconditional = mappings.features.filter { $0.when == nil }
+                    for (unit, change) in zip(production, productionChanges) where !unconditional.isEmpty {
+                        let paths = index.paths(to: change.functions, excludingEdges: literal?.guardedEdges ?? [:])
+                        for feature in unconditional {
+                            let chain = paths.path(from: mi.roots[feature.name] ?? [])
                             let direct = (feature.sources ?? []).contains(where: { UIFeatureMappings.matches(unit.region.path, pattern: $0) })
                             if direct || chain != nil {
                                 covered.insert(unit.key)
@@ -960,11 +969,6 @@ enum XcodeHeadOnlySelector {
                     launchDecisions += launchReview.decisions
                     var matchesByContext: [String: UIFeatureMatches] = [:]
                     var matchesByTest: [String: UIFeatureMatches] = [:]
-                    let productionChanges = production.map { unit in
-                        LaunchFeatureSelection.Change(path: unit.region.path, functions: Set((index.byFile[unit.region.path] ?? []).filter { id in
-                            graph.functions[id]!.regions.contains { $0.intersects(unit.region) }
-                        }).intersection(affected))
-                    }
                     for (test, contexts) in launchReview.contexts where !contexts.isEmpty {
                         let key = contexts.map(\.key).sorted().joined(separator: "\n")
                         if matchesByContext[key] == nil {

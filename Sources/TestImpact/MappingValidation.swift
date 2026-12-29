@@ -52,10 +52,9 @@ extension XcodeTestGraph {
         }
         do { try mappings.validate() }
         catch { throw invalidFile(String(describing: error)) }
+        let lookup = MappingIndex.SymbolLookup(mappings, graph: dependencies ?? DependencyGraph())
         for feature in mappings.features {
-            let matches = dependencies.map { MappingIndex.symbolMatches(feature, graph: $0) }
-                ?? ((feature.symbols ?? []) + (feature.when?.symbolPatterns ?? [])).map { (pattern: $0, roots: Set<String>()) }
-            for match in matches where match.roots.isEmpty {
+            for match in lookup.matches(feature) where match.roots.isEmpty {
                 diagnostics.append(.init(code: dependencies == nil ? "mapping_symbol_graph_unavailable" : "unresolved_mapping_symbol",
                     mappingFile: mappingFile, feature: feature.name, pattern: match.pattern, revision: revision,
                     buildContext: buildContext,

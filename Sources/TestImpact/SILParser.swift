@@ -150,7 +150,6 @@ public enum SILParser {
         static let conversion = try! NSRegularExpression(pattern: #"^(%[\w]+) = (?:thin_to_thick_function|convert_function|convert_escape_to_noescape|copy_value|move_value|begin_borrow|partial_apply)(?: \[[^\]]*\])* (%[\w]+)"#)
         static let metatype = try! NSRegularExpression(pattern: #"@(?:thick|thin|objc_metatype) ([^\r\n]+?)\.(?:Type|Protocol)(?=[, )]|$)"#)
         static let metatypeParameter = try! NSRegularExpression(pattern: #"(%[\w]+) : \$@(?:thick|thin|objc_metatype) ([^\r\n]+?)\.(?:Type|Protocol)(?=[, )]|$)"#)
-        static let valueReference = try! NSRegularExpression(pattern: #"%[\w]+"#)
         static let block = try! NSRegularExpression(pattern: #"^(bb[0-9]+)[(:]"#)
         static let nilSwitch = try! NSRegularExpression(pattern: #"^switch_enum_addr (%[\w]+), case #Optional.some!enumelt: (bb[0-9]+), case #Optional.none!enumelt: bb[0-9]+(?:,|$)"#)
         static let receiverCast = try! NSRegularExpression(pattern: #"^(?:%[\w]+ = )?(?:unconditional_checked_cast(?:_addr|_value)?|checked_cast(?:_addr|_value)?_br|unchecked_(?:addr|trivial_bit|bitwise)_cast)\b.*? to (.+)"#)
@@ -252,8 +251,8 @@ public enum SILParser {
                 lineNumber = number
                 rawPath = fields[0].replacingOccurrences(of: #"\""#, with: "\"")
                     .replacingOccurrences(of: #"\\"#, with: "\\")
-                guard rawPath.hasPrefix("/") else { return nil }
             }
+            guard rawPath.hasPrefix("/") else { return nil }
             let relative: String
             if let cached = paths[rawPath] {
                 relative = cached
@@ -561,10 +560,7 @@ public enum SILParser {
                 }
             } else if !metatypeInputs.isEmpty && !line.hasPrefix("debug_value ") && !line.hasPrefix("debug_value_addr ") {
                 let instruction = line.asciiSILInstructionPrefix(keepingLocations: true) ?? line.components(separatedBy: " // ")[0]
-                let text = instruction as NSString
-                for match in Expressions.valueReference.matches(in: instruction, range: NSRange(location: 0, length: text.length)) {
-                    usedMetatypeInputs.insert(text.substring(with: match.range))
-                }
+                SILToken.value.forEach(in: instruction) { usedMetatypeInputs.insert($0) }
             }
             if line.containsASCII("cast"), let target = Pattern.groups(Expressions.receiverCast, in: line)?.first {
                 // Casts may invoke _ObjectiveCBridgeable witnesses without a

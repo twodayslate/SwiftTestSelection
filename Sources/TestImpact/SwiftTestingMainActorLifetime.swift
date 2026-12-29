@@ -20,8 +20,9 @@ enum SwiftTestingMainActorLifetime {
         }.filter { !$0.isEmpty && !$0.hasPrefix("//") && !$0.hasPrefix("debug_value") }
         let matches = lines.compactMap { Pattern.groups(reference, in: $0)?.first }
         guard matches.count == 1, let function = matches.first else { return nil }
-        let application = #"^(%\d+) = apply "# + NSRegularExpression.escapedPattern(for: function) +
-            #"\((%\d+)\) : \$@convention\(method\) \(@thick MainActor.Type\) -> @owned MainActor$"#
+        guard let application = try? NSRegularExpression(pattern:
+            #"^(%\d+) = apply "# + NSRegularExpression.escapedPattern(for: function) +
+            #"\((%\d+)\) : \$@convention\(method\) \(@thick MainActor.Type\) -> @owned MainActor$"#) else { return nil }
         let calls = lines.compactMap { Pattern.groups(application, in: $0) }
         guard calls.count == 1, let call = calls.first else { return nil }
         let actor = call[0], metatype = call[1]
@@ -30,9 +31,9 @@ enum SwiftTestingMainActorLifetime {
         var blocks: [String: (acquires: Int, releases: Int, hopsAfterRelease: Bool, next: [String], exit: Bool)] = [:]
         var block: String?
         let labels = try! NSRegularExpression(pattern: #"\bbb\d+\b"#)
-        func uses(_ id: String, in line: String) -> Bool {
-            line.range(of: NSRegularExpression.escapedPattern(for: id) + #"(?!\d)"#, options: .regularExpression) != nil
-        }
+        guard let uses = try? NSRegularExpression(pattern: "(?:" +
+            [actor, metatype, function].map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|") +
+            #")(?!\d)"#) else { return nil }
         for line in lines.dropFirst() {
             if line.hasPrefix("bb") {
                 let name = String(line.prefix { $0 != "(" && $0 != ":" })
@@ -60,7 +61,7 @@ enum SwiftTestingMainActorLifetime {
             }
             // A copied, captured, returned, aliased or passed singleton is not
             // the closed executor-only lifetime modeled here.
-            guard ![actor, metatype, function].contains(where: { uses($0, in: line) }) else { return nil }
+            guard uses.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) == nil else { return nil }
             switch rhs.prefix(while: { $0 != " " }) {
             case "try_apply", "br", "cond_br", "switch_enum", "switch_enum_addr":
                 let next = labels.matches(in: rhs, range: NSRange(rhs.startIndex..., in: rhs)).map {

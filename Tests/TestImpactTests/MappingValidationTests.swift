@@ -56,6 +56,33 @@ private func validate(_ graph: XcodeTestGraph) throws {
     try validate(mappingGraph(symbols: [], sources: ["missing.swift"]))
 }
 
+@Test func symbolLookupRetainsCollidingIDsAndIndependentPatternFailures() throws {
+    var snapshot = mappingGraph(symbols: [])
+    var graph = try #require(snapshot.dependencies)
+    graph.functions["specialized"] = FunctionNode(id: "specialized", module: "App", name: "stillExists()")
+    graph.functions["other"] = FunctionNode(id: "other", module: "Other", name: "stillExists()")
+    graph.functions["accent"] = FunctionNode(id: "accent", module: "App", name: "café()")
+    let mappings = UIFeatureMappings(version: 2, features: [
+        .init(name: "first", symbols: ["App.stillExists()", "App.gone()", "App.cafe\u{301}()"]),
+        .init(name: "second", symbols: ["App.stillExists()", "*.stillExists()"]),
+        .init(name: "conditional", when: .any([.symbolChanged("App.gone()"), .symbolChanged("Other.stillExists()")]))
+    ])
+    snapshot.dependencies = graph
+    snapshot.mappings = mappings
+    let index = MappingIndex(mappings, snapshot: snapshot, graph: graph, index: DependencyIndex(graph))
+    #expect(index.roots["first"] == ["existing", "specialized", "accent"])
+    #expect(index.roots["second"] == ["existing", "specialized", "other"])
+    #expect(index.roots["conditional"] == ["other"])
+    #expect(index.unresolvedEntries == ["first": ["symbols: App.gone()"], "conditional": ["symbols: App.gone()"]])
+    do {
+        try validate(snapshot)
+        Issue.record("Missing literals must still fail in both mappings")
+    } catch let error as MappingValidationError {
+        #expect(error.diagnostics.map(\.feature) == ["first", "conditional"])
+        #expect(error.diagnostics.map(\.pattern) == ["App.gone()", "App.gone()"])
+    }
+}
+
 @Test func strictMappingsPermitHeadRepairsAndWildcardSurvivors() throws {
     var graph = mappingGraph(symbols: ["App.stillExists()"])
     graph.dependencies!.functions["existing"]!.name = "renamed()"

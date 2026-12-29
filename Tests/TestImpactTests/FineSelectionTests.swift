@@ -940,6 +940,61 @@ private func headOnlySelection(_ current: XcodeTestGraph, old: XcodeTestGraph = 
     #expect(headOnlySelection(unmapped, paths: ["App/Features.swift"]).diagnostics.contains { $0.code == "head_only_missing_mappings" })
 }
 
+@Test(arguments: [false, true])
+func headOnlyMappedFeaturesPreserveEachDependencyPath(editSharing: Bool) {
+    let path = "App/Features.swift"
+    var old = headOnlyModel()
+    old.mappings?.version = 2
+    old.mappings?.features.append(.init(name: "observer", tests: ["UI/Sharing/testIndependent()"], dependsOn: ["notes"]))
+    old.mappings?.features.append(.init(name: "both", tests: ["UI/Notes"], when: .all([
+        .sourceChanged(path), .sourceChanged("Tests/UI.swift")
+    ])))
+    var edited = appSource.replacingOccurrences(of: "42", with: "43")
+    if editSharing {
+        edited = edited.replacingOccurrences(of: "sharing() -> Int { common() }", with: "sharing() -> Int { common() + 1 }")
+    }
+    var current = headOnlyModel(app: edited)
+    current.mappings = old.mappings
+    // Both features can reach common through an uncertain edge. An edit to
+    // sharing itself confirms only sharing, regardless of declaration order.
+    for caller in ["App.sharing()", "App.notes()"] {
+        current.dependencies?.functions[caller]?.genericDispatch = .init(module: "App", parameters: ["T"],
+            parameterOperands: ["T": 0], calls: [:], witnesses: ["Feature.value": ["T"]], unresolvedTargets: ["App.common()"])
+    }
+    let report = headOnlySelection(current, old: old, paths: [path])
+    #expect(report.diagnostics.isEmpty)
+    #expect(report.selectedTests == current.tests)
+    #expect(report.explanations.count == current.tests.count + 1)
+    #expect(report.explanations.allSatisfy { $0.kind == "explicitMapping" })
+    let possible = "Possible dependency through unresolved generic dispatch affects UI feature "
+    let confirmed = "Changed production source or dependency affects UI feature "
+    let sharing = report.explanations.filter { $0.reason == (editSharing ? confirmed : possible) + "sharing" }
+    #expect(sharing.map(\.test) == current.tests.filter { $0.hasPrefix("UI/Sharing/") })
+    let expected = editSharing ? ["sharing", "App.sharing()", path] : ["sharing", "App.sharing()", "App.common()", path]
+    #expect(sharing.allSatisfy { $0.path == expected })
+    let notes = report.explanations.filter { $0.reason == possible + "notes" }
+    #expect(notes.map(\.test) == ["UI/Notes/testNotes()"])
+    #expect(notes.map(\.path) == [["notes", "App.notes()", "App.common()", path]])
+    let observer = report.explanations.filter { $0.reason == possible + "observer" }
+    #expect(observer.map(\.test) == ["UI/Sharing/testIndependent()"])
+    #expect(observer.map(\.path) == [["observer", "notes"]])
+}
+
+@Test func headOnlyMappedFeaturesKeepFallbackForAnUncoveredSibling() {
+    var old = headOnlyModel()
+    old.mappings?.features[1] = .init(name: "removed", symbols: ["App.removed()"], tests: ["UI/Removed"])
+    var current = headOnlyModel(app: appSource.replacingOccurrences(of: "{ common() }", with: "{ common() + 1 }"))
+    current.mappings = old.mappings
+    let report = headOnlySelection(current, old: old, paths: ["App/Features.swift"])
+    #expect(report.selectedTests == current.tests)
+    #expect(report.diagnostics.map(\.code) == ["head_only_unmapped_production", "head_only_unmapped_ui", "head_only_unresolved_mapping"])
+    #expect(report.uiMappingCoverage?.unmatchedSelectors == ["removed: UI/Removed"])
+    #expect(report.uiMappingCoverage?.unresolvedBoundaries == ["removed"])
+    let mapped = report.explanations.filter { $0.kind == "explicitMapping" }
+    #expect(mapped.map(\.test) == current.tests.filter { $0.hasPrefix("UI/Sharing/") })
+    #expect(mapped.allSatisfy { $0.path == ["sharing", "App.sharing()", "App/Features.swift"] })
+}
+
 @Test func headOnlyHostlessAndHostedRuntimeStayDistinct() {
     func unitModel(_ text: String, hosted: Bool = false, opaque: Bool = false) -> XcodeTestGraph {
         var value = headOnlyModel(app: text)
