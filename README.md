@@ -341,8 +341,10 @@ target, a kind and a rationale. No rule supplies a list of selected tests.
 
 One endpoint must match the reviewed inventory. Compute SHA-256 over the
 UTF-8 byte-sorted Git paths selected by `ReviewedLiteralInputs.digest`, using
-path, NUL, lowercase Git blob ID and LF for each entry. Review the new inventory
-before renewing the digest. Both endpoints must have identical code except for
+path, NUL, lowercase Git blob ID and LF for each entry. This includes both
+`project.pbxproj` and `project.xcproj`. When migrating project formats, review
+target membership and build settings before renewing the digest.
+Both endpoints must have identical code except for
 one plain string segment or decimal seed. Additional reviewed documentation is
 permitted. Unverified inputs and scopes retain normal selection. The
 `literalInputDecision` records the matched contract or refusal. The separate

@@ -59,7 +59,7 @@ public struct ReviewedLiteralInputs: Codable, Equatable, Sendable {
 
     static func digest(_ blobs: [String: String]) -> String {
         let extensions: Set<String> = ["swift","m","mm","c","cc","cpp","h","hpp","modulemap","pch",
-            "pbxproj","plist","entitlements","xcscheme","xcconfig","xctestplan","resolved","xcfilelist"]
+            "pbxproj","xcproj","plist","entitlements","xcscheme","xcconfig","xctestplan","resolved","xcfilelist"]
         let paths = blobs.keys.filter { extensions.contains(($0 as NSString).pathExtension.lowercased()) }
         var data = Data()
         for path in paths.sorted(by: { $0.utf8.lexicographicallyPrecedes($1.utf8) }) {

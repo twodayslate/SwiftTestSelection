@@ -5,6 +5,18 @@ import Testing
 import SwiftParser
 @testable import TestImpact
 
+@Test(arguments: ["project.pbxproj", "project.xcproj"])
+func literalReviewTracksXcodeProjectInventory(file: String) {
+    let path = "App.xcodeproj/" + file
+    let sources = ["Checks.swift": String(repeating: "a", count: 40)]
+    var inventory = sources
+    inventory[path] = String(repeating: "b", count: 40)
+    let reviewed = ReviewedLiteralInputs.digest(inventory)
+    #expect(reviewed != ReviewedLiteralInputs.digest(sources))
+    inventory[path] = String(repeating: "c", count: 40)
+    #expect(reviewed != ReviewedLiteralInputs.digest(inventory))
+}
+
 @Test(arguments: [
     ("#expect(flag, \"new\")", true),
     ("#expect(flag, \"new \\(secret)\")", false),
