@@ -9,12 +9,12 @@ import MachO
 /// Swift records the plugin binary used by each primary input in its make
 /// dependencies. This also covers macro declarations imported from binary modules.
 enum CompilerMacroInputs {
-    static func annotate(_ sources: inout [String: SwiftSourceSnapshot], invocations: [String: [String]], root: URL, freshDerived: URL? = nil, captured: CapturedSIL? = nil) {
+    static func annotate(_ sources: inout [String: SwiftSourceSnapshot], invocations: [String: [String]], root: URL, freshDerived: URL? = nil, captured: CapturedSIL? = nil, callAudit: IndexCallAudit? = nil) {
         let candidates = sources.keys.filter { key in
             guard let file = sources[key] else { return false }
             return file.attachedAttributeInputs?.isEmpty == false || file.units.contains(where: \.hasFileBindingCandidates) || file.environmentInputSites?.isEmpty == false || file.launchOperationSites?.isEmpty == false
         }
-        guard !candidates.isEmpty else { return }
+        guard !candidates.isEmpty || callAudit != nil else { return }
         var byModule: [String: [String: String]] = [:]
         for key in candidates {
             guard let id = sources[key]?.sourceIdentity(storedAs: key) else { continue }
@@ -33,7 +33,8 @@ enum CompilerMacroInputs {
         lazy var activeCompiler = (try? CommandRunner.run("xcrun", ["--find", "swiftc"], at: root))?.text
             .trimmingCharacters(in: .whitespacesAndNewlines)
         for (module, args) in invocations {
-            guard let files = byModule[module], let compiler = args.first else { continue }
+            let files = byModule[module] ?? [:]
+            guard !files.isEmpty || callAudit != nil, let compiler = args.first else { continue }
             guard let i = args.firstIndex(of: "-output-file-map"), i + 1 < args.count,
                   let data = try? Data(contentsOf: URL(fileURLWithPath: args[i + 1])),
                   let outputs = try? JSONDecoder().decode([String: [String: String]].self, from: data) else { continue }
@@ -45,32 +46,31 @@ enum CompilerMacroInputs {
                 .appendingPathComponent("lib/swift/host/plugins/testing/libTestingMacros.dylib").resolvingSymlinksInPath()
             for (path, output) in outputs where !path.isEmpty {
                 let file = URL(fileURLWithPath: path)
+                let unit = output["index-unit-output-path"] ?? output["object"]
+                if let callAudit, let store = freshStore, let unit {
+                    callAudit.read(file: file, module: module, compiler: URL(fileURLWithPath: compiler), store: store, output: unit)
+                }
                 guard let key = files[file.resolvingSymlinksInPath().path], let snapshot = sources[key] else { continue }
-                if let store = freshStore, let unit = output["index-unit-output-path"] ?? output["object"] {
-                    if let inputs = snapshot.environmentInputSites, !inputs.isEmpty {
-                        sources[key]?.indexedEnvironmentInputs = IndexedReferences.inventories(at: Set(inputs.keys), file: file, module: module,
-                            compiler: URL(fileURLWithPath: compiler), store: store, output: unit)
-                    }
-                    if let launches = snapshot.launchOperationSites, !launches.isEmpty {
-                        sources[key]?.indexedLaunchOperations = IndexedReferences.inventories(at: Set(launches.keys), file: file, module: module,
-                            compiler: URL(fileURLWithPath: compiler), store: store, output: unit)
-                    }
+                if let store = freshStore, let unit {
+                    // One traversal for every requested token in this primary.
+                    // Preserve strict USR ambiguity and multi-accessor inventories separately.
+                    let inputs = Set((snapshot.environmentInputSites ?? [:]).keys)
+                    let launches = Set((snapshot.launchOperationSites ?? [:]).keys)
                     let initializers = Set(snapshot.units.compactMap(\.fileObservationInitializerSites).flatMap { $0 })
-                    if !initializers.isEmpty {
-                        let bindings = IndexedReferences.resolved(at: initializers, file: file, module: module,
-                            compiler: URL(fileURLWithPath: compiler), store: store, output: unit)
-                        if !bindings.isEmpty { sources[key]?.indexedFileInitializers = bindings }
-                    }
                     let positions = Set(snapshot.units.compactMap(\.fileObservationAppendSites).flatMap { $0 })
-                    if !positions.isEmpty {
-                        let matches = IndexedReferences.matching(XCTestSourceFileAccess.arrayAppendUSR, at: positions, file: file, module: module,
+                    let types = positions.isEmpty ? [] : Set(snapshot.units.compactMap(\.fileObservationArrayTypeSites).flatMap { $0 })
+                    let requested = inputs.union(launches).union(initializers).union(positions).union(types)
+                    if !requested.isEmpty {
+                        let refs = IndexedReferences.read(at: requested, file: file, module: module,
                             compiler: URL(fileURLWithPath: compiler), store: store, output: unit)
-                        if !matches.isEmpty { sources[key]?.indexedArrayAppendSites = matches }
-                        let types = Set(snapshot.units.compactMap(\.fileObservationArrayTypeSites).flatMap { $0 })
-                        if !matches.isEmpty && !types.isEmpty {
-                            let bound = IndexedReferences.matching("s:Sa", at: types, file: file, module: module,
-                                compiler: URL(fileURLWithPath: compiler), store: store, output: unit)
-                            if !bound.isEmpty { sources[key]?.indexedArrayTypeSites = bound }
+                        if !inputs.isEmpty { sources[key]?.indexedEnvironmentInputs = refs?.inventories(at: inputs) ?? [:] }
+                        if !launches.isEmpty { sources[key]?.indexedLaunchOperations = refs?.inventories(at: launches) ?? [:] }
+                        if let bindings = refs?.resolved(at: initializers), !bindings.isEmpty {
+                            sources[key]?.indexedFileInitializers = bindings
+                        }
+                        if let matches = refs?.matching(XCTestSourceFileAccess.arrayAppendUSR, at: positions), !matches.isEmpty {
+                            sources[key]?.indexedArrayAppendSites = matches
+                            if let bound = refs?.matching("s:Sa", at: types), !bound.isEmpty { sources[key]?.indexedArrayTypeSites = bound }
                         }
                     }
                 }
@@ -92,7 +92,7 @@ enum CompilerMacroInputs {
                 }
                 sources[key]?.usesUnmodeledMacroPlugin = usesPlugin
                 if let store = freshStore, let snapshot = sources[key], snapshot.attachedAttributeInputs?["MainActor"] != nil,
-                   let id = snapshot.sourceIdentity(storedAs: key), let unit = output["index-unit-output-path"] ?? output["object"] {
+                   let id = snapshot.sourceIdentity(storedAs: key), let unit {
                     sources[key]?.indexedActor = IndexedActorLocations.capture(file: URL(fileURLWithPath: path),
                         path: id.path, module: module, snapshot: snapshot, compiler: URL(fileURLWithPath: compiler), store: store, output: unit)
                 }

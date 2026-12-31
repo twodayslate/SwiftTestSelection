@@ -14,13 +14,15 @@ func withSILAutoreleasePool<T>(_ body: () throws -> T) rethrows -> T {
 }
 
 enum SILLineReader {
-    static func read(file: URL, chunkSize: Int = 64 * 1024, consume: (String) throws -> Void) throws {
+    static func read(file: URL, chunkSize: Int = 64 * 1024, observe: ((Data) throws -> Void)? = nil,
+                     consume: (String) throws -> Void) throws {
         precondition(chunkSize > 0)
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         var pending = Data()
         while try withSILAutoreleasePool({
             guard let chunk = try handle.read(upToCount: chunkSize), !chunk.isEmpty else { return false }
+            try observe?(chunk)
             try chunk.withUnsafeBytes { bytes in
                 var start = chunk.startIndex
                 for offset in bytes.indices where bytes[offset] == 10 {

@@ -46,8 +46,8 @@ struct CASImportMap: Codable, Hashable, Sendable {
     }
 
     struct Reader: Equatable, Sendable {
-        // Independent read-only CAS queries use short-lived, file-backed
-        // subprocesses. Keep the number of simultaneous readers small and
+        // Independent read-only CAS queries use short-lived subprocesses.
+        // Keep the number of simultaneous readers small and
         // bound memory by returning only hashes, never bodies, from workers.
         static let workers = min(4, ProcessInfo.processInfo.activeProcessorCount)
 
@@ -69,7 +69,44 @@ struct CASImportMap: Codable, Hashable, Sendable {
         func read(_ action: String, _ id: String) throws -> CommandOutput {
             guard CASImportMap.valid(id) else { throw ImpactError("Malformed LLVM CAS identifier") }
             let flags = action == "--validate-object" ? ["--check-hash"] : []
-            return try CommandRunner.run(tool, ["--cas=" + store.path, action] + flags + [id], at: store, waitForTerminationSignal: true)
+            let arguments = ["--cas=" + store.path, action] + flags + [id]
+            #if os(macOS)
+            // The reader has already resolved the toolchain's absolute llvm-cas.
+            // Avoid a directory and three temporary files per object. Drain binary
+            // output while running and keep stderr separate, even on success.
+            // No ID, object or mutable action-cache result is cached here.
+            guard let diagnostics = tmpfile() else { throw ImpactError("Cannot open compiler CAS diagnostics") }
+            defer { fclose(diagnostics) }
+            let errors = FileHandle(fileDescriptor: fileno(diagnostics), closeOnDealloc: false)
+            let process = Process(), output = Pipe()
+            process.executableURL = URL(fileURLWithPath: tool, isDirectory: false)
+            process.arguments = arguments
+            process.currentDirectoryURL = store
+            process.standardInput = FileHandle.nullDevice
+            process.standardOutput = output
+            process.standardError = errors
+            let done = DispatchSemaphore(value: 0)
+            process.terminationHandler = { _ in done.signal() }
+            try process.run()
+            let bytes: Data
+            do {
+                bytes = try output.fileHandleForReading.readToEnd() ?? Data()
+            } catch {
+                try? output.fileHandleForReading.close()
+                done.wait()
+                throw error
+            }
+            done.wait()
+            try errors.seek(toOffset: 0)
+            let result = CommandOutput(status: process.terminationStatus, stdout: bytes, stderr: try errors.readToEnd() ?? Data())
+            guard process.terminationReason == .exit, result.status == 0 else {
+                let detail = String(decoding: result.stderr + result.stdout, as: UTF8.self)
+                throw ImpactError("\(tool) \(action) failed (\(result.status)):\n\(detail.suffix(8000))")
+            }
+            return result
+            #else
+            return try CommandRunner.run(tool, arguments, at: store, waitForTerminationSignal: true)
+            #endif
         }
 
         func blob(_ id: String) throws -> Data {
@@ -179,7 +216,8 @@ struct CASImportEvidence: Codable, Equatable, Sendable {
 
 extension HelperBindingBuildEvidence {
     func verifyClangInputs() throws {
-        for (path, digest) in (casEvidence?.clangInputFiles ?? [:]).sorted(by: { $0.key < $1.key }) {
+        let inputs = (casEvidence?.clangInputFiles ?? [:]).sorted { $0.key < $1.key }
+        _ = try BoundedWork.map(inputs, workers: CASImportMap.Reader.workers) { path, digest in
             guard PackageClangInputs.regular(path),
                   try ArtifactFiles.digest(URL(fileURLWithPath: path)) == digest else {
                 throw ImpactError("Cached PCM input changed or redirected: " + path)

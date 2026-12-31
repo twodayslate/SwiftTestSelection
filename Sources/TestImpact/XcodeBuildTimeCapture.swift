@@ -57,7 +57,7 @@ struct XcodeBuildTimeCapture {
         let helperLog = diagnostics.appendingPathComponent("capture.log")
         let manifest = diagnostics.appendingPathComponent("source-export.json")
         do {
-            let sourceFiles = try ArtifactFiles.manifest(at: source)
+            let sourceFiles = try ArtifactFiles.manifest(at: source, workers: options.extractionWorkers)
             let export: [String: Any] = ["root": source.path, "revision": revision, "files": sourceFiles]
             try JSONSerialization.data(withJSONObject: export, options: [.sortedKeys]).write(to: manifest, options: .atomic)
             let digest = try ArtifactFiles.digest(manifest)
@@ -70,6 +70,9 @@ struct XcodeBuildTimeCapture {
             try XcodebuildArguments.validate(options.additionalXcodebuildArguments)
             arguments += options.additionalXcodebuildArguments.map { "--xcodebuild-arg=" + $0 }
             progress("Capturing supplementary SIL during build-for-testing; diagnostics: \(diagnostics.path)")
+            let summaries = options.extractionWorkers > 1 ? BuildSILSummaries(source: source) : nil
+            summaries?.start(session: session)
+            defer { summaries?.finish() }
             let run = try CommandRunner.run("python3", arguments, at: source, allowFailure: true, combinedLog: helperLog)
             // Preserve the usual retained log paths on both success and failure.
             for (original, destination) in [("build.log", "build.log"), ("settings.json", "build-settings.json")] {
@@ -80,7 +83,7 @@ struct XcodeBuildTimeCapture {
             }
             guard run.status == 0 else { throw ImpactError("Build-time SIL capture failed (exit \(run.status)):\n\(run.text.suffix(8000))") }
             let freshHelper = try Self(helper: helper)
-            guard try sourceFiles == ArtifactFiles.manifest(at: source), try digest == ArtifactFiles.digest(manifest),
+            guard try sourceFiles == ArtifactFiles.manifest(at: source, workers: options.extractionWorkers), try digest == ArtifactFiles.digest(manifest),
                   identity == freshHelper.identity, bootstrapIdentity == freshHelper.bootstrapIdentity else {
                 throw ImpactError("Source export, capture helper or macro bootstrap changed during build")
             }
@@ -98,9 +101,10 @@ struct XcodeBuildTimeCapture {
             let inputs = XcodeBuildInputs(derivedData: derived, buildLog: logFile, buildSettings: settingsFile, xctestrun: runs[0], revision: revision)
             var captured = try CapturedSIL.load(at: session, root: source, inputs: inputs,
                 logDigest: ArtifactFiles.digest(logFile), settingsDigest: ArtifactFiles.digest(settingsFile),
-                products: ArtifactFiles.manifest(at: products), toolchain: ArtifactFiles.toolchain(at: source),
+                products: ArtifactFiles.manifest(at: products, workers: options.extractionWorkers), toolchain: ArtifactFiles.toolchain(at: source),
                 exportedRevision: revision, sourceExportDigest: digest, expectedContext: context, expectedHelper: identity,
-                expectedXcodebuildArguments: options.additionalXcodebuildArguments)
+                expectedXcodebuildArguments: options.additionalXcodebuildArguments, verificationWorkers: options.extractionWorkers)
+            captured.summaries = summaries
             captured.exportedSources = (source, sourceFiles)
             captured.fingerprints[manifest.path] = digest
             let seal = try JSONDecoder().decode(CapturedSIL.Seal.self, from: Data(contentsOf: session.appendingPathComponent("build.json")))

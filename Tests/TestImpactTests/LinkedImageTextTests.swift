@@ -37,12 +37,16 @@ import Testing
 @Test func processLookupFastPathStillRequiresEveryObjectInventory() throws {
     let image = URL(fileURLWithPath: "/sample")
     let objects = ["1": "/one.o", "2": "/two.o"]
-    let symbols = ["/one.o": "entry _dlopen\n(undefined) _other"]
+    var first = LinkedObjectSymbols(), second = LinkedObjectSymbols()
+    first.append("entry _dlopen")
+    first.append("(undefined) _other")
+    second.append("(undefined) _dlsym")
+    let symbols = ["/one.o": first]
     #expect(throws: ImpactError.self) {
         _ = try LinkedProcessLookups.inspect(image: image, objects: objects, map: "", files: [:],
                                              disassembly: "", symbolInventories: symbols)
     }
-    let complete = symbols.merging(["/two.o": "(undefined) _dlsym"]) { a, _ in a }
+    let complete = symbols.merging(["/two.o": second]) { a, _ in a }
     let result = try LinkedProcessLookups.inspect(image: image, objects: objects, map: "", files: [:],
                                                  disassembly: "", symbolInventories: complete)
     #expect(result.protected.isEmpty)

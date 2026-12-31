@@ -8,6 +8,8 @@ import Foundation
 struct CapturedSIL: Sendable {
     let modules: [String: [URL]]
     var fingerprints: [String: String]
+    // Runtime budget supplied by the caller, never read from an input seal.
+    var verificationWorkers = 1
     let diagnostics: [String]
     /// Exact frontend executable and SDK/target arguments shared by the sealed jobs.
     var moduleInterfaceCommands: [String: [String]] = [:]
@@ -34,6 +36,7 @@ struct CapturedSIL: Sendable {
         guard !casMaps.isEmpty || !replayCASMaps.isEmpty else { return nil }
         return casMaps.merging(replayCASMaps) { _, replay in replay }
     }
+    var summaries: BuildSILSummaries?
     var moduleSources: [String: [String]] = [:]
 
     var buildSeal: (productsDirectory: URL, products: [String: String], logDigest: String, settingsDigest: String)? = nil
@@ -101,7 +104,7 @@ struct CapturedSIL: Sendable {
     }
     static func load(at directory: URL, root: URL, inputs: XcodeBuildInputs,
                      logDigest: String, settingsDigest: String, products: [String: String], toolchain: String, exportedRevision: String? = nil, sourceExportDigest: String? = nil, expectedContext: String? = nil, expectedHelper: String? = nil,
-                     expectedXcodebuildArguments: [String]? = nil) throws -> Self {
+                     expectedXcodebuildArguments: [String]? = nil, verificationWorkers: Int = 1) throws -> Self {
         let sealPath = directory.appendingPathComponent("build.json")
         let seal = try JSONDecoder().decode(Seal.self, from: Data(contentsOf: sealPath))
         guard seal.schemaVersion == 1, URL(fileURLWithPath: seal.root).resolvingSymlinksInPath() == root.resolvingSymlinksInPath(),
@@ -314,6 +317,7 @@ struct CapturedSIL: Sendable {
         result.moduleInterfaceCommands = printingArguments.filter { modules[$0.key] != nil && !conflictingArguments.contains($0.key) }
         result.buildSeal = (inputs.derivedData.appendingPathComponent("Build/Products"), products, logDigest, settingsDigest)
         try result.macroInputs?.validate(root: root, derived: inputs.derivedData)
+        result.verificationWorkers = verificationWorkers
         try result.validateFiles()
         return result
     }
@@ -343,13 +347,15 @@ struct CapturedSIL: Sendable {
             try macroInputs.validate(root: URL(fileURLWithPath: macroInputs.contract).deletingLastPathComponent(),
                 derived: buildSeal.productsDirectory.deletingLastPathComponent().deletingLastPathComponent())
         }
-        if let buildSeal, try ArtifactFiles.manifest(at: buildSeal.productsDirectory) != buildSeal.products {
+        if let buildSeal, try ArtifactFiles.manifest(at: buildSeal.productsDirectory, workers: verificationWorkers) != buildSeal.products {
             throw ImpactError("Test products changed after SIL capture")
         }
-        if let exportedSources, try ArtifactFiles.manifest(at: exportedSources.root) != exportedSources.files {
+        if let exportedSources, try ArtifactFiles.manifest(at: exportedSources.root, workers: verificationWorkers) != exportedSources.files {
             throw ImpactError("Exported sources changed after capture")
         }
-        for (path, digest) in fingerprints {
+        // Each barrier hashes live files again. Only independent reads within
+        // the same barrier overlap, returning no file data to the caller.
+        _ = try BoundedWork.map(Array(fingerprints), workers: verificationWorkers) { path, digest in
             guard try ArtifactFiles.digest(URL(fileURLWithPath: path)) == digest else {
                 throw ImpactError("SIL capture input/output changed: \(path)")
             }
@@ -373,6 +379,10 @@ struct CapturedSIL: Sendable {
             // layout fallback. Do not silently replay a tampered capture.
             if let expected = fingerprints[file.path], try ArtifactFiles.digest(file) != expected {
                 throw ImpactError("SIL capture input/output changed: \(file.path)")
+            }
+            if let digest = fingerprints[file.path],
+               let fragment = summaries?.take(file, module: module, sourceRoot: sourceRoot, digest: digest) {
+                return fragment
             }
             let parsed = try SILParser.parse(file: file, module: module, sourceRoot: sourceRoot)
             if parsed.functions.isEmpty { try Self.validateEmptyFragment(file) }

@@ -285,3 +285,43 @@ private func capturedGraph(_ text: String, revision: String, context: [String: S
         #expect(throws: ImpactError.self) { try ArtifactFiles.validateSettings([XcodeBuildSettings(buildSettings: bad)], options: config, root: root, derived: derived) }
     }
 }
+
+@Test func retainedFileHashesPreserveArchiveBytesAndReadChanges() throws {
+    let root = try artifactTemporary()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = root.appendingPathComponent("header.h")
+    for (contents, expected) in [
+        ("", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+        ("abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    ] {
+        let bytes = Data(contents.utf8)
+        try bytes.write(to: source)
+        #expect(XcodeGraphCache.digest(bytes) == expected)
+        #expect(try ArtifactFiles.digest(source) == expected)
+    }
+    let data = Data(repeating: 0xff, count: 1_048_577)
+    try data.write(to: source)
+    #expect(try ArtifactFiles.digest(source) == XcodeGraphCache.digest(data))
+}
+
+@Test func retainedCompilerInputPathRejectsLiveRedirection() throws {
+    let fm = FileManager.default
+    let root = try artifactTemporary()
+    defer { try? fm.removeItem(at: root) }
+    let directory = root.appendingPathComponent("headers")
+    let file = directory.appendingPathComponent("control.h")
+    let copy = root.appendingPathComponent("same bytes")
+    try fm.createDirectory(at: directory, withIntermediateDirectories: false)
+    try Data("unchanged".utf8).write(to: file)
+    try fm.copyItem(at: directory, to: copy)
+    #expect(PackageClangInputs.regular(file.path))
+    #expect(!PackageClangInputs.regular(directory.path))
+    #expect(!PackageClangInputs.regular(directory.path + "/../headers/control.h"))
+    #expect(!PackageClangInputs.regular(file.path + "\0tail"))
+    try fm.removeItem(at: file)
+    try fm.createSymbolicLink(at: file, withDestinationURL: copy.appendingPathComponent("control.h"))
+    #expect(!PackageClangInputs.regular(file.path))
+    try fm.removeItem(at: directory)
+    try fm.createSymbolicLink(at: directory, withDestinationURL: copy)
+    #expect(!PackageClangInputs.regular(file.path))
+}

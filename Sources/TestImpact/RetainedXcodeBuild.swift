@@ -34,7 +34,14 @@ enum RetainedXcodeBuild {
     static func publish(graph: inout XcodeTestGraph, revision: String, context: [String: String], toolchain: String,
                         workspace: URL, settings: Data, inputIdentity: [String: String], capture: CapturedSIL? = nil,
                         headOnlyEvidence: HeadOnlyBuildEvidence? = nil, changedMacroPaths: Set<String> = [],
-                        workers: Int = 1) throws -> URL {
+                        workers: Int = 1, measurement: (XcodeAnalysisEvent) -> Void = { _ in }) throws -> URL {
+        // Nested intervals explain the cost of one publication. They never
+        // grant evidence or alter the ordering of the live input rechecks.
+        var start = AnalysisMeasurement()
+        func finish(_ phase: String) {
+            measurement(start.event(phase, revision: revision, parent: "retainBuild"))
+            start = AnalysisMeasurement()
+        }
         let products = workspace.appendingPathComponent("DerivedData/Build/Products")
         let runs = try FileManager.default.contentsOfDirectory(at: products, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "xctestrun" }
@@ -71,10 +78,13 @@ enum RetainedXcodeBuild {
         guard XcodeGraphCache.digest(bytes) == logDigest else { throw ImpactError("Retained build log changed during publication") }
         let log = String(decoding: bytes, as: UTF8.self)
         let source = workspace.appendingPathComponent("source"), derived = workspace.appendingPathComponent("DerivedData")
+        finish("retainedProducts")
         graph.buildArtifact?.helperFormattingBuild = try? .capture(log: bytes, settings: settings, source: source, derived: derived, captured: capture)
+        finish("retainedFormatting")
         let clang = XcodeResourceInputs.ClangImporter(derived: derived, source: source, log: log, packageSeal: capture?.packageClangInputs,
             systemInputs: capture?.systemClangInputs ?? [:], workers: workers)
         try graph.buildArtifact?.captureBindingInputs(log: log, source: source, captured: capture, inspectClangImports: clang.record)
+        finish("retainedBindings")
         if let evidence = graph.buildArtifact?.helperBindingBuild {
             graph.buildArtifact?.headOnlyBuildEvidence?.hasOnlySystemClangInputs = clang.onlySystemInputs
             graph.buildArtifact?.headOnlyBuildEvidence?.clangInputFailure = clang.failure
@@ -93,7 +103,9 @@ enum RetainedXcodeBuild {
                 }
             }
         }
+        finish("retainedMacros")
         graph.restoreCASRuntimeInventory()
+        finish("retainedRuntime")
         let graphFile = workspace.appendingPathComponent("head-graph.json")
         // Keep the public bundle path stable; GraphArchive detects compact and
         // legacy JSON contents. Seal the bytes actually written to disk.
@@ -102,6 +114,7 @@ enum RetainedXcodeBuild {
         let completion = Completion(graphDigest: try ArtifactFiles.digest(graphFile), inputIdentity: inputIdentity)
         try encoder.encode(completion).write(to: workspace.appendingPathComponent("complete.json"), options: .atomic)
         try FileManager.default.removeItem(at: workspace.appendingPathComponent("state"))
+        finish("retainedArchive")
         return graphFile
     }
 

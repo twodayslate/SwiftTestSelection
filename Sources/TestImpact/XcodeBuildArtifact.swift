@@ -143,7 +143,7 @@ extension XcodeAnalysis {
         identity["discoveryContext"] = inputs.discoveryCache?.context
         let captured = try inputs.silCapture.map { try CapturedSIL.load(at: $0, root: root, inputs: inputs,
             logDigest: logDigest, settingsDigest: settingsDigest, products: fingerprints, toolchain: toolchain,
-            expectedXcodebuildArguments: options.additionalXcodebuildArguments) }
+            expectedXcodebuildArguments: options.additionalXcodebuildArguments, verificationWorkers: options.extractionWorkers) }
         identity["capture"] = try inputs.silCapture.map { try ArtifactFiles.digest($0.appendingPathComponent("build.json")) } ?? "replay"
         let cached = try cache?.load(identity)
         var graph: XcodeTestGraph
@@ -348,7 +348,7 @@ enum ArtifactFiles {
             hash.update(data: data)
             return true
         }) {}
-        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+        return XcodeGraphCache.hex(hash.finalize())
         #else
         throw ImpactError("Xcode artifact capture requires macOS with CryptoKit.")
         #endif

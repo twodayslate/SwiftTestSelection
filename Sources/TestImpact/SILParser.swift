@@ -54,6 +54,22 @@ public enum SILParser {
         return state.result
     }
 
+    // Use the ordinary stream parser. The observer hashes precisely the chunks
+    // consumed, including line endings. A truncated path inventory is ineligible.
+    static func summarize(file: URL, module: String, sourceRoot: URL,
+                          observe: @escaping (Data) throws -> Void) throws -> (SILModule, [String: String])? {
+        let state = State(module: module, sourceRoot: sourceRoot)
+        try SILLineReader.read(file: file, observe: observe) { state.consume($0) }
+        guard !state.evictedPaths else { return nil }
+        return (state.result, state.paths)
+    }
+
+    static func relativePath(_ rawPath: String, root: String) -> String {
+        let path = URL(fileURLWithPath: rawPath).standardizedFileURL.resolvingSymlinksInPath().path
+        return path.hasPrefix(root) && !path.dropFirst(root.count).hasPrefix(".build/")
+            ? String(path.dropFirst(root.count)) : ""
+    }
+
     /// Read binders from the function-type prefix only. Type applications in
     /// parameters/results (Array<Element>) do not declare generic parameters.
     /// Unknown/truncated syntax disables concrete narrowing for this function.
@@ -165,6 +181,7 @@ public enum SILParser {
         let root: String
         // Empty values cache paths outside the source root as well.
         var paths: [String: String] = [:]
+        var evictedPaths = false
         init(module: String, sourceRoot: URL) {
             self.module = module
             self.root = sourceRoot.standardizedFileURL.resolvingSymlinksInPath().path + "/"
@@ -257,11 +274,9 @@ public enum SILParser {
             if let cached = paths[rawPath] {
                 relative = cached
             } else {
-                let path = URL(fileURLWithPath: rawPath).standardizedFileURL.resolvingSymlinksInPath().path
-                relative = path.hasPrefix(root) && !path.dropFirst(root.count).hasPrefix(".build/")
-                    ? String(path.dropFirst(root.count)) : ""
+                relative = SILParser.relativePath(rawPath, root: root)
                 // Bound this optimization even for generated SIL with many paths.
-                if paths.count >= 4096 { paths.removeAll(keepingCapacity: true) }
+                if paths.count >= 4096 { evictedPaths = true; paths.removeAll(keepingCapacity: true) }
                 paths[rawPath] = relative
             }
             guard !relative.isEmpty else { return nil }

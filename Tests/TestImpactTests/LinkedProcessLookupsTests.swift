@@ -68,7 +68,8 @@ func processLookupInventoryRequiresNilHandlesAndSealedNativeCallers(scenario: St
     #expect((inventory != nil) == supported, "\(scenario): \(diagnostics)")
     #expect(LinkedTestingImageClosure(productsPath: products.path, searchDirectories: [], plainCases: []).records(image) == nil)
     if supported {
-        let proof = try inputs.lookupProtection(image: image)
+        let shared = LinkedObjectIndex()
+        let proof = try inputs.lookupProtection(image: image, objectIndex: shared)
         #expect(proof.symbols.isSuperset(of: ["_dlopen", "_dlsym"]))
         for missing in [map.path, object.path, image.path, driverFile.path, list.path] {
             var incomplete = inputs
@@ -77,11 +78,11 @@ func processLookupInventoryRequiresNilHandlesAndSealedNativeCallers(scenario: St
         }
         let before = try Data(contentsOf: object)
         try (before + Data([0])).write(to: object)
-        #expect(throws: ImpactError.self) { _ = try inputs.lookupProtection(image: image) }
+        #expect(throws: ImpactError.self) { _ = try inputs.lookupProtection(image: image, objectIndex: shared) }
         try before.write(to: object)
-        #expect(try inputs.lookupProtection(image: image).symbols == proof.symbols)
+        #expect(try inputs.lookupProtection(image: image, objectIndex: shared).symbols == proof.symbols)
         let final = try query(["llvm-objdump", "--macho", "--arch=arm64", "--disassemble", "--no-show-raw-insn", image.path])
-        let symbols = try query(["nm", "-arch", "arm64", "-A", "-m", object.path])
+        let symbols = try LinkedObjectIndex().read([object.path], toolchain: driver, files: files, at: root).inventories
         var objects: [String: String] = [:]
         for line in mapText.components(separatedBy: "\n") where line.hasPrefix("[") {
             let fields = line.dropFirst().split(separator: "]", maxSplits: 1)
@@ -91,7 +92,7 @@ func processLookupInventoryRequiresNilHandlesAndSealedNativeCallers(scenario: St
         }
         func inspect(_ code: String) throws -> LinkedProcessLookups {
             try LinkedProcessLookups.inspect(image: image, objects: objects, map: mapText,
-                files: files, disassembly: code, symbolInventories: [object.path: symbols])
+                files: files, disassembly: code, symbolInventories: symbols)
         }
         let native = try inspect(final)
         #expect(!native.openSites.isEmpty)

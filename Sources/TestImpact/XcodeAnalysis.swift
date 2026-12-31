@@ -250,7 +250,8 @@ public struct XcodeAnalysis {
             let text = try String(contentsOf: sourceRoot.appendingPathComponent(path), encoding: .utf8)
             return (module + ":" + path, SwiftSourceSnapshot.parse(text, path: path, module: module))
         }) { sources[key] = snapshot }
-        CompilerMacroInputs.annotate(&sources, invocations: compilerInvocations, root: sourceRoot, freshDerived: freshIndex ? derived : nil, captured: captured)
+        let callAudit = freshIndex && ProcessInfo.processInfo.environment["IMPACT_INDEX_CALL_AUDIT"] == "1" ? IndexCallAudit() : nil
+        CompilerMacroInputs.annotate(&sources, invocations: compilerInvocations, root: sourceRoot, freshDerived: freshIndex ? derived : nil, captured: captured, callAudit: callAudit)
         measurement("headSourceReadParse", Date().timeIntervalSince(sourceStart))
         // Preserve active lists that neither settings nor compiler invocations
         // could classify, especially files shared with tests.
@@ -318,6 +319,7 @@ public struct XcodeAnalysis {
             inspection: inspection)
         // Always drain on early extraction errors as well, before any product
         // cleanup, integrity recheck or publication of the graph.
+        if let summaries = captured?.summaries { progress(summaries.report) }
         let linked = inspection.finish()
         measurement("linkedTestingRecords", linked.seconds)
         dependencies.swiftTestingProcessFailures = (dependencies.swiftTestingProcessFailures ?? [:]).merging(linked.failures) { prior, _ in prior }
@@ -332,6 +334,7 @@ public struct XcodeAnalysis {
                 dependencies.diagnostics.append("No compiled functions for target \(target.name)")
             }
         }
+        if let callAudit { progress(callAudit.report(dependencies)) }
         var result = XcodeTestGraph(targets: targets, tests: tests, diagnostics: Array(Set(diagnostics)).sorted())
         result.dependencies = dependencies
         result.modules = modules

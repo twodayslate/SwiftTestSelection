@@ -5,13 +5,25 @@ import Foundation
 
 /// Resolves exact source tokens against the compiler unit for one primary file.
 enum IndexedReferences {
-    private final class References {
+    final class References {
         let requested: Set<UInt64>
         var matches: [UInt64: String] = [:]
         var ambiguous = Set<UInt64>()
         var inventories: [UInt64: Set<String>] = [:]
         var invalid = Set<UInt64>()
         init(_ requested: Set<UInt64>) { self.requested = requested }
+
+        func resolved(at positions: Set<UInt64>) -> [UInt64: String] {
+            matches.filter { positions.contains($0.key) && !ambiguous.contains($0.key) }
+        }
+
+        func inventories(at positions: Set<UInt64>) -> [UInt64: Set<String>] {
+            inventories.filter { positions.contains($0.key) && !invalid.contains($0.key) }
+        }
+
+        func matching(_ usr: String, at positions: Set<UInt64>) -> Set<UInt64> {
+            Set(resolved(at: positions).filter { $0.value == usr }.keys)
+        }
     }
 
     static func matching(_ expectedUSR: String, at positions: Set<UInt64>, file: URL, module: String,
@@ -23,7 +35,7 @@ enum IndexedReferences {
     static func resolved(at positions: Set<UInt64>, file: URL, module: String,
                          compiler: URL, store: String, output: String) -> [UInt64: String] {
         guard let refs = read(at: positions, file: file, module: module, compiler: compiler, store: store, output: output) else { return [:] }
-        return refs.matches.filter { !refs.ambiguous.contains($0.key) }
+        return refs.resolved(at: positions)
     }
 
     /// Properties can have distinct implicit getter/setter references at the
@@ -32,10 +44,10 @@ enum IndexedReferences {
     static func inventories(at positions: Set<UInt64>, file: URL, module: String,
                             compiler: URL, store: String, output: String) -> [UInt64: Set<String>] {
         guard let refs = read(at: positions, file: file, module: module, compiler: compiler, store: store, output: output) else { return [:] }
-        return refs.inventories.filter { !refs.invalid.contains($0.key) }
+        return refs.inventories(at: positions)
     }
 
-    private static func read(at positions: Set<UInt64>, file: URL, module: String,
+    static func read(at positions: Set<UInt64>, file: URL, module: String,
                              compiler: URL, store: String, output: String) -> References? {
         let refs = References(positions)
         let library = compiler.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib/libIndexStore.dylib")

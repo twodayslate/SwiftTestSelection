@@ -83,7 +83,7 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
         try lookupProtection(image: image, linkedImages: linkedImages).symbols
     }
 
-    func lookupProtection(image: URL, linkedImages: Set<String> = []) throws -> LookupProtection {
+    func lookupProtection(image: URL, linkedImages: Set<String> = [], objectIndex: LinkedObjectIndex = .init()) throws -> LookupProtection {
         func reject(_ reason: String) -> ImpactError { ImpactError("Availability runtime proof: " + reason) }
         if let failure { throw reject("capture omitted image: " + failure) }
         let driver = try driverContext()
@@ -216,7 +216,7 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
         // Inspect every static input, including all members of a named archive.
         // A package object using dlsym remains a blocker even alongside availability.
         var checked = Set<String>(), runtimeLookup = false
-        var objectSymbols: [(String, String)] = []
+        var paths: [String] = []
         for value in objects.values.sorted() {
             if value == "linker synthesized" || value.hasPrefix("/usr/lib/") || value.hasPrefix("/System/Library/") || value.hasSuffix(".tbd") { continue }
             let path = resolvedObject(value)
@@ -231,25 +231,24 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
             if let logical = XcodeResourceInputs.path(path, relativeTo: ""), linkedImages.contains(logical) { continue }
             if sectionInputs[path] != nil { continue }
             guard path.hasSuffix(".o") || path.hasSuffix(".a") else { throw reject("unsupported code input " + value) }
-            let symbols = try CommandRunner.run("xcrun", ["nm", "-arch", "arm64", "-A", "-m", path],
-                at: image.deletingLastPathComponent(), waitForTerminationSignal: true).text
-            guard !symbols.isEmpty else { throw reject("missing object symbol inventory " + value) }
-            objectSymbols.append((path, symbols))
-            if path == runtimePath {
-                for line in symbols.components(separatedBy: "\n") where line.contains(":os_version_check.c.o:") && line.contains("(undefined)") {
-                    guard let name = line.split(whereSeparator: \.isWhitespace).last, name.hasPrefix("_") else { throw reject("unrecognized runtime import " + line) }
-                    protected.insert(String(name))
-                }
+            paths.append(path)
+        }
+        let batch = try objectIndex.read(paths, toolchain: toolchain, files: files, at: image.deletingLastPathComponent())
+        if let runtimePath, let runtime = batch.inventories[runtimePath] {
+            for line in runtime.runtimeImports {
+                guard let name = LinkedImageText.symbol(line), name.hasPrefix("_") else { throw reject("unrecognized runtime import " + line) }
+                protected.insert(String(name))
             }
         }
         let process = try LinkedProcessLookups.inspect(image: image, objects: objects, map: text, files: files,
-            disassembly: disassembly, symbolInventories: Dictionary(uniqueKeysWithValues: objectSymbols))
+            disassembly: disassembly, symbolInventories: batch.inventories)
         protected.formUnion(process.protected)
         guard !protected.isEmpty, runtimeID != nil || !compatibility.sites.isEmpty || !process.openSites.isEmpty else {
             throw reject("missing authenticated runtime lookup inventory in " + map)
         }
-        for (path, symbols) in objectSymbols {
-            for line in symbols.components(separatedBy: "\n") {
+        for path in paths {
+            guard let symbols = batch.inventories[path] else { throw reject("missing object symbol inventory " + path) }
+            for line in symbols.loaderReferences {
                 guard let symbol = LinkedImageText.symbol(line) else { continue }
                 if symbol == "_dlsym" {
                     guard (path == runtimePath && line.contains(":os_version_check.c.o:") && line.contains("(undefined)")) ||
@@ -263,12 +262,10 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
             }
         }
         guard runtimeLookup || !process.openSites.isEmpty else { throw reject("missing authenticated runtime relocation import in " + image.path) }
-        for (path, symbols) in objectSymbols {
-            for line in symbols.components(separatedBy: "\n") where !line.contains("(undefined)") {
-                if let name = LinkedImageText.symbol(line), protected.contains(String(name)),
-                   !compatibility.acceptsDefinition(String(name), from: path) {
-                    throw reject("interposed runtime symbol in object " + line)
-                }
+        for path in paths {
+            guard let symbols = batch.inventories[path] else { throw reject("missing object symbol inventory " + path) }
+            for name in protected.intersection(symbols.definitions).sorted() where !compatibility.acceptsDefinition(name, from: path) {
+                throw reject("interposed runtime symbol in object " + path + ": " + name)
             }
         }
         let bindings = try CommandRunner.run("xcrun", ["llvm-objdump", "--macho", "--bind", "--lazy-bind", "--weak-bind", image.path], at: image.deletingLastPathComponent()).text
@@ -317,6 +314,7 @@ struct LinkedAvailabilityInputs: Codable, Sendable {
         }
         guard opens == process.openSites else { throw reject("missing final process-handle lookup callers") }
         for (path, digest) in files.sorted(by: { $0.key < $1.key }) where (try? ArtifactFiles.digest(URL(fileURLWithPath: path))) != digest { throw reject("input changed during inspection: " + path) }
+        objectIndex.publish(batch)
         return .init(symbols: protected, sdkDefinitions: compatibility.definitions)
     }
 }

@@ -566,3 +566,28 @@ func mixedCASRuntimeInventoryPreservesOnlyAuthenticatedImports(fullBinding: Bool
     try fm.createSymbolicLink(at: header, withDestinationURL: replacement)
     #expect(throws: ImpactError.self) { try XcodeAnalysis.executionGraph(at: archive) }
 }
+
+#if os(macOS)
+@Test func retainedCASReaderPreservesLargeBinaryOutputAndRejectsMissingIDs() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+    let store = root.appendingPathComponent("CompilationCache.noindex/builtin")
+    try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let binary = root.appendingPathComponent("large blob")
+    var data = Data(repeating: 0xff, count: 2_097_152)
+    data.append(contentsOf: [0, 1, 255])
+    try data.write(to: binary)
+    let compiler = try CommandRunner.run("xcrun", ["--find", "swiftc"], at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let id = try CommandRunner.run("xcrun", ["llvm-cas", "--cas=" + store.path, "--make-blob", "--data=" + binary.path],
+        at: root).text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let map = try #require(try CASImportMap(arguments: ["-cache-compile-job", "-cas-path", store.path,
+        "-explicit-swift-module-map-file", id], compiler: compiler, derived: root))
+    let reader = try CASImportMap.Reader(map)
+    let restored = try reader.blob(id)
+    #expect(restored.count == data.count)
+    #expect(restored.elementsEqual(data))
+    #expect(throws: ImpactError.self) {
+        try reader.blob("llvmcas://" + String(repeating: "a", count: 64))
+    }
+}
+#endif

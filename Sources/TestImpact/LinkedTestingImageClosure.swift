@@ -6,8 +6,8 @@ import Foundation
 /// retained search directory may replace a framework in the installed SDK.
 /// Every reachable product is inspected, even when it has no test records.
 final class LinkedTestingImageClosure {
-    /// Only platform-owned metadata is shared. Product images and loader
-    /// environments are audited again for every process configuration.
+    /// Only platform-owned metadata is cached across captures. Product images
+    /// and loader environments are audited again for every configuration.
     private final class PlatformNames: @unchecked Sendable {
         private let lock = NSLock()
         private var values: [[String]: Set<String>] = [:]
@@ -30,6 +30,7 @@ final class LinkedTestingImageClosure {
     let diagnostic: (String) -> Void
     let frameworkCopies: [String: String]
     let availabilityInputs: [String: LinkedAvailabilityInputs]
+    private let objectIndex: LinkedObjectIndex
     private var visited = Set<URL>()
     private var checkedDirectories = Set<URL>()
     private var platformNames: Set<String>?
@@ -43,13 +44,14 @@ final class LinkedTestingImageClosure {
     private var sealedDynamicInputs: [String: String] = [:]
     private var platformTestingLibraries: [String: Bool] = [:]
 
-    init(productsPath: String?, searchDirectories: [URL], frameworkDirectories: [URL] = [], plainCases: [XCTestDiscoveryCase], frameworkCopies: [String: String] = [:], availabilityInputs: [String: LinkedAvailabilityInputs] = [:], diagnostic: @escaping (String) -> Void = { _ in }) {
+    init(productsPath: String?, searchDirectories: [URL], frameworkDirectories: [URL] = [], plainCases: [XCTestDiscoveryCase], frameworkCopies: [String: String] = [:], availabilityInputs: [String: LinkedAvailabilityInputs] = [:], objectIndex: LinkedObjectIndex = .init(), diagnostic: @escaping (String) -> Void = { _ in }) {
         self.productsPath = productsPath
         self.searchDirectories = searchDirectories
         self.frameworkDirectories = frameworkDirectories
         self.plainCases = plainCases
         self.frameworkCopies = frameworkCopies
         self.availabilityInputs = availabilityInputs
+        self.objectIndex = objectIndex
         self.diagnostic = diagnostic
     }
 
@@ -283,7 +285,7 @@ final class LinkedTestingImageClosure {
             if ["_dlsym", "_dlopen"].contains(loader), proofs.count == 1, let inputs = proofs.first?.value {
                 do {
                     let linked = Set(children.compactMap { XcodeResourceInputs.path($0.0.path, relativeTo: "") })
-                    let protection = try lookupProtection ?? inputs.lookupProtection(image: image, linkedImages: linked)
+                    let protection = try lookupProtection ?? inputs.lookupProtection(image: image, linkedImages: linked, objectIndex: objectIndex)
                     lookupProtection = protection
                     availabilitySymbols.formUnion(protection.symbols)
                     sdkRuntimeDefinitions[image] = protection.sdkDefinitions

@@ -915,6 +915,22 @@ requires Python 3.9+. It is distinct from `--sil-capture`, which imports an
 already sealed session with existing-build `graph` inputs. Capture is opt-in;
 ordinary builds and the default selection mode still use compiler replay.
 
+With `--extraction-workers` above one, a single background parser can read
+completed primaries as the build runs. It keeps bounded, in-memory summaries
+for this capture only. The analyzer still validates the complete seal, input
+coverage, exact SIL bytes and source locations before reuse. A missing summary
+or changed path resolution uses the ordinary parser. A changed sealed file
+fails verification. The progress log reports reused primaries and background
+time, which overlaps the build. The later capture consumption timer covers
+the remaining work.
+
+Set `IMPACT_INDEX_CALL_AUDIT=1` for an experimental comparison of the fresh
+Xcode index's direct calls with SIL dependencies. It reports matching edges,
+unconfirmed index edges, and explicit compiler references that an index-first
+walk would miss even with independent dispatch evidence. Missing units limit
+the comparison. The audit never adds or removes a dependency. It incurs extra
+index reads and runs only during fresh graph construction.
+
 The capture helper records SHA-256 digests for Swift driver response files,
 including nested files and source lists. Keep them at their original paths
 for `--sil-capture`. If an older session references response files without

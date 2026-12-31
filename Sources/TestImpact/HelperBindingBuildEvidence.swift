@@ -271,8 +271,11 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
                     try CachedClangInputs(reader: reader, key: key).tree
                 }
             }
-            for (rawPath, digest) in inspectClangImports?(compiler, args, entries, casMap) ?? [:] {
-                let path = URL(fileURLWithPath: rawPath).standardizedFileURL.resolvingSymlinksInPath().path
+            let clangInputs = inspectClangImports?(compiler, args, entries, casMap) ?? [:]
+            let resolved = try BoundedWork.map(Array(clangInputs), workers: captured?.verificationWorkers ?? 1) { rawPath, digest in
+                (URL(fileURLWithPath: rawPath).standardizedFileURL.resolvingSymlinksInPath().path, digest)
+            }
+            for (path, digest) in resolved {
                 if let prior = files[path], prior != digest { throw ImpactError("Clang input changed: " + path) }
                 files[path] = digest
                 // PCM outputs remain in the capture-time byte seal above and
@@ -288,7 +291,7 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
         guard !imported.isEmpty else { throw ImpactError("No captured import inventories") }
         // Ensure the captured map and module bytes remained stable throughout
         // evidence extraction; missing files never become an empty proof.
-        for (path, digest) in files {
+        _ = try BoundedWork.map(Array(files), workers: captured?.verificationWorkers ?? 1) { path, digest in
             let current = digest.hasPrefix("symlink:")
                 ? "symlink:" + (try FileManager.default.destinationOfSymbolicLink(atPath: path))
                 : try ArtifactFiles.digest(URL(fileURLWithPath: path))

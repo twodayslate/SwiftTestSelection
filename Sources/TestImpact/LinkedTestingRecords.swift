@@ -54,6 +54,7 @@ enum LinkedTestingRecords {
               let configurations = plist["TestConfigurations"] as? [[String: Any]], !configurations.isEmpty else { return nil }
         let root = run.deletingLastPathComponent()
         let productsPath = products.standardizedFileURL.resolvingSymlinksInPath().path
+        let objectIndex = LinkedObjectIndex()
         func product(_ path: String) -> URL? {
             let parts = path.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
             guard parts.count == 2, parts[0] == "__TESTROOT__", !parts[1].isEmpty,
@@ -140,7 +141,7 @@ enum LinkedTestingRecords {
             }
             guard let image = executableWithoutPrincipalClass(in: bundle) else { return nil }
             var result = LinkedTestingImageClosure(productsPath: productsPath, searchDirectories: directories,
-                frameworkDirectories: frameworkDirectories, plainCases: plainCases[name] ?? [], frameworkCopies: frameworkCopies, availabilityInputs: availabilityInputs, diagnostic: report).records(image)
+                frameworkDirectories: frameworkDirectories, plainCases: plainCases[name] ?? [], frameworkCopies: frameworkCopies, availabilityInputs: availabilityInputs, objectIndex: objectIndex, diagnostic: report).records(image)
             result?.sdkUIRunner = uiRunner
             complete = result != nil
             return result

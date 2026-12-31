@@ -121,9 +121,24 @@ final class XcodeGraphCache {
         #endif
     }
 
+    #if canImport(CryptoKit)
+    /// Millions of byte-level format calls otherwise dominate the small-file
+    /// inventories. Keep the encoded SHA-256 identical for existing archives.
+    static func hex(_ hash: SHA256.Digest) -> String {
+        let digits = Array("0123456789abcdef".utf8)
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(SHA256.Digest.byteCount * 2)
+        for byte in hash {
+            bytes.append(digits[Int(byte >> 4)])
+            bytes.append(digits[Int(byte & 15)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+    #endif
+
     static func digest(_ data: Data) -> String {
         #if canImport(CryptoKit)
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return hex(SHA256.hash(data: data))
         #else
         preconditionFailure("Xcode caching requires CryptoKit")
         #endif
@@ -474,6 +489,9 @@ extension XcodeAnalysis {
                 try captured?.validateFiles()
                 if reuseAnalysis { try timed("graphPublish", revision: revision) { try cache.store(result, identity: identity) } }
             }
+            // A cache hit, partial coverage or a module fallback can leave
+            // unused summaries. Never carry them into retained publication.
+            captured?.summaries = nil
             try extractionCancellation.check()
             try captured?.validateFiles()
             if headOnly {
@@ -503,7 +521,7 @@ extension XcodeAnalysis {
                     try RetainedXcodeBuild.publish(graph: &result, revision: revision, context: context,
                         toolchain: toolchain, workspace: workspace, settings: settings,
                         inputIdentity: identity, headOnlyEvidence: headOnlyEvidence, changedMacroPaths: Set(changes.map(\.path)),
-                        workers: options.extractionWorkers)
+                        workers: options.extractionWorkers, measurement: { events.append($0) })
                 }.path
             }
             graphSucceeded = true
@@ -549,7 +567,7 @@ extension XcodeAnalysis {
                 try RetainedXcodeBuild.publish(graph: &current, revision: comparison.head!, context: context,
                     toolchain: toolchain, workspace: pendingCapture.workspace, settings: pendingCapture.settings,
                     inputIdentity: pendingCapture.identity, capture: pendingCapture.capture, headOnlyEvidence: headOnlyEvidence,
-                    changedMacroPaths: Set(changes.map(\.path)), workers: options.extractionWorkers)
+                    changedMacroPaths: Set(changes.map(\.path)), workers: options.extractionWorkers, measurement: { events.append($0) })
             }.path
         }
         let sourceCache = try headOnly ? XcodeBaseSourceCache(root: root, base: comparison.base) : nil
