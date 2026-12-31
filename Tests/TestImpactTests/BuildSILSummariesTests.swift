@@ -139,3 +139,32 @@ private func withSummaryFixture(_ body: (URL, URL, String) throws -> Void) throw
         #expect(summaries.take(primary, module: "M", sourceRoot: root, digest: digest) == nil)
     }
 }
+
+#if os(macOS)
+@Test func buildSILProducerStartsBeforePrivateTemporarySessionExists() throws {
+    try withSummaryFixture { root, file, digest in
+        let session = URL(fileURLWithPath: "/private/tmp", isDirectory: true)
+            .appendingPathComponent("sts-late-session-" + UUID().uuidString)
+        let fm = FileManager.default
+        let ready = DispatchSemaphore(value: 0)
+        let summaries = BuildSILSummaries(source: root)
+        summaries.start(session: session) { _ in ready.signal() }
+        defer { try? fm.removeItem(at: session) }
+        let primary: URL
+        do {
+            defer { summaries.finish() }
+            let job = session.appendingPathComponent("wrapper/capture").appendingPathComponent(UUID().uuidString)
+            try fm.createDirectory(at: job, withIntermediateDirectories: true)
+            let record: [String: Any] = ["status": "complete", "arguments": ["-module-name", "M", "-g", "-Onone"],
+                "directory": root.path, "sources": ["A.swift": "source"], "sourceFiles": ["A.swift"],
+                "primaryFiles": ["A.swift"], "silFiles": ["output.sil"], "silSHA256": ["output.sil": digest]]
+            let receipt = job.appendingPathComponent("manifest.json")
+            try fm.copyItem(at: file, to: job.appendingPathComponent("output.sil"))
+            try JSONSerialization.data(withJSONObject: record).write(to: receipt, options: .atomic)
+            primary = receipt.standardizedFileURL.resolvingSymlinksInPath().deletingLastPathComponent().appendingPathComponent("output.sil")
+            try #require(ready.wait(timeout: .now() + 15) == .success)
+        }
+        #expect(summaries.take(primary, module: "M", sourceRoot: root, digest: digest) != nil)
+    }
+}
+#endif

@@ -35,11 +35,16 @@ final class BuildSILSummaries: @unchecked Sendable {
     }
 
     func start(session: URL, didPrepare: @escaping @Sendable (URL) -> Void = { _ in }) {
-        let directory = session.resolvingSymlinksInPath().appendingPathComponent("wrapper/capture")
         DispatchQueue.global(qos: .utility).async(group: group) { [self] in
             var visited = Set<String>()
             while stop.wait(timeout: .now() + .milliseconds(400)) == .timedOut {
                 guard remainingBytes > 0, remainingFunctions > 0, entries.count < 4096 else { return }
+                // The helper creates the session *after* this producer starts.
+                // Foundation resolves /private/tmp to /tmp only for existing
+                // files. Resolve the live session exactly as CapturedSIL.load
+                // does, while still rejecting redirected job directories.
+                guard FileManager.default.fileExists(atPath: session.path) else { continue }
+                let directory = session.standardizedFileURL.resolvingSymlinksInPath().appendingPathComponent("wrapper/capture")
                 guard let jobs = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { continue }
                 for name in jobs.sorted() where !visited.contains(name) && UUID(uuidString: name) != nil {
                     if stop.wait(timeout: .now()) == .success { return }
