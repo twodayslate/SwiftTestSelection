@@ -68,24 +68,39 @@ final class LinkedObjectIndex {
         func flush() throws {
             guard !pending.isEmpty else { return }
             let listing = try query(pending.map(\.path), directory)
-            // nm emits each input's symbols contiguously in operand order,
-            // with path: or path:member: on every record. Accept no absent,
-            // unexpected or out-of-order inventory, even on exit status zero.
+            // Swift can emit literal newlines in a Mach-O symbol (for example
+            // l_.str.130.CheckComposerPreferences.load(...)). Keep the same
+            // physical-line evidence as a single nm call. Require an exact
+            // isolated listing for any ambiguous slice before assigning it.
             var index = 0, prefix = Array((pending[0].path + ":").utf8)
-            var seen = false, symbols = LinkedObjectSymbols()
+            var seen = false, multiline = false, start = 0
+            var symbols = LinkedObjectSymbols()
+            func complete(through end: Int) throws {
+                let key = pending[index]
+                if multiline && pending.count > 1 {
+                    let isolated = try query([key.path], directory)
+                    guard isolated.utf8.elementsEqual(listing.utf8.dropFirst(start).prefix(end - start)) else {
+                        throw ImpactError("Ambiguous object symbol inventory for " + key.path)
+                    }
+                }
+                batch.additions[key] = symbols
+                start = end
+                symbols = LinkedObjectSymbols()
+                multiline = false
+            }
             try LinkedImageText.lines(listing) { line in
                 guard !line.isEmpty else { return }
                 if !line.starts(with: prefix) {
-                    guard seen, index + 1 < pending.count else {
-                        throw ImpactError("Unexpected object symbol inventory for " + pending[index].path)
+                    guard seen else { throw ImpactError("Unexpected object symbol inventory for " + pending[index].path) }
+                    if index + 1 < pending.count, line.starts(with: (pending[index + 1].path + ":").utf8) {
+                        try complete(through: line.startIndex)
+                        index += 1
+                        prefix = Array((pending[index].path + ":").utf8)
+                    } else {
+                        multiline = true
+                        symbols.append(String(decoding: line, as: UTF8.self))
+                        return
                     }
-                    batch.additions[pending[index]] = symbols
-                    index += 1
-                    prefix = Array((pending[index].path + ":").utf8)
-                    guard line.starts(with: prefix) else {
-                        throw ImpactError("Missing or mismatched object symbol inventory for " + pending[index].path)
-                    }
-                    symbols = LinkedObjectSymbols()
                 }
                 guard line.dropFirst(prefix.count).contains(where: { $0 != 32 && $0 != 9 }) else {
                     throw ImpactError("Empty object symbol inventory for " + pending[index].path)
@@ -96,7 +111,7 @@ final class LinkedObjectIndex {
             guard seen, index + 1 == pending.count else {
                 throw ImpactError("Missing object symbol inventory for " + pending[seen ? index + 1 : index].path)
             }
-            batch.additions[pending[index]] = symbols
+            try complete(through: listing.utf8.count)
             pending.removeAll(keepingCapacity: true)
             bytes = 0
         }

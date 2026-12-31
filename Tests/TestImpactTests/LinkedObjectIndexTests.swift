@@ -93,3 +93,38 @@ func linkedObjectIndexRefusesIncompleteBatches(listing: String) {
     #expect(sparse.functions.map(\.usesLoader) == [true, false])
     #expect(sparse.functions.map { $0.code.map(\.address) } == [[0x100, 0x104, 0x108], [0x100]])
 }
+
+@Test func linkedObjectIndexAuthenticatesMultilineSymbolsWithoutDroppingLoaderEvidence() throws {
+    let listings = [
+        "/a.o": "/a.o: external _entry\n",
+        "/b.o": "/b.o: non-external l_.str.130.load(\n    pairingID: value,\n    _dlopen\n)\n/b.o: (undefined) _dlsym\n",
+        "/c.o": "/c.o: external _exit\n",
+        "/d.o": "/d.o: non-external l_.str.44.report(\n  value\n)\n"
+    ]
+    let paths = listings.keys.sorted()
+    var queries: [[String]] = []
+    let index = LinkedObjectIndex { inputs, _ in
+        queries.append(inputs)
+        return inputs.compactMap { listings[$0] }.joined()
+    }
+    let batch = try index.read(paths, toolchain: "T", files: listings.mapValues { _ in "sealed" },
+                               at: FileManager.default.temporaryDirectory)
+    #expect(queries == [paths, ["/b.o"], ["/d.o"]])
+    for path in paths {
+        let text = try #require(listings[path])
+        var individual = LinkedObjectSymbols()
+        for line in text.components(separatedBy: "\n") { individual.append(line) }
+        #expect(batch.inventories[path] == individual)
+    }
+    #expect(batch.inventories["/b.o"]?.loaderReferences == ["    _dlopen", "/b.o: (undefined) _dlsym"])
+}
+
+@Test func linkedObjectIndexRejectsChangedMultilineInventory() {
+    let index = LinkedObjectIndex { inputs, _ in
+        inputs.count > 1 ? "/a.o: l_.str.42.start\n _dlopen\n/b.o: _b\n" : "/a.o: l_.str.42.start\n _safe\n"
+    }
+    #expect(throws: ImpactError.self) {
+        _ = try index.read(["/a.o", "/b.o"], toolchain: "T", files: ["/a.o": "1", "/b.o": "2"],
+                           at: FileManager.default.temporaryDirectory)
+    }
+}
