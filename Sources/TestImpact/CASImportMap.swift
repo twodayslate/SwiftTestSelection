@@ -54,7 +54,14 @@ struct CASImportMap: Codable, Hashable, Sendable {
         let tool: String
         let store: URL
 
-        init(_ map: CASImportMap) throws {
+        let profile: CompilerInputProfile?
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.tool.utf8.elementsEqual(rhs.tool.utf8) && lhs.store.path.utf8.elementsEqual(rhs.store.path.utf8)
+        }
+
+        init(_ map: CASImportMap, profile: CompilerInputProfile? = nil) throws {
+            self.profile = profile
             store = URL(fileURLWithPath: map.store)
             guard store.resolvingSymlinksInPath().path == map.store, FileManager.default.fileExists(atPath: map.store) else {
                 throw ImpactError("Missing or redirected compiler CAS")
@@ -67,46 +74,12 @@ struct CASImportMap: Codable, Hashable, Sendable {
         }
 
         func read(_ action: String, _ id: String) throws -> CommandOutput {
+            let started = profile == nil ? nil : ContinuousClock.now
+            defer { profile?.record(action, id: id, since: started) }
             guard CASImportMap.valid(id) else { throw ImpactError("Malformed LLVM CAS identifier") }
             let flags = action == "--validate-object" ? ["--check-hash"] : []
             let arguments = ["--cas=" + store.path, action] + flags + [id]
-            #if os(macOS)
-            // The reader has already resolved the toolchain's absolute llvm-cas.
-            // Avoid a directory and three temporary files per object. Drain binary
-            // output while running and keep stderr separate, even on success.
-            // No ID, object or mutable action-cache result is cached here.
-            guard let diagnostics = tmpfile() else { throw ImpactError("Cannot open compiler CAS diagnostics") }
-            defer { fclose(diagnostics) }
-            let errors = FileHandle(fileDescriptor: fileno(diagnostics), closeOnDealloc: false)
-            let process = Process(), output = Pipe()
-            process.executableURL = URL(fileURLWithPath: tool, isDirectory: false)
-            process.arguments = arguments
-            process.currentDirectoryURL = store
-            process.standardInput = FileHandle.nullDevice
-            process.standardOutput = output
-            process.standardError = errors
-            let done = DispatchSemaphore(value: 0)
-            process.terminationHandler = { _ in done.signal() }
-            try process.run()
-            let bytes: Data
-            do {
-                bytes = try output.fileHandleForReading.readToEnd() ?? Data()
-            } catch {
-                try? output.fileHandleForReading.close()
-                done.wait()
-                throw error
-            }
-            done.wait()
-            try errors.seek(toOffset: 0)
-            let result = CommandOutput(status: process.terminationStatus, stdout: bytes, stderr: try errors.readToEnd() ?? Data())
-            guard process.terminationReason == .exit, result.status == 0 else {
-                let detail = String(decoding: result.stderr + result.stdout, as: UTF8.self)
-                throw ImpactError("\(tool) \(action) failed (\(result.status)):\n\(detail.suffix(8000))")
-            }
-            return result
-            #else
-            return try CommandRunner.run(tool, arguments, at: store, waitForTerminationSignal: true)
-            #endif
+            return try CASReadCommand.run(tool, arguments, at: store)
         }
 
         func blob(_ id: String) throws -> Data {
@@ -141,13 +114,21 @@ struct CASImportMap: Codable, Hashable, Sendable {
             return (.init(result: result, digest: digest), String(first))
         }
 
+        /// A producer key and the output blob already read and checked while
+        /// collecting this inventory. Only authenticate() can construct it.
+        /// Importers still recheck all live mappings and object hashes.
+        struct OutputBatch: Sendable {
+            let reader: Reader
+            fileprivate let values: [String: CheckedOutput]
+        }
+
         /// Dedicated to one importer's lifetime. Never serialized, shared
         /// across stores or used by execution-time verification.
         struct PCMChecks {
             private var context: Reader?
             private var checked: [String: CheckedOutput] = [:]
 
-            mutating func verify(_ inputs: [(key: String, digest: String)], with reader: Reader) throws {
+            mutating func verify(_ inputs: [(key: String, digest: String)], with reader: Reader, initial: OutputBatch? = nil) throws {
                 guard reader.store.resolvingSymlinksInPath().path == reader.store.path,
                       FileManager.default.fileExists(atPath: reader.store.path) else {
                     throw ImpactError("Missing or redirected compiler CAS")
@@ -160,9 +141,12 @@ struct CASImportMap: Codable, Hashable, Sendable {
                     }
                     unique[key] = digest
                 }
+                let known = initial?.reader == reader ? initial?.values : nil
                 let previous = checked
                 let verified = try BoundedWork.map(unique.sorted { $0.key < $1.key }, workers: Reader.workers) { key, digest in
-                    (key, try reader.authenticate(key, digest: digest, previous: previous[key]))
+                    let prior = previous[key] ?? known?[key]
+                    if prior != nil { reader.profile?.record("recheck", id: key) }
+                    return (key, try reader.authenticate(key, digest: digest, previous: prior))
                 }
                 for (key, output) in verified { checked[key] = output }
             }
@@ -170,8 +154,9 @@ struct CASImportMap: Codable, Hashable, Sendable {
 
         /// The caller owns the results for exactly one evidence collection.
         /// Never drop a conflicting digest for a repeated action-cache key.
+        @discardableResult
         func authenticate(_ inputs: [(key: String, digest: String)],
-                          recording outputs: inout [String: CASImportEvidence.Output]) throws {
+                          recording outputs: inout [String: CASImportEvidence.Output]) throws -> OutputBatch {
             var pending: [String: String] = [:]
             for (key, digest) in inputs {
                 if let previous = outputs[key]?.digest ?? pending[key] {
@@ -181,9 +166,14 @@ struct CASImportMap: Codable, Hashable, Sendable {
                 }
             }
             let checked = try BoundedWork.map(pending.sorted { $0.key < $1.key }, workers: Self.workers) { key, digest in
-                (key, try authenticate(key, digest: digest).proof)
+                (key, try authenticate(key, digest: digest))
             }
-            for (key, proof) in checked { outputs[key] = proof }
+            var values: [String: CheckedOutput] = [:]
+            for (key, value) in checked {
+                outputs[key] = value.proof
+                values[key] = value
+            }
+            return OutputBatch(reader: self, values: values)
         }
     }
 }
@@ -200,17 +190,21 @@ struct CASImportEvidence: Codable, Equatable, Sendable {
 
     // One inventory can import the same PCM from many Swift modules. Only
     // successful producer reads are reusable, within this inventory alone.
-    mutating func recordIncludeTrees(for keys: Set<String>, read: @escaping @Sendable (String) throws -> String) throws {
+    mutating func recordIncludeTrees(for keys: Set<String>,
+                                     read: @escaping @Sendable (String) throws -> CachedClangInputs) throws -> [String: CachedClangInputs] {
         let missing = keys.filter { clangIncludeTrees?[$0] == nil }.sorted()
-        let trees = try BoundedWork.map(missing, workers: CASImportMap.Reader.workers) { key in
+        let decoded = try BoundedWork.map(missing, workers: CASImportMap.Reader.workers) { key in
             (key, try? read(key))
         }
-        for (key, tree) in trees {
-            if let tree {
+        var proofs: [String: CachedClangInputs] = [:]
+        for (key, producer) in decoded {
+            if let producer {
                 if clangIncludeTrees == nil { clangIncludeTrees = [:] }
-                clangIncludeTrees?[key] = tree
+                clangIncludeTrees?[key] = producer.tree
+                proofs[key] = producer
             }
         }
+        return proofs
     }
 }
 
@@ -229,7 +223,9 @@ extension HelperBindingBuildEvidence {
         try verifyClangInputs()
         guard let casEvidence else { return }
         guard let first = casEvidence.maps.values.first, !casEvidence.outputs.isEmpty else { throw ImpactError("Incomplete CAS inventory") }
-        let reader = try CASImportMap.Reader(first)
+        let profile = CompilerInputProfile.enabled()
+        defer { profile?.report("verification") }
+        let reader = try CASImportMap.Reader(first, profile: profile)
         let tool = URL(fileURLWithPath: reader.tool).resolvingSymlinksInPath()
         guard try ArtifactFiles.digest(tool) == inputFiles[tool.path] else { throw ImpactError("CAS tool changed") }
         let workers = CASImportMap.Reader.workers

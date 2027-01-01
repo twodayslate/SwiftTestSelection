@@ -924,6 +924,22 @@ fails verification. The progress log reports reused primaries and background
 time, which overlaps the build. The later capture consumption timer covers
 the remaining work.
 
+While retaining a build, the analyzer shares decoded Clang module producers
+and verified output identities within the same compiler cache and toolchain.
+Each invocation checks the live cache mapping, the on-disk bytes, and the
+referenced objects. Module inspection requires the entire inventory of paths
+and digests to match. Ambiguous Clang listings fall back to individual reads.
+Missing producer evidence cannot establish system-only inputs. Verification
+starts with a fresh reader and checks the sealed inputs again.
+
+Set `IMPACT_PROFILE_BINDINGS=1` to trace compiler input collection on stderr.
+For each action, `calls/unique@seconds` counts reads, distinct object IDs and
+cumulative worker time. Repeated checks include required live validations.
+Worker times overlap. Use the `retainedBindings` wall time for comparisons.
+The standalone [symbol index experiment](Scripts/SymbolIndexBenchmark.swift)
+compares Swift sets with a sorted memory-mapped table on the same queries.
+The script includes build instructions and never supplies selector inputs.
+
 Set `IMPACT_INDEX_CALL_AUDIT=1` for an experimental comparison of the fresh
 Xcode index's direct calls with SIL dependencies. It reports matching edges,
 unconfirmed index edges, and explicit compiler references that an index-first

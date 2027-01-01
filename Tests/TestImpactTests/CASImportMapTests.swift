@@ -6,18 +6,39 @@ import Testing
 @testable import TestImpact
 
 @Test func cachedPCMProducerReadsAreLocalToOneInventory() throws {
-    var evidence = CASImportEvidence()
-    try evidence.recordIncludeTrees(for: ["first"]) { _ in throw ImpactError("missing producer") }
-    #expect(evidence.clangIncludeTrees == nil)
-    try evidence.recordIncludeTrees(for: ["first", "second"]) { "tree-" + $0 }
-    try evidence.recordIncludeTrees(for: ["first", "second", "third"]) { key in
-        #expect(key == "third")
-        return "tree-" + key
+    @Sendable func producer(_ digit: String) throws -> CachedClangInputs {
+        let tree = "llvmcas://" + String(repeating: digit, count: 64)
+        let argv = ["-emit-pcm", "-direct-clang-cc1-module-build", "-clang-include-tree-root", tree, ""]
+        return try CachedClangInputs(commandLine: Data(argv.joined(separator: "\0").utf8))
     }
-    #expect(evidence.clangIncludeTrees == ["first": "tree-first", "second": "tree-second", "third": "tree-third"])
+    var evidence = CASImportEvidence()
+    let missing = try evidence.recordIncludeTrees(for: ["first"]) { _ in throw ImpactError("missing producer") }
+    #expect(missing.isEmpty)
+    #expect(evidence.clangIncludeTrees == nil)
+    let pair = try evidence.recordIncludeTrees(for: ["first", "second"]) { try producer($0 == "first" ? "1" : "2") }
+    #expect(pair.count == 2)
+    let added = try evidence.recordIncludeTrees(for: ["first", "second", "third"]) { key in
+        #expect(key == "third")
+        return try producer("3")
+    }
+    #expect(Set(added.keys) == ["third"])
+    let expected = try ["first": producer("1").tree, "second": producer("2").tree, "third": producer("3").tree]
+    #expect(evidence.clangIncludeTrees == expected)
     var fresh = CASImportEvidence()
-    try fresh.recordIncludeTrees(for: ["first"]) { "fresh-" + $0 }
-    #expect(fresh.clangIncludeTrees == ["first": "fresh-first"])
+    let replacement = try fresh.recordIncludeTrees(for: ["first"]) { _ in try producer("4") }
+    #expect(replacement["first"]?.tree != pair["first"]?.tree)
+    #expect(fresh.clangIncludeTrees?["first"] == replacement["first"]?.tree)
+}
+
+@Test func compilerInputProfileSeparatesRepeatedReadsWithoutExposingIDs() {
+    let profile = CompilerInputProfile()
+    for id in ["secret", "secret", "different"] { profile.record("query", id: id) }
+    profile.record("hit")
+    let summary = profile.summary("test")
+    #expect(summary.contains("query=3/2"))
+    #expect(summary.contains("hit=1"))
+    #expect(!summary.contains("secret"))
+    #expect(!summary.contains("different"))
 }
 
 #if os(macOS)
@@ -76,7 +97,9 @@ import Testing
     let producer = try CachedClangInputs(reader: reader, key: key)
     try producer.validateIdentity(name: "ReviewShim", map: path, imports: .init(entries))
     var blobs: [String: String] = [:]
-    let inputs = try producer.files(reader: reader, notes: [:], blobs: &blobs)
+    let both = try CachedClangInputs.files(["first": producer, "second": producer], reader: reader, notes: [:], blobs: &blobs)
+    let inputs = try #require(both["first"])
+    #expect(inputs == both["second"])
     let digest = try ArtifactFiles.digest(header)
     #expect(inputs.contains { URL(fileURLWithPath: $0.key).resolvingSymlinksInPath() == header.resolvingSymlinksInPath() && $0.value == digest })
     #expect(throws: ImpactError.self) {
@@ -197,6 +220,35 @@ func cachedPCMInputPathsDoNotActAsCompilerOptions(_ folder: String) throws {
     capture.casMaps["Example"] = cas
     let clang = XcodeResourceInputs.ClangImporter(derived: derived, systemInputs: maps)
     let (files, imports, evidence) = try HelperBindingBuildEvidence.compilerInputs(log: log, source: root, captured: capture, inspectClangImports: clang.record)
+    let expectedKeys = Set(entries.compactMap { $0["clangModuleCacheKey"] as? String })
+    #expect(!expectedKeys.isEmpty)
+    #expect(clang.sharedProducers == expectedKeys.count)
+    try clang.verifyInspectors()
+    let other = root.appendingPathComponent("OtherDerived")
+    let alternateStore = other.appendingPathComponent("CompilationCache.noindex/builtin")
+    try fm.createDirectory(at: alternateStore, withIntermediateDirectories: true)
+    let otherArgs = args.map { $0 == store.path ? alternateStore.path : $0 }
+    let otherMap = try #require(try CASImportMap(arguments: otherArgs, compiler: compiler, derived: other))
+    let alternate = try CASImportMap.Reader(otherMap)
+    let firstKey = try #require(expectedKeys.first)
+    let proof = try CachedClangInputs(reader: reader, key: firstKey)
+    var recordedOutputs: [String: CASImportEvidence.Output] = [:]
+    let firstDigest = try #require(evidence?.outputs[firstKey]?.digest)
+    let outputs = try reader.authenticate([(firstKey, firstDigest)], recording: &recordedOutputs)
+    let batch = CachedClangInputs.Batch(outputs: outputs, producers: [firstKey: proof])
+    var checks = CASImportMap.Reader.PCMChecks()
+    #expect(throws: ImpactError.self) { try checks.verify([(firstKey, "changed")], with: reader, initial: outputs) }
+    try checks.verify([(firstKey, firstDigest)], with: reader, initial: outputs)
+    #expect(throws: ImpactError.self) { try checks.verify([(firstKey, firstDigest)], with: alternate, initial: outputs) }
+    #expect(batch.producer(firstKey, for: reader)?.tree == proof.tree)
+    #expect(batch.producer(firstKey, for: alternate) == nil)
+    #expect(batch.producer("unknown", for: reader) == nil)
+    let missingProducer = XcodeResourceInputs.ClangImporter(derived: derived, systemInputs: maps)
+    let partial = CachedClangInputs.Batch(outputs: outputs, producers: [:])
+    let refused = missingProducer.record(compiler, args, entries, cas, partial)
+    #expect(refused.isEmpty)
+    #expect(!missingProducer.onlySystemInputs)
+    #expect(missingProducer.failure?.contains("Missing sealed Clang producer") == true)
     let verified = clang.onlySystemInputs
     #expect(verified, "\(clang.failure ?? "")")
     let liveInputs = try #require(evidence?.clangInputFiles)
@@ -236,6 +288,9 @@ func cachedPCMInputPathsDoNotActAsCompilerOptions(_ folder: String) throws {
     #expect(throws: ImpactError.self) { try altered.verifyCAS() }
     try fm.removeItem(at: store)
     #expect(throws: ImpactError.self) { try artifact.verifyCAS() }
+    try fm.createDirectory(at: store, withIntermediateDirectories: true)
+    var emptyChecks = CASImportMap.Reader.PCMChecks()
+    #expect(throws: ImpactError.self) { try emptyChecks.verify([(firstKey, firstDigest)], with: reader, initial: outputs) }
 }
 
 @Test func capturedCASImportMap() throws {
@@ -332,7 +387,7 @@ func cachedPCMInputPathsDoNotActAsCompilerOptions(_ folder: String) throws {
     let cachedLog = log + " -cache-compile-job -cas-path " + store.path
     #expect(throws: ImpactError.self) { try HelperBindingBuildEvidence.compilerInputs(log: log, source: root, captured: capture) }
     let (files, imports, evidence) = try HelperBindingBuildEvidence.compilerInputs(log: cachedLog, source: root, captured: capture,
-        inspectClangImports: { _, _, _, _ in sealed })
+        inspectClangImports: { _, _, _, _, _ in sealed })
     #expect(imports["Example"]?.contains("Swift") == true)
     let products = ["Example.xctestrun": "digest"]
     let binding = HelperBindingBuildEvidence(casEvidence: evidence, sourceInputs: "source", inputFiles: files,

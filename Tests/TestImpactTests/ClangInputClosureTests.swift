@@ -53,6 +53,13 @@ func relativePCMImportsUseExactSealedInventory(mixed: Bool) throws {
     let entries = [f.entry("A", a, aMap), f.entry("B", b, bMap)]
     let good = f.audit(entries)
     #expect(good.onlySystemInputs, "\(good.failure ?? "")")
+    let arguments = ["-module-name", "Consumer", "-sdk", f.sdk.path]
+    good.record(f.compiler.path, arguments, [entries[0]])
+    #expect(good.inspections.reused == 0)
+    good.record(f.compiler.path, arguments, entries)
+    #expect(good.onlySystemInputs, "\(good.failure ?? "")")
+    #expect(good.inspections.reused == 2)
+    try good.verifyInspectors()
     var proof = HeadOnlyBuildEvidence(buildLogDigest: "log", buildSettingsDigest: "settings", documentation: [], resourceInputs: [], hasOnlySystemClangInputs: good.onlySystemInputs)
     let restored = try JSONDecoder().decode(HeadOnlyBuildEvidence.self, from: JSONEncoder().encode(proof))
     #expect(restored.resourceValidationFailure(for: ["Helper.swift"]) == nil)
@@ -67,12 +74,17 @@ func relativePCMImportsUseExactSealedInventory(mixed: Bool) throws {
     try f.write(String(), duplicate)
     #expect(f.audit(entries + [f.entry("Other", duplicate, aMap)]).failure?.contains("Ambiguous PCM basename") == true)
     #expect(!f.audit([entries[0], f.entry("WrongName", b, bMap)]).onlySystemInputs)
+    let changedIdentity = f.audit(entries)
+    changedIdentity.record(f.compiler.path, arguments, [entries[0], f.entry("WrongName", b, bMap)])
+    #expect(changedIdentity.inspections.reused == 2)
+    #expect(!changedIdentity.onlySystemInputs)
     // A previously inspected importer must rerun Clang's serialized dependency
     // validation when any PCM in the invocation changes.
     try f.write("int replacement(void);", aMap.deletingLastPathComponent().appendingPathComponent("A.h"))
     try f.compile(name: "A", map: aMap, output: a)
-    good.record(f.compiler.path, ["-module-name", "Consumer", "-sdk", f.sdk.path], entries)
+    good.record(f.compiler.path, arguments, entries)
     #expect(!good.onlySystemInputs)
+    #expect(good.inspections.reused == 2)
     #expect(good.failure?.contains("A.pcm") == true)
     try FileManager.default.removeItem(at: a)
     try FileManager.default.createSymbolicLink(at: a, withDestinationURL: b)

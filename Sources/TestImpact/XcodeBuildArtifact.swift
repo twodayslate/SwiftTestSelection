@@ -43,7 +43,7 @@ public struct XcodeBuildArtifact: Codable, Sendable {
     public var helperFormattingBuild: HelperFormattingBuildEvidence? = nil
 
     mutating func captureBindingInputs(log: String, source: URL, sourceInputs: [String: String]? = nil,
-                                       captured: CapturedSIL?, inspectClangImports: ((String, [String], [[String: Any]], CASImportMap?) -> [String: String])? = nil) throws {
+                                       captured: CapturedSIL?, inspectClangImports: HelperBindingBuildEvidence.ClangInspection? = nil) throws {
         requiredCASMaps = captured?.requiredCASMaps
         macroLauncherFiles = captured?.macroLauncherFiles.isEmpty == false ? captured?.macroLauncherFiles : nil
         compilerPluginFiles = captured?.pluginBinaries.isEmpty == false ? captured?.pluginBinaries : nil

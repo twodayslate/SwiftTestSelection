@@ -84,6 +84,7 @@ enum RetainedXcodeBuild {
         let clang = XcodeResourceInputs.ClangImporter(derived: derived, source: source, log: log, packageSeal: capture?.packageClangInputs,
             systemInputs: capture?.systemClangInputs ?? [:], workers: workers)
         try graph.buildArtifact?.captureBindingInputs(log: log, source: source, captured: capture, inspectClangImports: clang.record)
+        try clang.verifyInspectors()
         finish("retainedBindings")
         if let evidence = graph.buildArtifact?.helperBindingBuild {
             graph.buildArtifact?.headOnlyBuildEvidence?.hasOnlySystemClangInputs = clang.onlySystemInputs

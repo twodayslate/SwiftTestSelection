@@ -64,6 +64,7 @@ public struct HeadOnlyBuildEvidence: Codable, Sendable {
             source: workspace.appendingPathComponent("source"), log: log)
         let (files, imports, cas) = try HelperBindingBuildEvidence.compilerInputs(log: log, source: workspace.appendingPathComponent("source"),
             inspectClangImports: clang.record)
+        try clang.verifyInspectors()
         return cas == binding.casEvidence && files == binding.inputFiles && imports == binding.importedModules ? clang.onlySystemInputs : nil
     }
 

@@ -8,12 +8,22 @@ extension XcodeResourceInputs {
         private let packages: PackageClangInputs?
         private let systemInputs: [String: String]
         private let workers: Int
+        private var producerContext: CASImportMap.Reader?
+        private(set) var sharedProducers = 0
         private var producers: [String: CachedClangInputs] = [:]
         private var pcmChecks = CASImportMap.Reader.PCMChecks()
         private var blobs: [String: String] = [:]
         private var checkedFiles: [String: String] = [:]
         private var cachedFiles: [String: [String: String]] = [:]
-        private var modules: [String: (inventory: String, info: ClangModuleInputs)] = [:]
+        private(set) var inspections = PCMInspections()
+        func verifyInspectors() throws {
+            try inspections.verifyInspectors()
+            if ProcessInfo.processInfo.environment["IMPACT_PROFILE_BINDINGS"] == "1" {
+                let summary = "PCM inspection: requested=\(inspections.requested) reused=\(inspections.reused) " +
+                    "batches=\(inspections.batches) isolated=\(inspections.isolated) sharedProducers=\(sharedProducers)\n"
+                FileHandle.standardError.write(Data(summary.utf8))
+            }
+        }
         private var resolvedHeaders: [String: String] = [:]
         private(set) var onlySystemInputs = true
         private(set) var failure: String?
@@ -31,7 +41,8 @@ extension XcodeResourceInputs {
         /// checks them again before publishing. Inventory lookup is local to this
         /// exact compiler invocation, including when a PCM was already inspected.
         @discardableResult
-        func record(_ compiler: String, _ arguments: [String], _ imports: [[String: Any]], _ cas: CASImportMap? = nil) -> [String: String] {
+        func record(_ compiler: String, _ arguments: [String], _ imports: [[String: Any]], _ cas: CASImportMap? = nil,
+                    _ batch: CachedClangInputs.Batch? = nil) -> [String: String] {
             guard onlySystemInputs else { return [:] }
             let module = arguments.firstIndex(of: "-module-name").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil } ?? "<unknown>"
             do {
@@ -60,17 +71,22 @@ extension XcodeResourceInputs {
                     cacheKeys[path] = entry["clangModuleCacheKey"] as? String
                     basenames[basename] = path
                 }
-                // Clang opens serialized relative imports from its working directory.
-                // Supply only exact entries from the authenticated import map; never
-                // search the checkout, module cache or a neighboring build directory.
-                let staging = FileManager.default.temporaryDirectory.appendingPathComponent("clang-inventory-" + UUID().uuidString)
-                try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
-                defer { try? FileManager.default.removeItem(at: staging) }
-                for (basename, path) in basenames { try FileManager.default.createSymbolicLink(atPath: staging.appendingPathComponent(basename).path, withDestinationPath: path) }
-                let reader = try cas.map { try CASImportMap.Reader($0) }
+                let reader = try cas.map { try CASImportMap.Reader($0, profile: batch?.outputs.reader.profile) }
+                if reader != producerContext {
+                    producerContext = reader
+                    producers.removeAll()
+                    cachedFiles.removeAll()
+                    blobs.removeAll()
+                    checkedFiles.removeAll()
+                    pcmChecks = .init()
+                }
+                let paths = identities.keys.sorted()
                 var seals: [String: String] = [:]
-                for path in identities.keys { seals[path] = try ArtifactFiles.digest(URL(fileURLWithPath: path)) }
-                let inventory = try XcodeGraphCache.key(seals)
+                for (path, digest) in try BoundedWork.map(paths, workers: workers, { path in
+                    (path, try ArtifactFiles.digest(URL(fileURLWithPath: path)))
+                }) {
+                    seals[path] = digest
+                }
                 // The same PCM may occur in many import maps. Authenticate
                 // each invocation's current action-cache mappings against its
                 // own on-disk inventory before consulting producer evidence.
@@ -79,44 +95,63 @@ extension XcodeResourceInputs {
                         guard let digest = seals[path] else { throw ImpactError("Missing PCM digest: " + path) }
                         return (key, digest)
                     }
-                    try pcmChecks.verify(cached, with: reader)
-                    let needed = Set(cacheKeys.values).filter { producers[$0] == nil }.sorted()
+                    let verifyStart = reader.profile == nil ? nil : ContinuousClock.now
+                    try pcmChecks.verify(cached, with: reader, initial: batch?.outputs)
+                    reader.profile?.record("pcmCheck", since: verifyStart)
+                    let keys = Set(cacheKeys.values)
+                    for key in keys where producers[key] == nil {
+                        if let decoded = batch?.producer(key, for: reader) {
+                            producers[key] = decoded
+                            sharedProducers += 1
+                        }
+                    }
+                    let needed = keys.filter { producers[$0] == nil }.sorted()
+                    // Only direct imports without a seal may decode their own
+                    // producer. A missing entry in a supplied batch is a refusal.
+                    guard batch == nil || needed.isEmpty else {
+                        throw ImpactError("Missing sealed Clang producer evidence")
+                    }
                     let proofs = try BoundedWork.map(needed, workers: CASImportMap.Reader.workers) { key in
                         (key, try CachedClangInputs(reader: reader, key: key))
                     }
                     for (key, proof) in proofs { producers[key] = proof }
                 }
                 let importedPCMs = CachedClangInputs.Imports(imports)
-                // Inspect independent PCMs against this invocation's single
-                // read-only import inventory. The staging directory and all
-                // authenticated links remain alive until every worker exits.
-                let paths = identities.keys.sorted()
-                let pending = paths.filter { modules[$0]?.inventory != inventory }
-                let inspector = URL(fileURLWithPath: compiler).deletingLastPathComponent().appendingPathComponent("clang").path
-                let inspected = try BoundedWork.map(pending, workers: workers) { path in
-                    let output = try CommandRunner.run(inspector, ["-module-file-info", "-x", "pcm", path],
-                        at: staging, allowFailure: true, waitForTerminationSignal: true)
-                    guard output.status == 0 else {
-                        throw ImpactError("PCM \(path): " + String(decoding: output.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+                let profile = reader?.profile
+                let inspectionStart = profile == nil ? nil : ContinuousClock.now
+                let modules = try inspections.read(compiler: compiler, inventory: seals, workers: workers)
+                profile?.record("moduleInfo", since: inspectionStart)
+                // Authenticate the producer's module and every import in this
+                // invocation before asking the toolchain to decode its tree.
+                var pending: [String: CachedClangInputs] = [:]
+                for path in paths {
+                    guard let key = cacheKeys[path] else { continue }
+                    guard reader != nil, let proof = producers[key], let identity = identities[path],
+                          let info = modules[path], info.name == identity.name else {
+                        throw ImpactError("Missing or mismatched sealed CAS evidence for PCM: " + path)
                     }
-                    return (path, try ClangModuleInputs.parse(output.text, path: path))
+                    try proof.validateIdentity(name: identity.name, map: identity.map, imports: importedPCMs)
+                    guard info.map.isEmpty || info.map == identity.map else { throw ImpactError("PCM module/map identity mismatch: " + path) }
+                    let mapPath = URL(fileURLWithPath: identity.map).resolvingSymlinksInPath().path
+                    let digest = try ArtifactFiles.digest(URL(fileURLWithPath: identity.map))
+                    guard systemInputs[mapPath] == digest || packages?.evidence.files[mapPath] == digest else { throw ImpactError("Missing sealed PCM module map bytes: " + identity.map) }
+                    seals[mapPath] = digest
+                    if cachedFiles[key] == nil { pending[key] = proof }
                 }
-                for (path, info) in inspected { modules[path] = (inventory, info) }
+                if let reader, !pending.isEmpty {
+                    let start = profile == nil ? nil : ContinuousClock.now
+                    let notes = systemInputs.merging(packages?.evidence.files ?? [:]) { saved, _ in saved }
+                    let inputs = try CachedClangInputs.files(pending, reader: reader, notes: notes, blobs: &blobs)
+                    cachedFiles.merge(inputs) { saved, _ in saved }
+                    profile?.record("includeFiles", since: start)
+                }
                 var headers = Set<String>()
                 for path in paths {
-                    guard let info = modules[path]?.info, let identity = identities[path], info.name == identity.name else { throw ImpactError("PCM module identity mismatch: " + path) }
+                    guard let info = modules[path], let identity = identities[path], info.name == identity.name else { throw ImpactError("PCM module identity mismatch: " + path) }
                     var inputs = info.headers
                     if let key = cacheKeys[path] {
-                        guard let active = reader, let proof = producers[key] else { throw ImpactError("Missing sealed CAS evidence for PCM: " + path) }
-                        try proof.validateIdentity(name: identity.name, map: identity.map, imports: importedPCMs)
-                        guard info.map.isEmpty || info.map == identity.map else { throw ImpactError("PCM module/map identity mismatch: " + path) }
-                        if cachedFiles[key] == nil { cachedFiles[key] = try proof.files(reader: active, notes: systemInputs.merging(packages?.evidence.files ?? [:]) { saved, _ in saved }, blobs: &blobs) }
                         guard let complete = cachedFiles[key] else { throw ImpactError("Missing cached PCM input coverage: " + path) }
                         guard Self.covers(info.headers, in: complete) else { throw ImpactError("Incomplete cached PCM input coverage: " + path) }
-                        let mapPath = URL(fileURLWithPath: identity.map).resolvingSymlinksInPath().path
-                        let digest = try ArtifactFiles.digest(URL(fileURLWithPath: identity.map))
-                        guard systemInputs[mapPath] == digest || packages?.evidence.files[mapPath] == digest else { throw ImpactError("Missing sealed PCM module map bytes: " + identity.map) }
-                        seals[mapPath] = digest
                         for (header, digest) in complete {
                             if checkedFiles[header] != digest {
                                 guard try ArtifactFiles.digest(URL(fileURLWithPath: header)) == digest else { throw ImpactError("Substituted cached PCM input: " + header) }
@@ -197,7 +232,10 @@ extension XcodeResourceInputs {
             // different bytes when this archived module was compiled.
             let original = path.hasPrefix(roots.compilerDeveloper + "/")
                 ? roots.developer + path.dropFirst(roots.compilerDeveloper.count) : path
-            return roots.containsTraversal(original) && roots.contains(resolved)
+            // Most SDK paths have no parent references. Avoid splitting every
+            // component again, while keeping the POSIX walk for all traversals.
+            guard roots.contains(resolved) else { return false }
+            return original.contains("..") ? roots.containsTraversal(original) : roots.contains(original)
         }
 
         private var wrapper: URL { derived.deletingLastPathComponent().appendingPathComponent("SILCapture/wrapper") }
@@ -214,38 +252,5 @@ extension XcodeResourceInputs {
             defer { free(physical) }
             return [wrapper.path + "/lib/", String(cString: physical) + "/lib/"]
         }()
-    }
-
-    private struct ClangModuleInputs {
-        var name = ""
-        var map = ""
-        var headers = Set<String>()
-        var imports: [(String, String)] = []
-
-        static func parse(_ text: String, path: String) throws -> Self {
-            var result = Self(), overlays = false, heading = false
-            for line in text.components(separatedBy: "\n") {
-                if overlays && line.hasPrefix("      ") { throw ImpactError("PCM \(path): unverified VFS overlay \(line)") }
-                if line.hasPrefix("Information for module file '") {
-                    guard !heading, line == "Information for module file '\(path)':" else { throw ImpactError("PCM heading mismatch: " + path) }
-                    heading = true
-                } else if line.hasPrefix("  Module name: ") { result.name = String(line.dropFirst("  Module name: ".count)) }
-                else if line.hasPrefix("  Module map file: ") { result.map = String(line.dropFirst("  Module map file: ".count)) }
-                else if line.hasPrefix("  Input file: ") {
-                    var input = String(line.dropFirst("  Input file: ".count))
-                    if input.hasSuffix(" [System]") { input.removeLast(" [System]".count) }
-                    guard input.hasPrefix("/") else { throw ImpactError("PCM \(path): relative input \(input)") }
-                    result.headers.insert(input)
-                } else if line.hasPrefix("  Imports module '") {
-                    guard let split = line.range(of: "': ") else { throw ImpactError("Malformed PCM import: " + line) }
-                    result.imports.append((String(line.dropFirst("  Imports module '".count).prefix(upTo: split.lowerBound)), String(line[split.upperBound...])))
-                }
-                if line == "    VFS overlay files:" { overlays = true }
-            }
-            guard heading, overlays, !result.name.isEmpty, !result.headers.isEmpty else {
-                throw ImpactError("Incomplete PCM input coverage or overlay inventory: " + path)
-            }
-            return result
-        }
     }
 }
