@@ -121,9 +121,24 @@ final class XcodeGraphCache {
         #endif
     }
 
+    #if canImport(CryptoKit)
+    /// Millions of byte-level format calls otherwise dominate the small-file
+    /// inventories. Keep the encoded SHA-256 identical for existing archives.
+    static func hex(_ hash: SHA256.Digest) -> String {
+        let digits = Array("0123456789abcdef".utf8)
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(SHA256.Digest.byteCount * 2)
+        for byte in hash {
+            bytes.append(digits[Int(byte >> 4)])
+            bytes.append(digits[Int(byte & 15)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+    #endif
+
     static func digest(_ data: Data) -> String {
         #if canImport(CryptoKit)
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return hex(SHA256.hash(data: data))
         #else
         preconditionFailure("Xcode caching requires CryptoKit")
         #endif
@@ -386,7 +401,7 @@ extension XcodeAnalysis {
             guard !decoded.isEmpty else { throw ImpactError("Cannot cache empty build settings.") }
             let normalized = try XcodeGraphCache.normalizedSettings(settings, workspace: workspace, aliases: keepBuild ? retained.map { [$0] } ?? [] : [])
             var identity = context
-            identity["schema"] = "xcode-analysis-cache-1/graph-15-generic-dispatch-11-inline-5-helper-contract-12-testing-records-44"
+            identity["schema"] = "xcode-analysis-cache-1/graph-15-generic-dispatch-11-inline-5-helper-contract-12-testing-records-62"
             identity["sourceParserVersion"] = String(SwiftSourceSnapshot.currentParserVersion)
             identity["repository"] = XcodeGraphCache.digest(Data(repository.utf8))
             identity["revision"] = revision
@@ -397,6 +412,7 @@ extension XcodeAnalysis {
             identity["settings"] = XcodeGraphCache.digest(normalized)
             identity["externalInputs"] = configuration.context
             identity["buildTimeSIL"] = captureMode?.identity ?? "replay"
+            identity["macroBootstrap"] = captureMode?.bootstrapIdentity ?? "none"
             var missReason = "No compatible cache entry"
             let found = reuseAnalysis ? try timed("graphLoad", revision: revision) { try cache.load(identity, onMiss: { missReason = $0 }) } : nil
             events.append(.init(phase: "cache", revision: revision, seconds: 0, detail: !reuseAnalysis ? "disabled: fresh extraction without cache lookup or publication" : found == nil ? "miss: " + missReason : "hit: no build, enumeration or extraction"))
@@ -437,7 +453,7 @@ extension XcodeAnalysis {
             var measured = self
             measured.measurement = { phase, seconds in
                 events.append(.init(phase: phase, revision: revision, seconds: seconds, detail: "fresh analysis",
-                    parentPhase: ["captureConsumption", "compilerReplay", "silParsing"].contains(phase) ? "extraction" : nil))
+                    parentPhase: ["linkedTestingRecords", "captureConsumption", "compilerReplay", "silParsing"].contains(phase) ? "extraction" : nil))
             }
             var result: XcodeTestGraph
             // A rebuilt product can load a different image even when its Swift source inventory matches.
@@ -473,6 +489,9 @@ extension XcodeAnalysis {
                 try captured?.validateFiles()
                 if reuseAnalysis { try timed("graphPublish", revision: revision) { try cache.store(result, identity: identity) } }
             }
+            // A cache hit, partial coverage or a module fallback can leave
+            // unused summaries. Never carry them into retained publication.
+            captured?.summaries = nil
             try extractionCancellation.check()
             try captured?.validateFiles()
             if headOnly {
@@ -501,7 +520,8 @@ extension XcodeAnalysis {
                 retainedGraphPath = try timed("retainBuild", revision: revision) {
                     try RetainedXcodeBuild.publish(graph: &result, revision: revision, context: context,
                         toolchain: toolchain, workspace: workspace, settings: settings,
-                        inputIdentity: identity, headOnlyEvidence: headOnlyEvidence, changedMacroPaths: Set(changes.map(\.path)))
+                        inputIdentity: identity, headOnlyEvidence: headOnlyEvidence, changedMacroPaths: Set(changes.map(\.path)),
+                        workers: options.extractionWorkers, measurement: { events.append($0) })
                 }.path
             }
             graphSucceeded = true
@@ -546,7 +566,8 @@ extension XcodeAnalysis {
             retainedGraphPath = try timed("retainBuild", revision: comparison.head!) {
                 try RetainedXcodeBuild.publish(graph: &current, revision: comparison.head!, context: context,
                     toolchain: toolchain, workspace: pendingCapture.workspace, settings: pendingCapture.settings,
-                    inputIdentity: pendingCapture.identity, capture: pendingCapture.capture, headOnlyEvidence: headOnlyEvidence, changedMacroPaths: Set(changes.map(\.path)))
+                    inputIdentity: pendingCapture.identity, capture: pendingCapture.capture, headOnlyEvidence: headOnlyEvidence,
+                    changedMacroPaths: Set(changes.map(\.path)), workers: options.extractionWorkers, measurement: { events.append($0) })
             }.path
         }
         let sourceCache = try headOnly ? XcodeBaseSourceCache(root: root, base: comparison.base) : nil

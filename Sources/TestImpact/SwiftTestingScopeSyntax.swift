@@ -78,15 +78,61 @@ enum SwiftTestingScopeSyntax {
             }
             \(cleanup)
         }
-        """)
+        """, allowingCaseProvider: true)
     }
 
-    static func requireStruct(_ name: String, in tree: SourceFileSyntax, matching pattern: String) throws {
+    static func requireStruct(_ name: String, in tree: SourceFileSyntax, matching pattern: String,
+                              allowingCaseProvider: Bool = false) throws {
         let matches = tree.statements.compactMap { $0.item.as(StructDeclSyntax.self) }.filter { $0.name.text == name }
-        guard matches.count == 1, let expected = Parser.parse(source: pattern).statements.first?.item,
-              !expected.hasError, same(Syntax(matches[0]), Syntax(expected)) else {
+        guard matches.count == 1, var declaration = matches.first,
+              let expected = Parser.parse(source: pattern).statements.first?.item, !expected.hasError else {
             throw ImpactError("Unverified resource creation, continuation or cleanup in " + name)
         }
+        var caseOnlyProvider = false
+        if allowingCaseProvider {
+            let providers = declaration.memberBlock.members.filter {
+                $0.decl.as(FunctionDeclSyntax.self)?.name.text == "scopeProvider"
+            }
+            if !providers.isEmpty {
+                guard providers.count == 1, let provider = providers.first?.decl,
+                      ["testCase == nil ? nil : self", "guard testCase != nil else { return nil }; return self"]
+                        .contains(where: { body in
+                            let source = "func scopeProvider(for test: Test, testCase: Test.Case?) -> Self? { " + body + " }"
+                            guard let reviewed = Parser.parse(source: source).statements.first?.item else { return false }
+                            return same(Syntax(provider), Syntax(reviewed))
+                        }) else {
+                    throw ImpactError("Unverified per-case scopeProvider in " + name)
+                }
+                // Only remove the complete reviewed member. Extra overloads,
+                // attributes and helpers must still fail the enclosing contract.
+                declaration.memberBlock.members = declaration.memberBlock.members.filter {
+                    $0.decl.as(FunctionDeclSyntax.self)?.name.text != "scopeProvider"
+                }
+                caseOnlyProvider = true
+            }
+        }
+        if same(Syntax(declaration), Syntax(expected)) { return }
+        // A proven identity provider never installs the callback for discovery,
+        // so the callback's otherwise mandatory discovery guard is redundant.
+        // Remove only the exact guard from the reviewed template, never from
+        // the supplied source. Default providers still require the guard.
+        if caseOnlyProvider, var caseOnly = expected.as(StructDeclSyntax.self),
+           let guardStatement = Parser.parse(source:
+                "guard testCase != nil else { return try await run() }").statements.first {
+            caseOnly.memberBlock.members = MemberBlockItemListSyntax(caseOnly.memberBlock.members.map { member in
+                var result = member
+                if var function = member.decl.as(FunctionDeclSyntax.self),
+                   function.name.text == "provideScope", var body = function.body,
+                   let first = body.statements.first, same(Syntax(first), Syntax(guardStatement)) {
+                    body.statements = CodeBlockItemListSyntax(body.statements.dropFirst())
+                    function.body = body
+                    result.decl = DeclSyntax(function)
+                }
+                return result
+            })
+            if same(Syntax(declaration), Syntax(caseOnly)) { return }
+        }
+        throw ImpactError("Unverified resource creation, continuation or cleanup in " + name)
     }
 
     /// Only borrow the concrete handle for synchronous, nonescaping calls.

@@ -22,9 +22,11 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
             productsDigest == (try? XcodeGraphCache.key(artifact.products))
     }
 
+    typealias ClangInspection = (String, [String], [[String: Any]], CASImportMap?, CachedClangInputs.Batch?) -> [String: String]
+
     static func capture(log: String, source: URL, sourceInputs: [String: String], artifact: XcodeBuildArtifact,
                         captured: CapturedSIL? = nil,
-                        inspectClangImports: ((String, [String], [[String: Any]], CASImportMap?) -> [String: String])? = nil) throws -> Self {
+                        inspectClangImports: ClangInspection? = nil) throws -> Self {
         try collect(log: log, source: source, sourceInputs: sourceInputs, artifact: artifact, captured: captured,
                     casOnly: false, inspectClangImports: inspectClangImports)
     }
@@ -55,7 +57,7 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
 
     private static func collect(log: String, source: URL, sourceInputs: [String: String], artifact: XcodeBuildArtifact,
                                 captured: CapturedSIL?, casOnly: Bool,
-                                inspectClangImports: ((String, [String], [[String: Any]], CASImportMap?) -> [String: String])?) throws -> Self {
+                                inspectClangImports: ClangInspection?) throws -> Self {
         guard XcodeGraphCache.digest(Data(log.utf8)) == artifact.buildLogDigest else {
             throw ImpactError("Binding-review compiler log does not match the captured artifact")
         }
@@ -74,19 +76,28 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
     /// dependency scan. Fresh extraction validates these independently of reuse.
     static func compilerInputs(log: String, source: URL,
                                captured: CapturedSIL? = nil,
-                               inspectClangImports: ((String, [String], [[String: Any]], CASImportMap?) -> [String: String])? = nil) throws -> ([String: String], [String: [String]], CASImportEvidence?) {
+                               inspectClangImports: ClangInspection? = nil) throws -> ([String: String], [String: [String]], CASImportEvidence?) {
         try readInputs(log: log, source: source, captured: captured, casOnly: false, inspectClangImports: inspectClangImports)
     }
 
     private static func readInputs(log: String, source: URL, captured: CapturedSIL?, casOnly: Bool,
-                                   inspectClangImports: ((String, [String], [[String: Any]], CASImportMap?) -> [String: String])?) throws -> ([String: String], [String: [String]], CASImportEvidence?) {
+                                   inspectClangImports: ClangInspection?) throws -> ([String: String], [String: [String]], CASImportEvidence?) {
         if let captured, !captured.incompleteCASModules.isEmpty {
             // Never substitute a neighboring disk map for a partial CAS job.
             throw ImpactError("Incomplete CAS module coverage for " + captured.incompleteCASModules.sorted().joined(separator: ", "))
         }
+        let profile = CompilerInputProfile.enabled()
+        defer { profile?.report(casOnly ? "seal" : inspectClangImports == nil ? "inventory" : "bindings") }
         var cas = CASImportEvidence()
         var reader: CASImportMap.Reader?
         var files: [String: String] = [:], imported: [String: [String]] = [:], invocations: [String: [String]] = [:]
+        // The log retains original plugin operands. Also bind the sealed
+        // bootstrap used for execution, without changing macro ownership.
+        files = captured?.macroLauncherFiles ?? [:]
+        for (path, hash) in captured?.pluginBinaries ?? [:] {
+            if let prior = files[path], prior != hash { throw ImpactError("Macro plugin input disagreement: " + path) }
+            files[path] = hash
+        }
         func record(_ file: URL) throws {
             let path = file.standardizedFileURL.resolvingSymlinksInPath().path
             if files[path] == nil { files[path] = try ArtifactFiles.digest(URL(fileURLWithPath: path)) }
@@ -118,7 +129,7 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
             // even at the initial snapshot. Preserve forwarded/joined forms.
             let inputFlags = XcodeResourceInputs.swiftHeaderInputs.union(["-vfsoverlay", "-ivfsoverlay",
                 "-fmodule-map-file", "-explicit-swift-module-map-file"])
-            let pluginFlags = ["-load-plugin-executable", "-load-plugin-library", "-external-plugin-path", "-plugin-path"]
+            let pluginFlags = ["-load-plugin-executable", "-load-plugin-library", "-load-resolved-plugin", "-external-plugin-path", "-plugin-path"]
             for index in operands.indices {
                 let parts = operands[index].split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
                 guard let flag = parts.first, pluginFlags.contains(flag) else { continue }
@@ -130,8 +141,16 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
                     guard path == pluginRoot || path.hasPrefix(pluginRoot + "/") else {
                         throw ImpactError("Module \(module): unbounded custom plugin search path: \(operand)")
                     }
-                } else if flag == "-load-plugin-executable", let captured, let macro = captured.macroInputs {
-                    let (binary, hash) = try macro.authenticate(executable: operand, consumer: module, inputDirectory: inputDirectory, capture: captured)
+                } else if ["-load-plugin-executable", "-load-resolved-plugin"].contains(flag), let captured, let macro = captured.macroInputs {
+                    let executable: String
+                    if flag == "-load-resolved-plugin" {
+                        let parts = operand.split(separator: "#", omittingEmptySubsequences: false)
+                        guard parts.count == 3, parts[0].isEmpty, !parts[1].isEmpty, !parts[2].isEmpty else {
+                            throw ImpactError("Module \(module): unsupported resolved macro library/server boundary")
+                        }
+                        executable = String(parts[1]) + "#" + String(parts[2])
+                    } else { executable = operand }
+                    let (binary, hash) = try macro.authenticate(executable: executable, consumer: module, inputDirectory: inputDirectory, capture: captured)
                     for (path, hash) in macro.files {
                         if let existing = files[path], existing != hash { throw ImpactError("Macro plugin input disagreement: \(path)") }
                         files[path] = hash
@@ -199,7 +218,7 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
             let casMap = captured?.casMaps[module]
             if let casMap {
                 guard maps.isEmpty, casMap.matchesDriver(operands) else { throw ImpactError("Conflicting compiler or explicit maps for " + module) }
-                if reader == nil { reader = try CASImportMap.Reader(casMap) }
+                if reader == nil { reader = try CASImportMap.Reader(casMap, profile: profile) }
                 guard let active = reader, active.store.path == casMap.store else { throw ImpactError("Conflicting CAS stores") }
                 try record(URL(fileURLWithPath: active.tool))
                 data = try active.blob(casMap.id)
@@ -218,6 +237,7 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
             var fields: Set<String> = ["moduleName", "modulePath", "isFramework", "clangModulePath", "clangModuleMapPath", "isBridgingHeaderDependency"]
             if casMap != nil { fields.formUnion(["moduleCacheKey", "clangModuleCacheKey"]) }
             var names = Set<String>(), clangOutputs = Set<String>()
+            var cachedOutputs: [(key: String, digest: String)] = [], clangKeys = Set<String>()
             for entry in entries {
                 guard Set(entry.keys).isSubset(of: fields),
                       let name = entry["moduleName"] as? String, !name.isEmpty,
@@ -235,15 +255,9 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
                     }
                     let file = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
                     try record(file)
-                    guard let digest = files[file.path], let result = try reader?.authenticate(key, digest: digest) else {
-                        throw ImpactError("Missing cached compiler input for " + name)
-                    }
-                    cas.outputs[key] = .init(result: result, digest: digest)
-                    if !swift { clangOutputs.insert(file.path) }
-                    if !swift, let reader, let proof = try? CachedClangInputs(reader: reader, key: key) {
-                        if cas.clangIncludeTrees == nil { cas.clangIncludeTrees = [:] }
-                        cas.clangIncludeTrees?[key] = proof.tree
-                    }
+                    guard let digest = files[file.path] else { throw ImpactError("Missing cached compiler input for " + name) }
+                    cachedOutputs.append((key, digest))
+                    if !swift { clangOutputs.insert(file.path); clangKeys.insert(key) }
                 }
                 for key in ["modulePath", "clangModulePath", "clangModuleMapPath"] {
                     if let value = entry[key] {
@@ -252,8 +266,24 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
                     }
                 }
             }
-            for (rawPath, digest) in inspectClangImports?(compiler, args, entries, casMap) ?? [:] {
-                let path = URL(fileURLWithPath: rawPath).standardizedFileURL.resolvingSymlinksInPath().path
+            var batch: CachedClangInputs.Batch?
+            if casMap != nil {
+                guard let reader else { throw ImpactError("Missing captured CAS reader for " + module) }
+                let outputs = try reader.authenticate(cachedOutputs, recording: &cas.outputs)
+                // One authenticated producer command per key in this seal.
+                // A refusal must never become an empty input inventory.
+                let producers = try cas.recordIncludeTrees(for: clangKeys) { key in
+                    try CachedClangInputs(reader: reader, key: key)
+                }
+                batch = .init(outputs: outputs, producers: producers)
+            }
+            let started = profile == nil ? nil : ContinuousClock.now
+            let clangInputs = inspectClangImports?(compiler, args, entries, casMap, batch) ?? [:]
+            if inspectClangImports != nil { profile?.record("clang", since: started) }
+            let resolved = try BoundedWork.map(Array(clangInputs), workers: captured?.verificationWorkers ?? 1) { rawPath, digest in
+                (URL(fileURLWithPath: rawPath).standardizedFileURL.resolvingSymlinksInPath().path, digest)
+            }
+            for (path, digest) in resolved {
                 if let prior = files[path], prior != digest { throw ImpactError("Clang input changed: " + path) }
                 files[path] = digest
                 // PCM outputs remain in the capture-time byte seal above and
@@ -269,7 +299,7 @@ public struct HelperBindingBuildEvidence: Codable, Sendable {
         guard !imported.isEmpty else { throw ImpactError("No captured import inventories") }
         // Ensure the captured map and module bytes remained stable throughout
         // evidence extraction; missing files never become an empty proof.
-        for (path, digest) in files {
+        _ = try BoundedWork.map(Array(files), workers: captured?.verificationWorkers ?? 1) { path, digest in
             let current = digest.hasPrefix("symlink:")
                 ? "symlink:" + (try FileManager.default.destinationOfSymbolicLink(atPath: path))
                 : try ArtifactFiles.digest(URL(fileURLWithPath: path))

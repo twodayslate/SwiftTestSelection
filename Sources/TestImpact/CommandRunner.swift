@@ -15,12 +15,13 @@ struct CommandOutput {
     var text: String { String(decoding: stdout, as: UTF8.self) }
 }
 
-/// Uses argument arrays and file-backed streams: no shell expansion and no pipe
-/// deadlocks when the compiler produces more than a pipe buffer of diagnostics.
+/// Uses argument arrays and file-backed diagnostics. A verbose listing can
+/// opt into a single pipe drained synchronously before waiting for exit.
 enum CommandRunner {
     static func run(
         _ executable: String, _ arguments: [String], at directory: URL,
-        input: Data? = nil, allowFailure: Bool = false, combinedLog: URL? = nil, waitForTerminationSignal: Bool = false
+        input: Data? = nil, allowFailure: Bool = false, combinedLog: URL? = nil, waitForTerminationSignal: Bool = false,
+        streamOutput: Bool = false
     ) throws -> CommandOutput {
         let fm = FileManager.default
         let temporary = fm.temporaryDirectory.appendingPathComponent("swift-test-impact-process-\(UUID().uuidString)")
@@ -41,15 +42,40 @@ enum CommandRunner {
         defer { try? out.close(); if combinedLog == nil { try? err.close() }; try? stdin.close() }
 
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = [executable] + arguments
+        // CAS verification can launch thousands of short commands. A
+        // resolved executable needs no second exec through env. Keep env
+        // for PATH searches and its existing handling of missing tools.
+        // Preserve the original spelling, including executable symlinks.
+        if waitForTerminationSignal, executable.hasPrefix("/"), !executable.contains("="),
+           fm.isExecutableFile(atPath: executable),
+           (executable as NSString).standardizingPath.utf8.elementsEqual(executable.utf8) {
+            process.executableURL = URL(fileURLWithPath: executable, isDirectory: false)
+            process.arguments = arguments
+        } else {
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.arguments = [executable] + arguments
+        }
         process.currentDirectoryURL = directory
-        process.standardOutput = out
+        // llvm-objdump writes each instruction in many small unbuffered
+        // writes. Coalesce them in memory instead of writing to disk and
+        // reading the entire file back. Never split a caller-owned log.
+        let pipe = streamOutput && combinedLog == nil ? Pipe() : nil
+        if let pipe { process.standardOutput = pipe }
+        else { process.standardOutput = out }
         process.standardError = err
         process.standardInput = stdin
         // Hundreds of short-lived CAS reads otherwise each pay the main
-        // run loop polling interval. Both outputs are file backed.
-        if waitForTerminationSignal {
+        // run loop polling interval. Both outputs are file backed for CAS.
+        var streamed: Data?
+        if let pipe {
+            try process.run()
+            let reader = pipe.fileHandleForReading
+            defer {
+                try? reader.close()
+                process.waitUntilExit()
+            }
+            streamed = try reader.readToEnd() ?? Data()
+        } else if waitForTerminationSignal {
             let completed = DispatchSemaphore(value: 0)
             process.terminationHandler = { _ in completed.signal() }
             try process.run()
@@ -59,7 +85,7 @@ enum CommandRunner {
             process.waitUntilExit()
         }
         let result = CommandOutput(
-            status: process.terminationStatus, stdout: try Data(contentsOf: outURL), stderr: combinedLog == nil ? try Data(contentsOf: errURL) : Data()
+            status: process.terminationStatus, stdout: try streamed ?? Data(contentsOf: outURL), stderr: combinedLog == nil ? try Data(contentsOf: errURL) : Data()
         )
         if result.status != 0 && !allowFailure {
             let diagnostics = String(decoding: result.stderr + result.stdout, as: UTF8.self)

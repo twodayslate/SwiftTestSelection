@@ -7,11 +7,18 @@ import Foundation
 /// overload resolution. Include the code that Testing moves into closures.
 struct SwiftTestingScopeBindings {
     let graph: DependencyGraph
+    struct Provider: Equatable {
+        fileprivate let module: String
+        fileprivate let trait: String
+        fileprivate let caseOnly: Bool
+    }
 
-    /// A bounded provider can simply return nil. Require the actual provider
-    /// witness for this trait to call the SuiteTrait default so the per-case
-    /// callback cannot be bypassed by an extension in another file.
-    func provider(for trait: String, in module: String, witnesses: [String: Bool]) throws {
+    /// A bounded provider can simply return nil. Require either the SDK default
+    /// or a compiler-proven identity provider which installs this exact instance
+    /// for cases and returns nil for suite discovery. Check the actual witness;
+    /// a same-named declaration or a pure provider alone is insufficient.
+    @discardableResult
+    func provider(for trait: String, in module: String, witnesses: [String: Bool]) throws -> Provider {
         let name = "protocol witness for Trait.scopeProvider(for:testCase:) in conformance " + trait
         let providers = witnesses.compactMap { id, scope -> FunctionNode? in
             guard !scope, let node = graph.functions[id], node.module == module, node.name == name else { return nil }
@@ -19,10 +26,33 @@ struct SwiftTestingScopeBindings {
         }
         let sdk = SwiftTestingRuntimeProof.suiteScopeProvider
         guard providers.count == 1, let provider = providers.first,
-              provider.compilerReferences == [sdk], provider.dependencies == [sdk],
               SwiftTestingRuntimeProof.bounded([provider.id], in: graph) else {
             throw ImpactError("Unverified per-case scopeProvider for " + module + "." + trait)
         }
+        if provider.compilerReferences == [sdk], provider.dependencies == [sdk] {
+            return Provider(module: module, trait: trait, caseOnly: false)
+        }
+        guard let forwarding = provider.swiftTestingCaseProvider, forwarding.version == 1,
+              forwarding.kind == "identityWitness", let callee = forwarding.callee,
+              provider.compilerReferences == [callee], provider.dependencies == [callee],
+              let concrete = graph.functions[callee], concrete.module == module,
+              concrete.name == trait + ".scopeProvider(for:testCase:)",
+              concrete.nominalTypeContext == module + "." + trait,
+              concrete.swiftTestingCaseProvider == .init(kind: "caseIdentity") else {
+            throw ImpactError("Unverified per-case scopeProvider for " + module + "." + trait)
+        }
+        return Provider(module: module, trait: trait, caseOnly: true)
+    }
+
+    private func discoveryContinuation(_ implementation: FunctionNode, provider: Provider?) throws -> Int? {
+        if let provider {
+            guard implementation.module == provider.module,
+                  implementation.nominalTypeContext == provider.module + "." + provider.trait else {
+                throw ImpactError("Scope provider belongs to a different callback: " + implementation.name)
+            }
+            if provider.caseOnly, implementation.receiverIndirectErrorEffects == [] { return nil }
+        }
+        return 2
     }
 
     private static let assertions = SwiftTestingConsumerProof.assertions.union([
@@ -153,8 +183,9 @@ struct SwiftTestingScopeBindings {
                   assertions: .observer)
     }
 
-    func runner(_ implementation: FunctionNode, cleanup: FunctionNode, effect: SwiftTestingScopeRule.Effect) throws {
-        try check(implementation, local: [cleanup.id], continuation: 2)
+    func runner(_ implementation: FunctionNode, cleanup: FunctionNode, effect: SwiftTestingScopeRule.Effect,
+                provider: Provider? = nil) throws {
+        try check(implementation, local: [cleanup.id], continuation: discoveryContinuation(implementation, provider: provider))
         let deferred = try deferredBody(of: cleanup)
         let actor = "$sScM6sharedScMvgZ"
         if effect == .applicationSession {
@@ -186,7 +217,7 @@ struct SwiftTestingScopeBindings {
         return Self.identity.allSatisfy { graph.functions[$0]?.hasProjectRuntimeContext != true }
     }
 
-    func storage(_ implementation: FunctionNode, store: String) throws -> String {
+    func storage(_ implementation: FunctionNode, store: String, provider: Provider? = nil) throws -> String {
         guard hasCaseIdentity(implementation), let refs = implementation.compilerReferences else {
             throw ImpactError("Unverified Foundation UUID.uuidString or directory construction in " + implementation.name)
         }
@@ -213,7 +244,7 @@ struct SwiftTestingScopeBindings {
             Self.fileManager,
             "objc_method FileManager.temporaryDirectory!getter.foreign : (FileManager) -> () -> URL",
             "objc_method FileManager.createDirectory!foreign : (FileManager) -> (URL, Bool, [FileAttributeKey : Any]?) throws -> ()",
-        ], continuation: 2)
+        ], continuation: discoveryContinuation(implementation, provider: provider))
         guard SwiftTestingRuntimeProof.continuationBounded(callback.id, in: graph) else {
             throw ImpactError("Unverified store continuation in " + implementation.name)
         }

@@ -24,6 +24,18 @@ struct HeadOnlyRuntimeSourceEvidence {
     var omittedTreeChanges = Set<String>()
     var failure: String? { validationFailure(ignoringDocumentation: []) }
 
+    /// The build audit, unchanged policy and source ownership must agree. A
+    /// Markdown suffix alone cannot exempt a compiled or external build input.
+    static func reviewedDocumentation(captured: [String], current: UIFeatureMappings?,
+                                      historical: UIFeatureMappings?, owned: Set<String>) -> Set<String> {
+        guard let current, let historical,
+              current.ignoredDocumentation == historical.ignoredDocumentation else { return [] }
+        return Set(captured.filter { path in
+            path.hasSuffix(".md") && !owned.contains(path) &&
+                current.ignoredDocumentation?.contains { UIFeatureMappings.matches(path, pattern: $0) } == true
+        })
+    }
+
     struct MembershipChanges {
         let added: Set<String>
         let deleted: Set<String>
@@ -140,19 +152,33 @@ extension TestRuntimeBoundary {
         // selection scope. A suffix or the caller's ignored-path list alone is
         // insufficient: the capture must prove the file is not a build input.
         let owned = Set(current.targets.flatMap(\.sourceFiles))
-        let unchangedPolicy = current.mappings?.ignoredDocumentation == source.mappings?.ignoredDocumentation
-        let documentation = Set(artifact.headOnlyBuildEvidence?.documentation ?? []).filter { path in
-            unchangedPolicy && path.hasSuffix(".md") && !owned.contains(path) &&
-                current.mappings?.ignoredDocumentation?.contains { UIFeatureMappings.matches(path, pattern: $0) } == true
-        }
+        let documentation = HeadOnlyRuntimeSourceEvidence.reviewedDocumentation(
+            captured: artifact.headOnlyBuildEvidence?.documentation ?? [],
+            current: current.mappings, historical: source.mappings, owned: owned)
         let confirmed = current.confirmedManifestSources(comparedWith: source.base)
         if let failure = evidence.validationFailure(ignoringDocumentation: documentation, confirmedSources: confirmed) { return prefix + failure }
-        guard source.diagnostics.isEmpty, source.unownedBaseSources.isEmpty else {
-            return prefix + "missing or unowned historical Swift sources"
+        guard source.diagnostics.isEmpty else {
+            return prefix + "missing historical Swift sources"
+        }
+        // Tracked manifests and maintenance scripts need not be compiler
+        // inputs. Authenticate their unchanged regular Git bytes rather than
+        // inventing a module owner or treating their presence as a new reader.
+        // The full comparison still rejects edits, deletions and type changes,
+        // even when a selection query omits the script from its own scope.
+        for (path, snapshot) in source.unownedBaseSources.sorted(by: { $0.key < $1.key }) {
+            guard snapshot.parserVersion == SwiftSourceSnapshot.currentParserVersion,
+                  snapshot.diagnostics.isEmpty, !evidence.changedPaths.contains(path),
+                  evidence.regularSourcePaths.contains(path), let blob = evidence.sourceBlobIDs[path],
+                  snapshot.sourceBlobIDs?.contains(blob) == true else {
+                return prefix + "changed or unauthenticated uncompiled historical source: " + path
+            }
         }
         // Byte-identical closed modules retain their imports, lifecycle, macros,
         // callbacks and storage. A changed source elsewhere may change bodies,
         // but never declaration/binding structure under this initial proof.
+        let macroInventory = artifact.macroDeclarations.flatMap { $0.matches(artifact) ? $0 : nil }
+        var testingStartup: SwiftTestingProcessAudit?
+        var verifiedGeneratedModules = Set<String>()
         for (key, snapshot) in current.sources.sorted(by: { $0.key < $1.key }) {
             let module = String(key.prefix { $0 != ":" })
             let path = String(key.dropFirst(module.count + 1))
@@ -164,13 +190,50 @@ extension TestRuntimeBoundary {
                 return prefix + "captured source bytes are not authenticated by Git (archive substitution or missing byte identity): " + key
             }
             if modules.contains(module), snapshot.helperDeclarationsComplete != true || old.helperDeclarationsComplete != true {
-                let issues = (old.helperDeclarationIssues ?? []) + (snapshot.helperDeclarationIssues ?? [])
-                let detail = issues.first.map { ":\($0.line):\($0.column) \($0.spelling) (\($0.kind)); \($0.requiredEvidence)" }
-                    ?? "; refresh the missing declaration inventory"
-                return prefix + "historical macro/attribute expansion is not authenticated: " + key + detail
+                // SDK Testing synthesis has a captured origin inventory and
+                // native registration audit; Swift.MainActor also requires the
+                // primary-file native index. Unchanged sites/imports inside a
+                // closed module cannot acquire a new historical macro binding
+                // from an unrelated body edit. Foreign plugins, namesakes and
+                // all other attributes retain the explicit failure below.
+                let declarations = macroInventory?.authenticatesClosedDeclarations(module: module, source: snapshot) == true &&
+                    old.helperDeclarationIssues == snapshot.helperDeclarationIssues &&
+                    old.attachedAttributeInputs == snapshot.attachedAttributeInputs &&
+                    old.ordinaryMacroImports == snapshot.ordinaryMacroImports
+                if !declarations {
+                    let issues = (old.helperDeclarationIssues ?? []) + (snapshot.helperDeclarationIssues ?? [])
+                    let detail = issues.first.map { ":\($0.line):\($0.column) \($0.spelling) (\($0.kind)); \($0.requiredEvidence)" }
+                        ?? "; refresh the missing declaration inventory"
+                    return prefix + "historical macro/attribute expansion is not authenticated: " + key + detail
+                }
+                if snapshot.hasTestingMacroSites {
+                    guard let processes = current.runtimeInventory?.processModules(for: target),
+                          Set(processes.keys) == [.hostless],
+                          processes[.hostless] == current.runtimeInventory?.requiredModules(for: target),
+                          let graph = current.dependencies else {
+                        return prefix + "missing hostless native process-role evidence for Testing synthesis"
+                    }
+                    if testingStartup == nil { testingStartup = SwiftTestingProcessAudit(target: target, current: current, graph: graph) }
+                    if let failure = testingStartup?.failure { return prefix + "unverified Testing synthesis startup: " + failure }
+                }
             }
-            if modules.contains(module), current.hasUninspectedSwiftInputs(in: module) || current.unresolvedProductRoles?[module] != nil {
-                return prefix + "generated inputs or module ownership require historical build evidence: " + module
+            if modules.contains(module) {
+                guard current.unsupportedSourceInputs?[module]?.isEmpty != false,
+                      current.unresolvedProductRoles?[module] == nil else {
+                    return prefix + "uninspected inputs or module ownership require historical build evidence: " + module
+                }
+                if verifiedGeneratedModules.insert(module).inserted {
+                    for boundary in current.generatedSourceBoundaries?[module] ?? [] {
+                        do {
+                            guard boundary.module == module else { throw ImpactError("Mismatched generated module identity") }
+                            // The complete comparison already proves unchanged
+                            // generator/build inputs. Known native scaffolding
+                            // preserves source identity inside this declared
+                            // universe; its SDK effects are not assumed pure.
+                            try GeneratedReferenceInputs.validate(boundary, artifact: artifact)
+                        } catch { return prefix + "unverified generated closed-runtime source: \(error)" }
+                    }
+                }
             }
             let before = Dictionary(grouping: old.units, by: \.key)
             let after = Dictionary(grouping: snapshot.units, by: \.key)
@@ -192,14 +255,16 @@ extension TestRuntimeBoundary {
                 let next = after[key]!
                 if units.map(\.fingerprint).sorted() == next.map(\.fingerprint).sorted() { return true }
                 return !modules.contains(module) && units.count == 1 && next.count == 1 &&
-                    units[0].kind == "function" && next[0].kind == "function" &&
+                    units[0].isExecutableBody && next[0].isExecutableBody &&
                     units[0].headOnlyBodySupported == true && next[0].headOnlyBodySupported == true
             }) else { return prefix + "historical declarations or unsupported body changed: " + key }
         }
-        guard Set(source.base.keys) == Set(current.sources.keys),
-              modules.allSatisfy({ module in current.sources.keys.contains { $0.hasPrefix(module + ":") } }) else {
+        guard Set(source.base.keys) == Set(current.sources.keys) else {
             return prefix + "incomplete historical module source inventory"
         }
+        let repositoryModules = Set(current.sources.keys.map { String($0.prefix { $0 != ":" }) })
+        do { try ClosedRuntimePackageInputs.verify(modules: modules.subtracting(repositoryModules), current: current, source: source) }
+        catch { return prefix + "incomplete historical package source inventory: \(error)" }
         return nil
     }
 }

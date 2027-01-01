@@ -5,14 +5,22 @@ import Foundation
 import Testing
 @testable import TestImpact
 
-private func withAISupplementFixture(commentOnly: Bool = false,
+private func withAISupplementFixture(commentOnly: Bool = false, productionKind: String = "function",
                                     _ body: (URL, XcodeTestGraph, ImpactReport) async throws -> Void) async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("ai-supplement-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let names = ["testHigh", "testLow", "testMapped", "testUnknown"]
     let ui = "import XCTest\nclass Suite: XCTestCase {\n" + names.map { "func \($0)() {}" }.joined(separator: "\n") + "\n}\n"
-    try "func save() -> Int { 1 }\n".write(to: root.appendingPathComponent("App.swift"), atomically: true, encoding: .utf8)
+    func production(_ value: Int) -> String {
+        switch productionKind {
+        case "implicitGetter": return "struct App { var save: Int { \(value) } }\n"
+        case "explicitGetter": return "struct App { var save: Int { get { \(value) } } }\n"
+        case "storedInitializer": return "struct App { let save: Int = \(value) }\n"
+        default: return "func save() -> Int { \(value) }\n"
+        }
+    }
+    try production(1).write(to: root.appendingPathComponent("App.swift"), atomically: true, encoding: .utf8)
     try ui.write(to: root.appendingPathComponent("UI.swift"), atomically: true, encoding: .utf8)
     let mappings = UIFeatureMappings(features: [.init(name: "save", sources: ["App.swift"], tests: ["UI/Suite/testMapped()"])] )
     try JSONEncoder().encode(mappings).write(to: root.appendingPathComponent(".swift-test-selection.json"))
@@ -20,7 +28,7 @@ private func withAISupplementFixture(commentOnly: Bool = false,
     try git(["init", "-q"]); try git(["add", "."])
     try git(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base"])
     let base = try GitChanges.revision("HEAD", at: root)
-    let app = commentOnly ? "// Documentation only\nfunc save() -> Int { 1 }\n" : "func save() -> Int { 2 }\n"
+    let app = commentOnly ? "// Documentation only\n" + production(1) : production(2)
     try app.write(to: root.appendingPathComponent("App.swift"), atomically: true, encoding: .utf8)
     try git(["add", "."])
     try git(["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "head"])
@@ -36,7 +44,7 @@ private func withAISupplementFixture(commentOnly: Bool = false,
     graph.mappings = mappings
     var dependencies = DependencyGraph()
     dependencies.compilerImplicitImports = ["App": [], "UI": []]
-    let save = try #require(graph.sources["App:App.swift"]?.units.first { $0.helperCallableName == "save" })
+    let save = try #require(graph.sources["App:App.swift"]?.units.first { $0.isExecutableBody })
     dependencies.functions["save"] = .init(id: "save", module: "App", name: "save()", regions: [save.region])
     for name in names {
         let method = try #require(graph.sources["UI:UI.swift"]?.units.first { $0.helperCallableName == name })
@@ -76,6 +84,27 @@ private func withAISupplementFixture(commentOnly: Bool = false,
         #expect(result.aiSelection?.retainedUnknownTests == ["UI/Suite/testUnknown()"])
         let saved = try JSONDecoder().decode(ImpactReport.self, from: JSONEncoder().encode(result))
         #expect(saved.aiSelection?.addedTests == result.aiSelection?.addedTests)
+    }
+}
+
+@Test(arguments: ["implicitGetter", "explicitGetter", "storedInitializer"])
+func aiSupplementEvaluatesChangedExecutablePropertyBodies(productionKind: String) async throws {
+    try await withAISupplementFixture(productionKind: productionKind) { root, graph, baseline in
+        let unit = try #require(graph.sources["App:App.swift"]?.units.first { $0.isExecutableBody })
+        #expect(unit.kind == (productionKind == "storedInitializer" ? "storedInitializer" : "computedGetter"))
+        var calls = 0
+        let result = try await AISelectionSupport.supplement(baseline, current: graph, repository: root,
+            configuration: .init(), availability: { "available" }) { input, _ in
+            calls += 1
+            #expect(input.function.source.contains("2"))
+            return .init(confidencePercent: 100, reason: "fixture")
+        }
+        #expect(calls == 3)
+        #expect(result.aiSelection?.status == "completed")
+        #expect(result.aiSelection?.evaluation?.rows.count == 3)
+        #expect(Set(result.selectedTests) == Set(graph.tests))
+        #expect(result.buildArtifactID == baseline.buildArtifactID)
+        #expect(result.onlyTestingArguments == result.selectedTests.map { "-only-testing:" + $0 })
     }
 }
 
@@ -151,8 +180,9 @@ private func withAISupplementFixture(commentOnly: Bool = false,
     }
 }
 
-@Test func aiSupplementIgnoresCommentOnlyProductionEdits() async throws {
-    try await withAISupplementFixture(commentOnly: true) { root, graph, baseline in
+@Test(arguments: ["function", "implicitGetter", "explicitGetter", "storedInitializer"])
+func aiSupplementIgnoresCommentOnlyProductionEdits(productionKind: String) async throws {
+    try await withAISupplementFixture(commentOnly: true, productionKind: productionKind) { root, graph, baseline in
         var probes = 0
         let result = try await AISelectionSupport.supplement(baseline, current: graph, repository: root,
             configuration: .init(), availability: { probes += 1; return "available" }) { _, _ in

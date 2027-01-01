@@ -221,7 +221,20 @@ final class PackageClangInputs {
     }
 
     static func regular(_ path: String) -> Bool {
-        guard !path.split(separator: "/").contains("..") else { return false }
+        guard !path.utf8.contains(0), !path.split(separator: "/").contains("..") else { return false }
+        #if os(macOS)
+        // Check the entire path in one kernel walk. Keep the portable walk
+        // below for systems without this flag and the two OS-owned aliases.
+        if path.hasPrefix("/") {
+            var info = stat()
+            if fstatat(AT_FDCWD, path, &info, AT_SYMLINK_NOFOLLOW_ANY) == 0 {
+                return info.st_mode & S_IFMT == S_IFREG
+            }
+            if errno != EINVAL && errno != ENOTSUP && !path.hasPrefix("/tmp/") && !path.hasPrefix("/var/") {
+                return false
+            }
+        }
+        #endif
         var file = URL(fileURLWithPath: path)
         guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return false }
         while file.path != "/" {

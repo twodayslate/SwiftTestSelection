@@ -6,7 +6,8 @@ import Foundation
 enum XcodeCompilerGraph {
     static func extract(log: String, sourceRoot: URL, directory: URL, derived: URL,
                         progress: (String) -> Void, ownership: [String: Set<String>] = [:],
-                        workers: Int = 1, cancellation: XcodeExtractionCancellation = .init(), moduleCache: XcodeModuleCache? = nil, captured: CapturedSIL? = nil, measurement: (String, Double) -> Void = { _, _ in }, allowCompilerReplay: Bool = true, linkedTestingRecords: [String: LinkedTestingRecords.Inventory]? = nil) -> DependencyGraph {
+                        workers: Int = 1, cancellation: XcodeExtractionCancellation = .init(), moduleCache: XcodeModuleCache? = nil, captured: CapturedSIL? = nil, measurement: (String, Double) -> Void = { _, _ in }, allowCompilerReplay: Bool = true, linkedTestingRecords: [String: LinkedTestingRecords.Inventory]? = nil,
+                        inspection: LinkedRecordCapture? = nil) -> DependencyGraph {
         var graph = DependencyGraph()
         graph.compilerImplicitImports = [:]
         guard (1...8).contains(workers) else {
@@ -48,8 +49,11 @@ enum XcodeCompilerGraph {
         }
         if seen.isEmpty { graph.diagnostics.append("No supported SwiftDriver invocations found in Xcode build output.") }
         progress("Extracting \(jobs.count) Xcode modules with \(workers) worker(s)…")
+        // With sealed primaries, spend the worker budget inside one module.
+        // Avoid both nested worker pools and staging whole captured modules.
+        let moduleWorkers = captured == nil ? workers : 1
         let queue = OperationQueue()
-        queue.maxConcurrentOperationCount = workers
+        queue.maxConcurrentOperationCount = moduleWorkers
         let results = jobs.map { _ in XcodeModuleResult() }
         let access = ModuleCacheAccess(moduleCache)
         // Only workers retain parsed fragments. Completed jobs publish small disk
@@ -68,7 +72,7 @@ enum XcodeCompilerGraph {
                     let stage = spool.appendingPathComponent(String(index))
                     func publish(_ fragment: SILModule) throws -> XcodeModuleFragment {
                         let module = try SILOwnership.resolve(fragment, module: job.module, compiler: job.compiler, directory: directory)
-                        if workers == 1 { return .memory(module) }
+                        if moduleWorkers == 1 { return .memory(module) }
                         try GraphArchive.encodeValue(module).write(to: stage)
                         return .file(stage)
                     }
@@ -79,7 +83,8 @@ enum XcodeCompilerGraph {
                     let consumption = AnalysisMeasurement()
                     let captureStart = Date()
                     do {
-                        if let capturedModule = try captured?.parse(module: job.module, sourceRoot: sourceRoot) {
+                        if let capturedModule = try captured?.parse(module: job.module, sourceRoot: sourceRoot,
+                                workers: inspection?.parserWorkers(workers) ?? workers, cancellation: cancellation) {
                             result.measurements["captureConsumption"] = Date().timeIntervalSince(captureStart)
                             return (try publish(capturedModule), [consumption.report("Captured SIL \(job.module): validated primary coverage; skipped compiler replay")], false)
                         }
@@ -116,7 +121,7 @@ enum XcodeCompilerGraph {
                 }
             }
         }
-        for index in 0..<(workers == 1 ? min(1, jobs.count) : jobs.count) { schedule(index) }
+        for index in 0..<(moduleWorkers == 1 ? min(1, jobs.count) : jobs.count) { schedule(index) }
         // Import ambiguity needs compiler type identities only when inline
         // policies are present. Read already-built modules; never rebuild tests.
         let annotatedModules = Set(ownership.compactMap { module, paths in
@@ -131,7 +136,7 @@ enum XcodeCompilerGraph {
         var externalWitnesses: [String: Set<String>] = [:]
         for (index, job) in jobs.enumerated() {
             let result = results[index]
-            defer { if workers == 1 && index + 1 < jobs.count { schedule(index + 1) } }
+            defer { if moduleWorkers == 1 && index + 1 < jobs.count { schedule(index + 1) } }
             do {
                 let (fragment, messages, hit) = try result.take()
                 for (phase, seconds) in result.measurements.sorted(by: { $0.key < $1.key }) { measurement(phase, seconds) }
@@ -181,7 +186,8 @@ enum XcodeCompilerGraph {
             graph.diagnostics = ["Compiler dependency extraction failed: \(error)"]
             return graph
         }
-        resolveDispatch(&graph, tables: dispatch, externalWitnesses: externalWitnesses, projectModules: Set(jobs.map(\.module)), compiler: jobs.first?.compiler, linkedTestingRecords: linkedTestingRecords)
+        resolveDispatch(&graph, tables: dispatch, externalWitnesses: externalWitnesses, projectModules: Set(jobs.map(\.module)), compiler: jobs.first?.compiler,
+                        linkedTestingRecords: inspection.map { $0.finish().records } ?? linkedTestingRecords)
 
         return graph
     }
@@ -251,7 +257,11 @@ enum XcodeCompilerGraph {
                 verified[target] = Set(image.records.compactMap { inventory.byRecord[$0] })
             }
             graph.swiftTestingFactoriesByTarget = verified
-        } else { graph.swiftTestingFactoriesByTarget = nil }
+            graph.swiftTestingSDKRunnerTargets = Set(records.keys.filter { records[$0]?.sdkUIRunner == true && verified[$0] != nil })
+        } else {
+            graph.swiftTestingFactoriesByTarget = nil
+            graph.swiftTestingSDKRunnerTargets = nil
+        }
         graph.swiftTestingCasesByTarget = linkedTestingRecords?.filter { graph.swiftTestingFactoriesByTarget?[$0.key] != nil }.mapValues(\.cases)
         SwiftTestingDiscoveryRoots.bindTraitWitnesses(graph: &graph, tables: tables, compiler: compiler)
         let localModules = projectModules ?? Set(graph.functions.values.filter { !$0.regions.isEmpty }.map(\.module))
@@ -266,12 +276,15 @@ enum XcodeCompilerGraph {
                     continue
                 }
                 graph.functions[symbol]!.dependencies.formUnion(witnesses)
+                graph.functions[symbol]!.independentDependencies?.formUnion(witnesses)
                 genericEdges?.recordKnown(witnesses)
                 graph.functions[symbol]!.resolvedDynamicDeclarations.insert(requirement)
             }
             for declaration in graph.functions[symbol]!.dynamicDeclarations {
                 if let candidates = tables[declaration], !candidates.isEmpty {
                     graph.functions[symbol]!.dependencies.formUnion(candidates)
+                    graph.functions[symbol]!.independentDependencies?.formUnion(candidates)
+                    graph.functions[symbol]!.independentDependencies?.formUnion(candidates)
                     genericEdges?.record(candidates, for: declaration)
                     graph.functions[symbol]!.resolvedDynamicDeclarations.insert(declaration)
                 } else if let separator = declaration.range(of: "@witness:") {
@@ -296,6 +309,8 @@ enum XcodeCompilerGraph {
                     // Never turn a missing concrete table into proof of no impact.
                     let candidates = tables[general] ?? []
                     graph.functions[symbol]!.dependencies.formUnion(candidates)
+                    graph.functions[symbol]!.independentDependencies?.formUnion(candidates)
+                    graph.functions[symbol]!.independentDependencies?.formUnion(candidates)
                     genericEdges?.record(candidates, for: declaration)
                     graph.functions[symbol]!.uncertainties.insert("Unresolved project dispatch: " + declaration)
                     if !node.hasProjectRuntimeContext {
@@ -434,6 +449,7 @@ enum XcodeCompilerGraph {
                     }
                 }
                 graph.functions[symbol]!.dependencies.formUnion(overrideCandidates)
+                graph.functions[symbol]!.independentDependencies?.formUnion(overrideCandidates)
                 genericEdges?.record(overrideCandidates, for: declaration)
                 if !graph.functions[symbol]!.resolvedDynamicDeclarations.contains(declaration) {
                     // Objective-C entry points (including XCTest initializers)
@@ -442,6 +458,9 @@ enum XcodeCompilerGraph {
                     let candidates = (implementations[declaration] ?? []).union(overrideCandidates)
                     if !candidates.isEmpty {
                         graph.functions[symbol]!.dependencies.formUnion(candidates)
+                        graph.functions[symbol]!.independentDependencies?.formUnion(candidates)
+                    graph.functions[symbol]!.independentDependencies?.formUnion(candidates)
+                    graph.functions[symbol]!.independentDependencies?.formUnion(candidates)
                         genericEdges?.record(candidates, for: declaration)
                         graph.functions[symbol]!.resolvedDynamicDeclarations.insert(declaration)
                         continue

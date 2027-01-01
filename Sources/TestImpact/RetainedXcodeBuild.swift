@@ -33,7 +33,15 @@ enum RetainedXcodeBuild {
 
     static func publish(graph: inout XcodeTestGraph, revision: String, context: [String: String], toolchain: String,
                         workspace: URL, settings: Data, inputIdentity: [String: String], capture: CapturedSIL? = nil,
-                        headOnlyEvidence: HeadOnlyBuildEvidence? = nil, changedMacroPaths: Set<String> = []) throws -> URL {
+                        headOnlyEvidence: HeadOnlyBuildEvidence? = nil, changedMacroPaths: Set<String> = [],
+                        workers: Int = 1, measurement: (XcodeAnalysisEvent) -> Void = { _ in }) throws -> URL {
+        // Nested intervals explain the cost of one publication. They never
+        // grant evidence or alter the ordering of the live input rechecks.
+        var start = AnalysisMeasurement()
+        func finish(_ phase: String) {
+            measurement(start.event(phase, revision: revision, parent: "retainBuild"))
+            start = AnalysisMeasurement()
+        }
         let products = workspace.appendingPathComponent("DerivedData/Build/Products")
         let runs = try FileManager.default.contentsOfDirectory(at: products, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "xctestrun" }
@@ -47,7 +55,7 @@ enum RetainedXcodeBuild {
         context["sdkAndArchitecture"] = Set(decoded.map { entry in
             ["CONFIGURATION", "SDK_NAME", "PLATFORM_NAME", "ARCHS"].map { entry.buildSettings[$0] ?? "" }.joined(separator: "|")
         }).sorted().joined(separator: "\n")
-        let productManifest = try ArtifactFiles.manifest(at: products)
+        let productManifest = try ArtifactFiles.manifest(at: products, workers: workers)
         let logDigest = try ArtifactFiles.digest(logFile), settingsDigest = try ArtifactFiles.digest(settingsFile)
         // Publish the snapshot checked against the original seal, never a newly
         // adopted product set after the base revision has finished building.
@@ -66,12 +74,18 @@ enum RetainedXcodeBuild {
             guard headOnlyEvidence.matches(graph.buildArtifact!) else { throw ImpactError("Head-only audit does not match retained build inputs") }
             graph.buildArtifact?.headOnlyBuildEvidence = headOnlyEvidence
         }
-        graph.buildArtifact?.helperFormattingBuild = try? .capture(log: Data(contentsOf: logFile), settings: settings,
-            source: workspace.appendingPathComponent("source"), derived: workspace.appendingPathComponent("DerivedData"), captured: capture)
-        let clang = XcodeResourceInputs.ClangImporter(derived: workspace.appendingPathComponent("DerivedData"),
-            source: workspace.appendingPathComponent("source"), log: String(decoding: try Data(contentsOf: logFile), as: UTF8.self), packageSeal: capture?.packageClangInputs, systemInputs: capture?.systemClangInputs ?? [:])
-        try graph.buildArtifact?.captureBindingInputs(log: String(decoding: Data(contentsOf: logFile), as: UTF8.self),
-            source: workspace.appendingPathComponent("source"), captured: capture, inspectClangImports: clang.record)
+        let bytes = try Data(contentsOf: logFile)
+        guard XcodeGraphCache.digest(bytes) == logDigest else { throw ImpactError("Retained build log changed during publication") }
+        let log = String(decoding: bytes, as: UTF8.self)
+        let source = workspace.appendingPathComponent("source"), derived = workspace.appendingPathComponent("DerivedData")
+        finish("retainedProducts")
+        graph.buildArtifact?.helperFormattingBuild = try? .capture(log: bytes, settings: settings, source: source, derived: derived, captured: capture)
+        finish("retainedFormatting")
+        let clang = XcodeResourceInputs.ClangImporter(derived: derived, source: source, log: log, packageSeal: capture?.packageClangInputs,
+            systemInputs: capture?.systemClangInputs ?? [:], workers: workers)
+        try graph.buildArtifact?.captureBindingInputs(log: log, source: source, captured: capture, inspectClangImports: clang.record)
+        try clang.verifyInspectors()
+        finish("retainedBindings")
         if let evidence = graph.buildArtifact?.helperBindingBuild {
             graph.buildArtifact?.headOnlyBuildEvidence?.hasOnlySystemClangInputs = clang.onlySystemInputs
             graph.buildArtifact?.headOnlyBuildEvidence?.clangInputFailure = clang.failure
@@ -86,11 +100,13 @@ enum RetainedXcodeBuild {
                     return id.module
                 })
                 if !modules.isEmpty {
-                    graph.buildArtifact?.macroDeclarations = try? CompilerMacroDeclarations.capture(modules: modules, sil: capture, build: evidence)
+                    graph.buildArtifact?.macroDeclarations = try? CompilerMacroDeclarations.capture(modules: modules, sil: capture, build: evidence, workers: workers)
                 }
             }
         }
+        finish("retainedMacros")
         graph.restoreCASRuntimeInventory()
+        finish("retainedRuntime")
         let graphFile = workspace.appendingPathComponent("head-graph.json")
         // Keep the public bundle path stable; GraphArchive detects compact and
         // legacy JSON contents. Seal the bytes actually written to disk.
@@ -99,21 +115,40 @@ enum RetainedXcodeBuild {
         let completion = Completion(graphDigest: try ArtifactFiles.digest(graphFile), inputIdentity: inputIdentity)
         try encoder.encode(completion).write(to: workspace.appendingPathComponent("complete.json"), options: .atomic)
         try FileManager.default.removeItem(at: workspace.appendingPathComponent("state"))
+        finish("retainedArchive")
         return graphFile
     }
 
     static func load(from path: URL) throws -> XcodeTestGraph {
+        var graph = try sealedGraph(from: path)
+        graph.restoreCASRuntimeInventory()
+        return graph
+    }
+
+    /// Decode exactly the bytes bound by the completion marker. Selection
+    /// restores runtime imports immediately; verification authenticates them
+    /// together with the other executable inputs, before using the inventory.
+    static func sealedData(from path: URL) throws -> Data {
         guard !FileManager.default.fileExists(atPath: path.deletingLastPathComponent().appendingPathComponent("state").path) else {
             throw ImpactError("Retained build is incomplete. Build and select again into a new directory.")
         }
         let completion = try JSONDecoder().decode(Completion.self, from: Data(contentsOf: path.deletingLastPathComponent().appendingPathComponent("complete.json")))
-        guard completion.schemaVersion == 1, completion.graphDigest == (try ArtifactFiles.digest(path)) else {
+        let bytes = try Data(contentsOf: path)
+        guard completion.schemaVersion == 1, completion.graphDigest == XcodeGraphCache.digest(bytes) else {
             throw ImpactError("Retained head graph is incomplete, corrupt, or incompatible. Build and select again.")
         }
-        var graph = try GraphArchive.decodeValue(XcodeTestGraph.self, from: Data(contentsOf: path))
+        return bytes
+    }
+
+    static func sealedGraph(from path: URL) throws -> XcodeTestGraph {
+        let graph = try GraphArchive.decode(sealedData(from: path))
         try graph.buildArtifact?.verifyCapturedCompilerInputs()
-        graph.restoreCASRuntimeInventory()
         return graph
+    }
+
+    static func hasMarker(for path: URL) -> Bool {
+        let parent = path.deletingLastPathComponent()
+        return ["state", "complete.json"].contains { FileManager.default.fileExists(atPath: parent.appendingPathComponent($0).path) }
     }
 }
 
@@ -121,8 +156,7 @@ extension XcodeAnalysis {
     /// Loads manual captures or completed retained bundles; partial retained builds
     /// cannot be adopted as ordinary saved graphs after cancellation.
     public static func executionGraph(at path: URL) throws -> XcodeTestGraph {
-        let parent = path.deletingLastPathComponent()
-        if ["state", "complete.json"].contains(where: { FileManager.default.fileExists(atPath: parent.appendingPathComponent($0).path) }) {
+        if RetainedXcodeBuild.hasMarker(for: path) {
             return try RetainedXcodeBuild.load(from: path)
         }
         let graph = try GraphArchive.decodeValue(XcodeTestGraph.self, from: Data(contentsOf: path))

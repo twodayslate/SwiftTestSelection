@@ -26,6 +26,12 @@ Unsupported traits and argument iteration retain
 fallback. A plain test on a top-level value type can rule out an unrelated suite's
 traits when the SDK factory metatypes and the compiler's test-method owner agree.
 Switching test frameworks does not reveal cross-process app dependencies.
+
+[Complete test reference inputs](Documentation/TestFileInputs.md) can declare all
+case-only readers of an existing reference file. Head-only selection verifies
+unchanged sources, exact compiled consumers and build-input exclusion before
+narrowing a resource edit; additive `fileChanged` conditions alone do not grant
+that contract.
 See [current support and runner-validation limits](Documentation/OpenIssuesFollowup.md).
 
 Optional coverage-assisted UI mapping authoring is available through
@@ -90,7 +96,7 @@ to make the executable and helper location available in subsequent steps.
 Use `swift-test-impact` in place of `swift run swift-test-impact` in the examples
 below to use the binary.
 
-The archive also includes `Scripts/capture-build.py` and its three companion
+The archive also includes `Scripts/capture-build.py` and its companion
 scripts under `Scripts/Experimental`. For build-time SIL capture and `--head-only`,
 pass `--build-time-sil "$SWIFT_TEST_SELECTION/Scripts/capture-build.py"` using the
 same installation as the executable. These modes additionally require Python 3.9+.
@@ -306,6 +312,44 @@ or product verification, including for empty reports. For library clients, set
 directly can call `XcodeTestGraph.validateMappingSymbols(mappingFile:revision:buildContext:)`
 first and handle `MappingValidationError`.
 
+### Reviewed literal inputs
+
+Head-only selection can bound a single literal edit when a v3 declared policy
+uses `diagnosticLineColumn` and both revisions agree on `literalInputs`.
+The author must review all runtime readers, including startup, discovery,
+callbacks, raw file access, environment overrides and other cases. A declaration
+that misses an observer can miss a test. Keep the default fallback when those
+relationships are unknown.
+
+A policy contains a `sourceDigest` and an array of `rules`. Every rule names a
+target, a kind and a rationale. No rule supplies a list of selected tests.
+
+- `testDiagnostic` applies to standalone SDK `#expect` comments in test methods.
+  The named entry and compiled callers must agree.
+- `scopeDiagnostic` names the source, owner and member of a shared
+  `TestScoping` implementation. Every entry in the target must reach the body.
+- `privateCounter` names the source, owner and member of a private final
+  class with an immutable instance `Mutex<Int>` seed. Direct test constructors
+  must agree with all compiled readers.
+- `launchFixture` names the source, owner, member, argument label and mode.
+  Declare this only if that mode can come exclusively from direct native test
+  assignments. Audit inherited settings, other processes, computed values and
+  helper launches. The immutable input must bind through `launchEnvironmentRules`.
+  The direct assignments must match the fixture feature. Only the single guarded
+  compiler edge is excluded from indirect feature propagation. Independent
+  compiler paths, direct feature owners, dependencies and file readers remain.
+
+One endpoint must match the reviewed inventory. Compute SHA-256 over the
+UTF-8 byte-sorted Git paths selected by `ReviewedLiteralInputs.digest`, using
+path, NUL, lowercase Git blob ID and LF for each entry. This includes both
+`project.pbxproj` and `project.xcproj`. When migrating project formats, review
+target membership and build settings before renewing the digest.
+Both endpoints must have identical code except for
+one plain string segment or decimal seed. Additional reviewed documentation is
+permitted. Unverified inputs and scopes retain normal selection. The
+`literalInputDecision` records the matched contract or refusal. The separate
+runtime inventory retains the original warnings.
+
 **Mappings are dependency declarations, not measured coverage.** They must cover app startup, shared services, and other cross-process behavior relevant to each UI test. An incorrect but syntactically valid mapping cannot be detected automatically. Narrowing is conditional on the declared boundaries being complete.
 
 To use declared UI boundaries as the complete runtime dependency contract, add
@@ -507,6 +551,43 @@ semantic body fingerprints and may select extra tests for comments. Under either
 full run with `incomplete_caller_locations`. Legacy evidence is never treated as
 proof that a file identity change is harmless.
 
+### Isolated test bundles (head-only, opt-in)
+
+For an app-hosted or hostless unit-test bundle whose effects stay inside
+its own test process, version 3 mappings with `runtimeDependencyPolicy`
+set to `declared` can include this contract.
+
+```json
+"testBundleIsolation": [
+  {
+    "target": "HostedTests",
+    "rationale": "The hosted bundle loads only for this target. Its macros, registration, callbacks and state cannot affect other test processes. Source readers are declared separately."
+  }
+]
+```
+
+Use the Xcode target name. The bundle can consume app code. The contract
+asserts that other test targets cannot load this bundle or observe its
+effects, including generated code, shared files, preferences or IPC.
+Declare independent raw-source readers with `fileChanged`. Review this
+guarantee whenever test infrastructure or shared state changes.
+
+Both revisions must have the same contract. The full comparison must edit
+only existing Swift sources owned exclusively by that target, optionally
+alongside verified ignored documentation. Selection checks Git exports,
+build and resource inputs, compiler roots, imports, process roles and Swift
+Testing registration inventories. Contradictory linked registrations,
+missing compiler or process evidence, mixed changes or overlapping feature
+ownership keep conservative behavior. When the native image audit cannot
+verify process loading, this rule relies on the explicit isolation guarantee.
+The report records those audit failures in `declaredProcessIsolation`.
+
+The report records `testBundleIsolationDecision` when a rule is considered.
+A validated rule bounds declaration, attached macro, unsupported body and
+opaque runtime uncertainty to that bundle. Same-target fallback, positive
+compiler paths, explicit consumers and independent diagnostics remain.
+This rule never isolates a test bundle from edits to its host.
+
 ### Non-UI runtime boundaries (opt-in)
 
 Validated boundaries continue to apply to mixed production changes and edits to
@@ -557,16 +638,41 @@ Head-only mode also supports a narrower hostless proof. It requires the complete
 resolved Git comparison, matching captured compiler/dependency/build audits,
 byte-identical sources inside the declared modules, unchanged build/resource/policy
 inputs, and unchanged source membership and declaration structure. Historical
-macro expansions, generated boundary sources, unowned files, hosted tests, or
+unverified macro expansions, unsupported generated sources, changed or unauthenticated uncompiled files, hosted tests, or
 changes inside the boundary retain uncertainty. These checks use the full diff
 even for a filtered selection scope. Unchanged Git bytes may reuse head syntax;
 no base compiler graph is manufactured. The runtime contract's guarantees about
 loading, callbacks, IPC and shared state remain explicit user assertions.
+Tracked, uncompiled Swift scripts qualify only when the full comparison proves
+identical regular Git blobs and current native syntax. Known native actool and
+package resource-accessor scaffolding additionally requires exact syntax,
+sealed producer/settings/output identities, and unchanged generator/build inputs.
+Neither check declares SDK effects pure.
+
+External SwiftPM modules in the closed contract require the captured compiler
+log and unique active file lists, unchanged regular `Package.resolved` inputs at
+both review revisions, and exact source-control pins. Every checkout file must
+match its pinned Git blob; extra, missing, modified or symlinked inputs fail.
+Generated package inputs need their own known native producer/syntax proof.
+This source-identity proof uses the captured head build without compiler replay;
+it grants no startup, registration, import or runtime-effect exemption.
+
 `runtimeBoundaryDecisions` records `validated`, `affected`, or `unproven` plus the
 specific missing evidence. This does not override other fallbacks or direct
 dependency selections. See [the implementation and validation limits](Documentation/OpenIssuesFollowup.md).
 
-Only production changes **entirely outside** that validated module closure can
+Stateful Swift Testing case callbacks do not make a closed module contract a
+purity claim. Their uncertainty can be bounded for an unrelated edit only after
+the current native linked registration inventory, every eager operand and the
+explicit hostless process role pass independently. Missing entries, unknown
+lifecycle diagnostics and startup effects remain failures. SDK `@Suite`, `@Test`,
+`#expect` and `#require` declarations also require their sealed macro-origin
+inventory, unchanged historical sites/imports and source/declaration checks.
+Foreign plugins, namesakes and other attributes are not accepted by spelling.
+The same checks apply to edits of test entries in another process. Empty and
+comment-only comparisons do not manufacture boundary failures.
+
+Only semantic changes **entirely outside** that validated module closure can
 exclude its runtime-uncertainty fallback. Direct dependency selections always
 win. Shared module changes, helpers/setup, configuration/resources, unknown
 ownership, and changed contracts keep conservative behavior. This is module-level
@@ -762,8 +868,19 @@ and build work. Archive size reduction alone does not establish a CI speedup.
 
 ### Build-time SIL capture (opt-in)
 
+In a fresh report, the `linkedTestingRecords` timing covers the linked image
+inventory and discovery inputs. Like `captureConsumption`, it is part of
+`extraction`. Count only the parent when totaling elapsed time. The loader
+audit reads the complete final image listing and checks every lookup site.
+The SDK proof builds instruction lists for link-map candidates. A process
+lookup still requires checking incoming branches throughout the image.
+
 Sealed frontend jobs can reference explicit import maps in Xcode's builtin
-LLVM compilation cache under DerivedData. Keep that cache with the retained
+LLVM compilation cache under DerivedData. Independent cache reads use up to
+four workers. Repeated module references in one inventory must agree on the
+output digest. Every verification authenticates the live maps, outputs and
+required include trees again. The CLI uses that same verified inventory for
+strict mapping checks within the call. Keep that cache with the retained
 products for verification. Missing objects, conflicting jobs and module bytes
 that disagree with cache results cannot establish a complete import inventory.
 If a complete CAS capture loses required evidence during publication, the
@@ -797,6 +914,38 @@ checkout as the binary**. For a prebuilt installation, use
 requires Python 3.9+. It is distinct from `--sil-capture`, which imports an
 already sealed session with existing-build `graph` inputs. Capture is opt-in;
 ordinary builds and the default selection mode still use compiler replay.
+
+With `--extraction-workers` above one, a single background parser can read
+completed primaries as the build runs. It keeps bounded, in-memory summaries
+for this capture only. The analyzer still validates the complete seal, input
+coverage, exact SIL bytes and source locations before reuse. A missing summary
+or changed path resolution uses the ordinary parser. A changed sealed file
+fails verification. The progress log reports reused primaries and background
+time, which overlaps the build. The later capture consumption timer covers
+the remaining work.
+
+While retaining a build, the analyzer shares decoded Clang module producers
+and verified output identities within the same compiler cache and toolchain.
+Each invocation checks the live cache mapping, the on-disk bytes, and the
+referenced objects. Module inspection requires the entire inventory of paths
+and digests to match. Ambiguous Clang listings fall back to individual reads.
+Missing producer evidence cannot establish system-only inputs. Verification
+starts with a fresh reader and checks the sealed inputs again.
+
+Set `IMPACT_PROFILE_BINDINGS=1` to trace compiler input collection on stderr.
+For each action, `calls/unique@seconds` counts reads, distinct object IDs and
+cumulative worker time. Repeated checks include required live validations.
+Worker times overlap. Use the `retainedBindings` wall time for comparisons.
+The standalone [symbol index experiment](Scripts/SymbolIndexBenchmark.swift)
+compares Swift sets with a sorted memory-mapped table on the same queries.
+The script includes build instructions and never supplies selector inputs.
+
+Set `IMPACT_INDEX_CALL_AUDIT=1` for an experimental comparison of the fresh
+Xcode index's direct calls with SIL dependencies. It reports matching edges,
+unconfirmed index edges, and explicit compiler references that an index-first
+walk would miss even with independent dispatch evidence. Missing units limit
+the comparison. The audit never adds or removes a dependency. It incurs extra
+index reads and runs only during fresh graph construction.
 
 The capture helper records SHA-256 digests for Swift driver response files,
 including nested files and source lists. Keep them at their original paths
@@ -849,6 +998,22 @@ Use the corresponding first-class options for these inputs. Additional external
 inputs still belong in the explicit cache/discovery context.
 Standalone `capture-build.py` also accepts trailing `-- -skipMacroValidation`,
 or individual tokens as `--xcodebuild-arg=-skipMacroValidation`.
+
+On macOS hosts where executable macros stall during CoreFoundation's user-encoding
+initialization, capture can explicitly restore only that setting before loading
+the original plugin. Both executable plugin flags (`-load-plugin-executable`
+and standalone `-load-resolved-plugin`) use the same sealed launcher; resolved
+SDK library/server pairs retain their loading protocol and have both binaries
+sealed. Launchers explicitly target the macOS host even when Xcode's `SDKROOT`
+names an iOS Simulator SDK. Set `IMPACT_CAPTURE_MACRO_TEXT_ENCODING=inherit` when
+`__CF_USER_TEXT_ENCODING` contains the current user's hex triple, or set an
+explicit value such as `0x1f5:0x0:0x0` for UID 501. This is off by default and
+rejects a different UID. A native launcher forwards the plugin's arguments inside
+the unchanged compiler sandbox. It does not bypass macro trust validation.
+Capture seals the encoding, launcher source and executable, receipt, and original
+plugin bytes; retained execution rejects changed inputs. Original plugin/package
+authentication and dependency uncertainty still apply. This option addresses
+plugin startup only and grants no mapping or runtime-isolation exemption.
 
 Run the macro-package integration on an account without approval for its pinned
 CasePaths macro revision. It checks the default trust error, one-head-build SIL
@@ -1104,6 +1269,10 @@ file list to its target GUID and Xcode PIF target metadata. Supported production
 products (including local package libraries, frameworks and app extensions) gain
 `recoveredRole` evidence. Test products, contradictory host/module settings,
 unknown product types, ambiguous records, and missing metadata remain unproved.
+For JSON projects, Xcode may permute the internal build-file IDs of linked
+package products between settings queries. Such snapshots must agree on the
+ID set, ordered product references and every other target field. Each ID must
+be unreferenced elsewhere in that target. All snapshots remain fingerprinted.
 The role and compiler import inventory must agree in both revisions before an
 existing declared UI/runtime boundary can narrow uncertainty. This does not create
 a runtime contract or UI feature mapping. Hosted tests still require their host
@@ -2024,10 +2193,25 @@ memory. This setting does not change the normal executable build or test executi
 Saved-graph selection needs no extraction workers.
 
 Fragments merge in original compiler-invocation order, preserving ownership and
-cross-module dispatch. At most N jobs/results are in flight, so an early slow
-module cannot accumulate every later parsed module in memory. Each job owns a
-unique temporary SIL file, removed on success or failure. Worker failures remain
-explicit conservative graph diagnostics.
+cross-module dispatch. For a sealed capture, one module at a time uses up to N
+workers to parse its primaries. Each batch has at most four primaries per worker
+and targets at most 48 MiB of input across all workers. This lets a free worker
+pick up another small primary while a larger file finishes. Larger or
+unknown-size primaries run alone. File size guides scheduling only. Each
+sealed fragment retains its digest check, and errors and evidence merge in
+path order. This avoids writing and decoding an archive per captured module.
+
+When a sealed capture contains Swift Testing declarations and N is greater
+than one, one worker inspects the linked images while the other workers read
+SIL. The next module can use the entire budget once inspection finishes.
+Discovery binding always waits for the full linked inventory. Missing
+evidence and process diagnostics continue to apply. The `linkedTestingRecords`
+and `captureConsumption` intervals can overlap. Use the parent `extraction`
+duration for elapsed time, counting it once.
+
+Without a capture, each compiler job owns a unique temporary SIL file, removed
+on success or failure. Worker failures remain explicit conservative graph
+diagnostics.
 
 Library clients can call `analysis.extractionCancellation.cancel()`. Cancellation
 is cooperative: queued jobs skip work, running compiler/parser jobs drain and
@@ -2094,8 +2278,8 @@ validation timing, and avoided compiler/parser work.
 Release measurements, fresh-extraction parity checks and reproduction commands
 are in [the module cache benchmark](Documentation/Benchmarks/ModuleCache.md).
 
-With multiple workers, completed extraction fragments are staged on disk and
-merged in compiler-inventory order. Single-worker extraction avoids this extra I/O. Workers immediately take another module, even when an earlier module is
+Without a capture, multiple workers stage completed fragments on disk, then
+merge in compiler-inventory order. Single-worker extraction avoids this extra I/O. Workers immediately take another module, even when an earlier module is
 slow. This bounds transient parsed-module memory by worker count and preserves
 ownership and diagnostic ordering. Extra staging I/O is the tradeoff; start with
 1–2 workers on memory-constrained CI runners and measure your project.

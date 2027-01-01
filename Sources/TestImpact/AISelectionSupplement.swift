@@ -182,7 +182,7 @@ enum AISelectionSupport {
             let module = String(key.prefix { $0 != ":" })
             let old = try CommandRunner.run("git", ["show", report.baseRevision + ":" + path], at: repository, allowFailure: true)
             let previous = old.status == 0 ? SwiftSourceSnapshot.parse(old.text, path: path, module: module).units : []
-            for unit in snapshot.units where ["function", "state", "declaration"].contains(unit.kind) {
+            for unit in snapshot.units where unit.isExecutableBody || ["state", "declaration"].contains(unit.kind) {
                 // Compare semantic fingerprints, so comment/whitespace-only edits
                 // do not introduce AI work or override a normal empty selection.
                 guard !previous.contains(where: { $0.key == unit.key && $0.fingerprint == unit.fingerprint }),

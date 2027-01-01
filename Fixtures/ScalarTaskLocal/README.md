@@ -25,3 +25,10 @@ symbol discriminators and source paths depend on the compilation directory.
 corrupted instructions and missing evidence on every supported test toolchain.
 The compiled controls separately expect conservative fallback on pre-6.4 SDKs;
 their bodies do not match the captured caller-isolated ABI contract.
+
+`UUID-Swift-6.4.4.sil` contains the equivalent native capture of `UUIDScope.swift`
+with an optional Foundation UUID key and a fresh UUID scoped value. It preserves
+the same two globals and seven complete function definitions. Reproduce it with
+`swiftc -parse-as-library -module-name UI -Onone -g -emit-sil UUIDScope.swift`.
+The shared archive/rejection control exercises both ABI fixtures on older test
+toolchains; the native compiler matrix separately checks its own emitted ABI.

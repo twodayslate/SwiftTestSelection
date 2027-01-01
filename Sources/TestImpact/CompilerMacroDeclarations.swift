@@ -9,36 +9,89 @@ import Foundation
 /// Private/SPI interfaces include declarations from serialized Swift modules.
 /// Source inputs separately cover internal macros in the module being built.
 struct CompilerMacroDeclarations: Codable, Sendable {
-    var version = 3
+    var version = 4
     var buildInputs: String
     var namesByModule: [String: Set<String>]
     // Keep the origin separate. A source declaration or another imported
     // module can expose the same spelling as a Testing macro.
     private var testingOnly: [String: Set<String>]?
+    private var testingSourceLocationOnly: [String: Set<String>]?
     private var declarationsDigest: String
 
-    init(buildInputs: String, namesByModule: [String: Set<String>], testingOnly: [String: Set<String>]? = nil) {
+    init(buildInputs: String, namesByModule: [String: Set<String>], testingOnly: [String: Set<String>]? = nil,
+         testingSourceLocationOnly: [String: Set<String>]? = nil) {
         self.buildInputs = buildInputs
         self.namesByModule = namesByModule
         self.testingOnly = testingOnly
-        declarationsDigest = Self.digest(namesByModule, testingOnly)
+        self.testingSourceLocationOnly = testingSourceLocationOnly
+        declarationsDigest = Self.digest(namesByModule, testingOnly, testingSourceLocationOnly)
     }
 
-    private static func digest(_ names: [String: Set<String>], _ testing: [String: Set<String>]?) -> String {
+    private static func digest(_ names: [String: Set<String>], _ testing: [String: Set<String>]?,
+                               _ sourceLocations: [String: Set<String>]?) -> String {
+        if let sourceLocations {
+            return HelperBindingContracts.digest(["all": names, "testingOnly": testing ?? [:], "testingSourceLocationOnly": sourceLocations])
+        }
         guard let testing else { return HelperBindingContracts.digest(names) }
         return HelperBindingContracts.digest(["all": names, "testingOnly": testing])
     }
 
     func unmodeledNames(module: String, source: SwiftSourceSnapshot) -> Set<String>? {
         guard let names = namesByModule[module] else { return nil }
-        guard version == 3, source.usesUnmodeledMacroPlugin == false else { return names }
+        guard (3...4).contains(version), source.usesUnmodeledMacroPlugin == false else { return names }
         return names.subtracting(testingOnly?[module] ?? [])
     }
 
+    func authenticatesTestingSourceLocation(module: String, source: SwiftSourceSnapshot) -> Bool {
+        version == 4 && source.usesUnmodeledMacroPlugin == false &&
+            namesByModule[module]?.contains("_sourceLocation") == true &&
+            testingSourceLocationOnly?[module]?.contains("_sourceLocation") == true
+    }
+
+    /// Declaration completeness for the SDK Testing macros only. The caller
+    /// must separately authenticate the unchanged source/import/build context
+    /// at both revisions. This is an identity proof, never an effect waiver.
+    func authenticatesTestingDeclarations(module: String, source: SwiftSourceSnapshot) -> Bool {
+        guard (3...4).contains(version), source.usesUnmodeledMacroPlugin == false,
+              let issues = source.helperDeclarationIssues, !issues.isEmpty,
+              let sdk = testingOnly?[module], let all = namesByModule[module],
+              source.ordinaryMacroImports?.contains("Testing") == true else { return false }
+        return issues.allSatisfy { issue in
+            let name: String
+            switch issue.kind {
+            case "unresolved-attribute":
+                guard ["@Test", "@Testing.Test", "@Suite", "@Testing.Suite"].contains(issue.spelling) else { return false }
+                name = String(issue.spelling.split(separator: ".").last ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "@"))
+            case "expression-macro":
+                guard ["#expect", "#require"].contains(issue.spelling) else { return false }
+                name = String(issue.spelling.dropFirst())
+            default: return false
+            }
+            return all.contains(name) && sdk.contains(name)
+        }
+    }
+
+    /// Compose SDK Testing synthesis with a native-index proof for every bare
+    /// Swift.MainActor attribute. Historical lookup still requires the caller's
+    /// full unchanged-source/import/declaration proof. A spelling, arbitrary
+    /// wrapper, qualified namesake or missing index never supplies this proof.
+    func authenticatesClosedDeclarations(module: String, source: SwiftSourceSnapshot) -> Bool {
+        guard (3...4).contains(version), source.usesUnmodeledMacroPlugin == false,
+              let issues = source.helperDeclarationIssues, !issues.isEmpty,
+              let names = namesByModule[module] else { return false }
+        let actors = issues.filter { $0.kind == "unresolved-global-actor" && $0.spelling == "@MainActor" }
+        if !actors.isEmpty {
+            guard source.indexedActor != nil, !names.contains("MainActor") else { return false }
+        }
+        var remaining = source
+        remaining.helperDeclarationIssues = issues.filter { !actors.contains($0) }
+        return remaining.helperDeclarationIssues?.isEmpty == true || authenticatesTestingDeclarations(module: module, source: remaining)
+    }
+
     func matches(_ artifact: XcodeBuildArtifact) -> Bool {
-        guard (2...3).contains(version), let build = artifact.helperBindingBuild, build.matches(artifact),
+        guard (2...4).contains(version), let build = artifact.helperBindingBuild, build.matches(artifact),
               buildInputs == artifact.helperBindingInputs, build.fingerprint == buildInputs else { return false }
-        return declarationsDigest == Self.digest(namesByModule, testingOnly)
+        return declarationsDigest == Self.digest(namesByModule, testingOnly, testingSourceLocationOnly)
     }
 
     private struct ImportedModule: Decodable {
@@ -61,7 +114,8 @@ struct CompilerMacroDeclarations: Codable, Sendable {
     /// Decode the token following each possible declaration keyword in isolation.
     /// Newer interface syntax elsewhere in the file cannot hide a declaration
     /// from the pinned Swift parser. Matches inside comments only widen lookup.
-    static func names(in text: String, excludingTestingPlugin: Bool = false) -> Set<String> {
+    static func names(in text: String, excludingTestingPlugin: Bool = false,
+                      excludingTestingSourceLocation: Bool = false) -> Set<String> {
         guard text.contains("macro") else { return [] }
         let bytes = Data(text.utf8), keyword = Data("macro".utf8)
         var names = Set<String>()
@@ -80,7 +134,9 @@ struct CompilerMacroDeclarations: Codable, Sendable {
                           let name = tokens.next(), name.rawTokenKind == .identifier || name.rawTokenKind == .keyword else { return }
                     let spelling = String(decoding: name.tokenText, as: UTF8.self)
                     let identifier = spelling.trimmingCharacters(in: CharacterSet(charactersIn: "`"))
-                    if excludingTestingPlugin, let implementations = testingImplementations[identifier] {
+                    let implementations = excludingTestingSourceLocation && identifier == "_sourceLocation" ?
+                        Set(["SourceLocationMacro"]) : (excludingTestingPlugin ? testingImplementations[identifier] : nil)
+                    if let implementations {
                         // Check each overload in the compiler-printed interface.
                         // A different implementation or unfamiliar formatting
                         // retains the name even if another overload is modeled.
@@ -112,7 +168,14 @@ struct CompilerMacroDeclarations: Codable, Sendable {
         }
     }
 
-    static func capture(modules: Set<String>, sil: CapturedSIL, build: HelperBindingBuildEvidence) throws -> Self {
+    private struct InterfaceNames: Sendable {
+        var all: Set<String>
+        var excludingTesting: Set<String>
+        var excludingLocations: Set<String>
+    }
+
+    static func capture(modules: Set<String>, sil: CapturedSIL, build: HelperBindingBuildEvidence,
+                        workers: Int = 1) throws -> Self {
         guard sil.diagnostics.isEmpty, let sources = sil.compiledSourcePaths else { throw ImpactError("Incomplete Swift source inventory for macro lookup") }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("module-interfaces-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -129,6 +192,7 @@ struct CompilerMacroDeclarations: Codable, Sendable {
 
         var results: [String: Set<String>] = [:]
         var testingOnly: [String: Set<String>] = [:]
+        var sourceLocationOnly: [String: Set<String>] = [:]
         for module in modules.sorted() {
             guard let command = sil.moduleInterfaceCommands[module], let frontend = command.first,
                   let expected = build.importedModules[module] else { continue }
@@ -172,43 +236,49 @@ struct CompilerMacroDeclarations: Codable, Sendable {
             guard try sealedInputsMatch() else { continue }
             let plugin = URL(fileURLWithPath: frontend).deletingLastPathComponent().deletingLastPathComponent()
                 .appendingPathComponent("lib/swift/host/plugins/testing/libTestingMacros.dylib").resolvingSymlinksInPath()
-            var names = sourceNames
-            var testing = Set<String>()
-            var complete = true
-            for imported in imports {
-                guard let path = imported.modulePath else { continue } // A Clang PCM cannot declare a Swift macro.
+            // Each frontend reads the same explicit, sealed import map. A
+            // worker owns its output and returns only the declaration names.
+            // Clang PCMs cannot declare Swift macros.
+            let swift = imports.compactMap { item in item.modulePath.map { (item.moduleName, $0) } }
+            let interfaces = try BoundedWork.map(swift, workers: workers) { name, path -> InterfaceNames? in
                 let file = URL(fileURLWithPath: path).resolvingSymlinksInPath()
                 let output = directory.appendingPathComponent(UUID().uuidString + ".private.swiftinterface")
-                var args = Array(command.dropFirst()) + clangCASArguments + ["-module-name", imported.moduleName, "-explicit-swift-module-map-file", map,
+                var args = Array(command.dropFirst()) + clangCASArguments + ["-module-name", name, "-explicit-swift-module-map-file", map,
                     "-disable-implicit-swift-modules", "-Xcc", "-fno-implicit-modules", "-enable-library-evolution",
                     "-emit-private-module-interface-path", output.path, "-merge-modules", "-o", "/dev/null"]
-                if imported.moduleName == "Swift" { args.append("-parse-stdlib") }
-                let dump = try CommandRunner.run(frontend, args + [file.path], at: directory, allowFailure: true)
+                if name == "Swift" { args.append("-parse-stdlib") }
+                let dump = try CommandRunner.run(frontend, args + [file.path], at: directory,
+                    allowFailure: true, waitForTerminationSignal: true)
                 guard completeInterface(dump), let text = try? String(contentsOf: output, encoding: .utf8),
-                      text.hasPrefix("// swift-interface-format-version: 1.0\n") else {
-                    complete = false
-                    break
-                }
+                      text.hasPrefix("// swift-interface-format-version: 1.0\n") else { return nil }
+                try FileManager.default.removeItem(at: output)
                 let importedNames = Self.names(in: text)
-                if imported.moduleName == "Testing", let digest = build.inputFiles[plugin.path],
+                if name == "Testing", let digest = build.inputFiles[plugin.path],
                    try ArtifactFiles.digest(plugin) == digest {
                     // CompilerMacroInputs recognizes this toolchain plugin.
                     // Registration, traits and assertion bodies are compared
                     // separately by SwiftTestingRegistrationComparison.
-                    let remaining = Self.names(in: text, excludingTestingPlugin: true)
-                    testing.formUnion(importedNames.subtracting(remaining))
-                    names.formUnion(remaining)
-                } else {
-                    names.formUnion(importedNames)
+                    return .init(all: importedNames, excludingTesting: Self.names(in: text, excludingTestingPlugin: true),
+                        excludingLocations: Self.names(in: text, excludingTestingSourceLocation: true))
                 }
-                try FileManager.default.removeItem(at: output)
+                return .init(all: importedNames, excludingTesting: importedNames, excludingLocations: importedNames)
             }
-            if complete, try sealedInputsMatch() {
-                results[module] = names.union(testing)
-                if !testing.isEmpty { testingOnly[module] = testing.subtracting(names) }
+            let complete = interfaces.compactMap { $0 }
+            guard complete.count == swift.count, try sealedInputsMatch() else { continue }
+            var names = sourceNames, testing = Set<String>()
+            var sourceLocations = Set<String>(), otherSourceLocations = sourceNames
+            for entry in complete {
+                sourceLocations.formUnion(entry.all.subtracting(entry.excludingLocations))
+                otherSourceLocations.formUnion(entry.excludingLocations)
+                testing.formUnion(entry.all.subtracting(entry.excludingTesting))
+                names.formUnion(entry.excludingTesting)
             }
+            results[module] = names.union(testing)
+            if !testing.isEmpty { testingOnly[module] = testing.subtracting(names) }
+            if !sourceLocations.isEmpty { sourceLocationOnly[module] = sourceLocations.subtracting(otherSourceLocations) }
         }
-        return Self(buildInputs: build.fingerprint, namesByModule: results, testingOnly: testingOnly.isEmpty ? nil : testingOnly)
+        return Self(buildInputs: build.fingerprint, namesByModule: results, testingOnly: testingOnly.isEmpty ? nil : testingOnly,
+                    testingSourceLocationOnly: sourceLocationOnly.isEmpty ? nil : sourceLocationOnly)
     }
 }
 

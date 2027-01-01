@@ -32,11 +32,16 @@ public enum GraphArchive {
         var dynamicDeclarationModules: [String: [String: Set<String>]]?
         var modeledDiscoveryBodies: Set<Int>?
         var nominalTypeContexts: [String: String]?
+        var instructionSourceLines: [String: [String: Set<Int>]]?
+        var independentDependencies: [String: Set<String>]?
+        var branchReferences: [String: SILBranchReferences.Body]?
+        var processEnvironment: [String: SILProcessEnvironment.Evidence]?
         /// Optional for archives written before factory-effect evidence existed.
         var testVTableEntries: [String: Set<String>]?
         var swiftTestingEntryRoots: [String: [Int]]?
         var swiftTestingProcessInventoryVersion: Int?
         var swiftTestingProcessFailures: [String: String]?
+        var swiftTestingSDKRunnerTargets: Set<String>?
         var swiftTestingFactoriesByTarget: [String: Set<String>]?
         var swiftTestingCasesByTarget: [String: Set<XCTestDiscoveryCase>]?
         var swiftTestingLinkedRecordsVerified: Bool?
@@ -48,6 +53,7 @@ public enum GraphArchive {
         var swiftTestingRuntimeBodies: [String: SwiftTestingRuntimeProof.Body]?
         var swiftTestingTaskLocals: [String: SwiftTestingTaskLocalProof.Evidence]?
         var genericDispatch: [String: SILGenericDispatch.Body]?
+        var swiftTestingCaseProviders: [String: SwiftTestingCaseProviderProof.Evidence]?
         var swiftTestingScopeFlows: [String: SwiftTestingRuntimeProof.ScopeFlow]?
         var swiftTestingRuntimeArguments: [String: SwiftTestingRuntimeProof.Arguments]?
         var swiftTestingRuntimeTraits: [String: SwiftTestingRuntimeProof.Traits]?
@@ -100,9 +106,14 @@ public enum GraphArchive {
             })
             modeledDiscoveryBodies = Set(graph.functions.values.filter { $0.hasModeledDiscoveryInstructions == true }.map { ids[$0.id]! })
             nominalTypeContexts = graph.functions.compactMapValues(\.nominalTypeContext)
+            instructionSourceLines = graph.functions.compactMapValues(\.instructionSourceLines)
+            independentDependencies = graph.functions.compactMapValues(\.independentDependencies)
+            branchReferences = graph.functions.compactMapValues(\.branchReferences)
+            processEnvironment = graph.functions.compactMapValues(\.processEnvironment)
             testVTableEntries = graph.testVTableEntries
             swiftTestingProcessInventoryVersion = graph.swiftTestingProcessInventoryVersion
             swiftTestingProcessFailures = graph.swiftTestingProcessFailures
+            swiftTestingSDKRunnerTargets = graph.swiftTestingSDKRunnerTargets
             swiftTestingFactoriesByTarget = graph.swiftTestingFactoriesByTarget
             swiftTestingCasesByTarget = graph.swiftTestingCasesByTarget
             swiftTestingLinkedRecordsVerified = graph.swiftTestingLinkedRecordsVerified
@@ -114,6 +125,7 @@ public enum GraphArchive {
             swiftTestingRuntimeBodies = graph.functions.compactMapValues(\.swiftTestingRuntimeBody)
             swiftTestingTaskLocals = graph.functions.compactMapValues(\.swiftTestingTaskLocal)
             genericDispatch = graph.functions.compactMapValues(\.genericDispatch)
+            swiftTestingCaseProviders = graph.functions.compactMapValues(\.swiftTestingCaseProvider)
             swiftTestingScopeFlows = graph.functions.compactMapValues(\.swiftTestingScopeFlow)
             swiftTestingRuntimeArguments = graph.functions.compactMapValues(\.swiftTestingRuntimeArguments)
             swiftTestingRuntimeTraits = graph.functions.compactMapValues(\.swiftTestingRuntimeTraits)
@@ -137,6 +149,7 @@ public enum GraphArchive {
             graph.testVTableEntries = testVTableEntries
             graph.swiftTestingProcessInventoryVersion = swiftTestingProcessInventoryVersion
             graph.swiftTestingProcessFailures = swiftTestingProcessFailures
+            graph.swiftTestingSDKRunnerTargets = swiftTestingSDKRunnerTargets
             graph.swiftTestingFactoriesByTarget = swiftTestingFactoriesByTarget
             graph.swiftTestingCasesByTarget = swiftTestingCasesByTarget
             graph.swiftTestingLinkedRecordsVerified = swiftTestingLinkedRecordsVerified
@@ -216,12 +229,17 @@ public enum GraphArchive {
                 guard cursor == row.count, graph.functions[node.id] == nil else { throw ImpactError("Invalid compact graph node record") }
                 if modeledDiscoveryBodies?.contains(row[0]) == true { node.hasModeledDiscoveryInstructions = true }
                 node.nominalTypeContext = nominalTypeContexts?[node.id]
+                node.instructionSourceLines = instructionSourceLines?[node.id]
+                node.independentDependencies = independentDependencies?[node.id]
+                node.branchReferences = branchReferences?[node.id]
+                node.processEnvironment = processEnvironment?[node.id]
                 node.swiftTestingFormattingRequirements = swiftTestingFormattingRequirements?[node.id]
                 node.swiftTestingDiscoveryReferences = swiftTestingDiscoveryReferences?[node.id]
                 node.swiftTestingTraitProducers = swiftTestingTraitProducers?[node.id]
                 node.swiftTestingRuntimeBody = swiftTestingRuntimeBodies?[node.id]
                 node.swiftTestingTaskLocal = swiftTestingTaskLocals?[node.id]
                 node.genericDispatch = genericDispatch?[node.id]
+                node.swiftTestingCaseProvider = swiftTestingCaseProviders?[node.id]
                 node.swiftTestingScopeFlow = swiftTestingScopeFlows?[node.id]
                 node.swiftTestingRuntimeArguments = swiftTestingRuntimeArguments?[node.id]
                 node.swiftTestingRuntimeTraits = swiftTestingRuntimeTraits?[node.id]
@@ -264,6 +282,62 @@ public enum GraphArchive {
         snapshot.dependencies = graph
     }
 
+    private static func checkedPayload(_ data: Data) throws -> Data {
+        guard data.count >= magic.count + 64 else { throw ImpactError("Truncated compact graph") }
+        let payload = data.dropFirst(magic.count + 64)
+        guard String(decoding: data.dropFirst(magic.count).prefix(64), as: UTF8.self) == XcodeGraphCache.digest(payload) else {
+            throw ImpactError("Compact graph checksum mismatch")
+        }
+        return payload
+    }
+
+    /// Independent reads from the same immutable, checksummed envelope.
+    /// Keep the dependency graph mandatory. The header is sufficient to
+    /// start authenticating the build, never to validate mappings or run.
+    struct PendingDependencies: Sendable {
+        private struct Header: Decodable {
+            struct Graph: Decodable { var schema: Int }
+            var metadata: Data
+            var graph: Graph
+        }
+        private enum Part: Sendable {
+            case dependencies(DependencyGraph)
+            case verified(XcodeTestGraph)
+        }
+
+        private let payload: Data
+        let metadata: XcodeTestGraph
+
+        init?(_ data: Data) throws {
+            guard data.starts(with: magic) else { return nil }
+            payload = try checkedPayload(data)
+            let header = try PropertyListDecoder().decode(Header.self, from: payload)
+            metadata = try JSONDecoder().decode(XcodeTestGraph.self, from: header.metadata)
+            guard metadata.dependencies == nil else { throw ImpactError("Ambiguous compact graph dependencies") }
+        }
+
+        /// Both operations must finish successfully before the caller gets
+        /// the full graph. Decoding never reopens the graph file.
+        func finish(checking verify: @escaping @Sendable (inout XcodeTestGraph) throws -> Void) throws -> XcodeTestGraph {
+            let parts = try BoundedWork.map([true, false], workers: 2) { decode -> Part in
+                if decode {
+                    let envelope = try PropertyListDecoder().decode(Envelope.self, from: payload)
+                    guard let packed = envelope.graph else { throw ImpactError("Missing compact dependency graph") }
+                    return .dependencies(try packed.unpack())
+                }
+                var graph = metadata
+                try verify(&graph)
+                return .verified(graph)
+            }
+            guard case .dependencies(let dependencies) = parts[0], case .verified(var graph) = parts[1] else {
+                throw ImpactError("Incomplete retained graph verification")
+            }
+            graph.dependencies = dependencies
+            upgradeDiscovery(&graph)
+            return graph
+        }
+    }
+
     static func decodeValue<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         guard data.starts(with: magic) else {
             if type == XcodeTestGraph.self {
@@ -273,12 +347,7 @@ public enum GraphArchive {
             }
             return try JSONDecoder().decode(type, from: data)
         }
-        guard data.count >= magic.count + 64 else { throw ImpactError("Truncated compact graph") }
-        let payload = data.dropFirst(magic.count + 64)
-        guard String(decoding: data.dropFirst(magic.count).prefix(64), as: UTF8.self) == XcodeGraphCache.digest(payload) else {
-            throw ImpactError("Compact graph checksum mismatch")
-        }
-        let envelope = try PropertyListDecoder().decode(Envelope.self, from: payload)
+        let envelope = try PropertyListDecoder().decode(Envelope.self, from: checkedPayload(data))
         if type == XcodeTestGraph.self {
             var graph = try JSONDecoder().decode(XcodeTestGraph.self, from: envelope.metadata)
             graph.dependencies = try envelope.graph?.unpack()

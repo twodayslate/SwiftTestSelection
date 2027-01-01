@@ -128,3 +128,52 @@ private func extractionLog(_ modules: [String], root: URL) -> String {
     #expect(stopped.diagnostics.contains { $0.contains("cancelled") })
     #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).allSatisfy { !$0.hasPrefix("impact-") })
 }
+
+@Test func capturedPrimariesPreserveOrderedEvidenceAndRejectTampering() throws {
+    let root = try extractionFixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    var files = ["C", "A", "B"].map { root.appendingPathComponent($0 + ".sil") }
+    // Span more than one primary window with two or three workers. Duplicate
+    // definitions must still merge into the same evidence as a serial scan.
+    for index in 0..<10 {
+        let extra = root.appendingPathComponent("Z\(index).sil")
+        try FileManager.default.copyItem(at: root.appendingPathComponent("A.sil"), to: extra)
+        files.append(extra)
+    }
+    let capture = CapturedSIL(modules: ["A": files], fingerprints: try Dictionary(uniqueKeysWithValues:
+        files.map { ($0.path, try ArtifactFiles.digest($0)) }), diagnostics: [])
+    let serial = try #require(try capture.parse(module: "A", sourceRoot: root))
+    #expect(serial.functions["shared"]?.dependencies == ["A", "B", "C"])
+    #expect(serial.functions["shared"]?.regions.map(\.path) == ["A.swift", "B.swift", "C.swift"])
+    #expect(serial.dispatchTargets["Protocol.helper"] == ["A", "B", "C"])
+    for workers in [2, 3, 8] {
+        let parallel = try #require(try capture.parse(module: "A", sourceRoot: root, workers: workers))
+        #expect(parallel.functions == serial.functions)
+        #expect(parallel.dispatchTargets == serial.dispatchTargets)
+        #expect(parallel.sharedSymbols == serial.sharedSymbols)
+        #expect(parallel.importedSymbols == serial.importedSymbols)
+        #expect(parallel.externalWitnesses == serial.externalWitnesses)
+    }
+    let cancellation = XcodeExtractionCancellation()
+    cancellation.cancel()
+    #expect(throws: ImpactError.self) {
+        try capture.parse(module: "A", sourceRoot: root, workers: 3, cancellation: cancellation)
+    }
+
+    func extract() -> DependencyGraph {
+        XcodeCompilerGraph.extract(log: extractionLog(["A"], root: root), sourceRoot: root,
+            directory: root, derived: root, progress: { _ in }, ownership: ["A": ["A.swift", "B.swift", "C.swift"]],
+            workers: 3, captured: capture, allowCompilerReplay: false)
+    }
+    let graph = extract()
+    #expect(graph.diagnostics.isEmpty)
+    #expect(graph.functions["shared"]?.dependencies.isSuperset(of: ["A", "B", "C"]) == true)
+    try Data("modified".utf8).write(to: root.appendingPathComponent("Z9.sil"))
+    #expect(extract().diagnostics.contains { $0.contains("input/output changed") && $0.contains("Z9.sil") })
+    // The lexicographically earlier failure wins even if C finishes first.
+    for name in ["C", "B"] { try Data("modified".utf8).write(to: root.appendingPathComponent(name + ".sil")) }
+    let invalid = extract()
+    #expect(invalid.functions.isEmpty)
+    #expect(invalid.diagnostics.contains { $0.contains("input/output changed") && $0.contains("B.sil") })
+    #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("events").path))
+}

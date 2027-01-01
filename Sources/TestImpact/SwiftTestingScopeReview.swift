@@ -55,10 +55,10 @@ extension SwiftTestingReview {
                           !editingConsumer, consumers == readers, state.resetBeforeRead.isEmpty else {
                         throw ImpactError("Case storage requires a hostless target, an unrelated edit and exact case readers")
                     }
-                    try verifyStorage(rule, in: module, implementation: bound.implementation, files: files)
+                    try verifyStorage(rule, in: module, implementation: bound.implementation, provider: bound.provider, files: files)
                     eligible = consumers
                 } else {
-                    try verifyRunner(rule, implementation: bound.implementation, files: files)
+                    try verifyRunner(rule, implementation: bound.implementation, provider: bound.provider, files: files)
                     let editingReader = readers.contains { paths.path(from: graph.swiftTestingEntryRoots?[$0] ?? []) != nil }
                     if editingReader {
                         guard edit.swiftTestingRole == "test",
@@ -124,7 +124,7 @@ extension SwiftTestingReview {
     }
 
     private func bind(_ rule: SwiftTestingScopeRule, module: String) throws
-        -> (callback: String, implementation: FunctionNode, consumers: Set<String>) {
+        -> (callback: String, implementation: FunctionNode, provider: SwiftTestingScopeBindings.Provider, consumers: Set<String>) {
         let prefix = rule.trait + ".provideScope(for:testCase:performing:)"
         let implementations = (index.byFile[rule.source] ?? []).compactMap { graph.functions[$0] }.filter {
             $0.module == module && $0.name == prefix && $0.nominalTypeContext == module + "." + rule.trait
@@ -133,6 +133,7 @@ extension SwiftTestingReview {
             throw ImpactError("Cannot resolve concrete callback " + module + "." + prefix)
         }
         var consumers = Set<String>(), callbacks = Set<String>()
+        var provider: SwiftTestingScopeBindings.Provider?
         for factory in graph.functions.values where factory.module == module {
             guard let traits = factory.swiftTestingRuntimeTraits,
                   traits.producers.contains(where: { graph.functions[$0]?.name == rule.trait + ".init()" }) else { continue }
@@ -140,7 +141,9 @@ extension SwiftTestingReview {
                   let witnesses = factory.swiftTestingRuntimeWitnesses, traits.witnessCount == witnesses.count else {
                 throw ImpactError("Incomplete trait witness inventory at " + factory.id)
             }
-            try SwiftTestingScopeBindings(graph: graph).provider(for: rule.trait, in: module, witnesses: witnesses)
+            let proof = try SwiftTestingScopeBindings(graph: graph).provider(for: rule.trait, in: module, witnesses: witnesses)
+            guard provider == nil || provider == proof else { throw ImpactError("Conflicting scope providers for " + rule.trait) }
+            provider = proof
             let matches = witnesses.filter { id, scope in
                 guard scope, let node = graph.functions[id], node.module == module,
                       node.swiftTestingScopeFlow?.forwards == [implementation.id: 2],
@@ -155,11 +158,11 @@ extension SwiftTestingReview {
                 if traits.suite ? roots.contains(callback) : roots.contains(factory.id) { consumers.insert(test) }
             }
         }
-        guard callbacks.count == 1, let callback = callbacks.first, !consumers.isEmpty,
+        guard callbacks.count == 1, let callback = callbacks.first, let provider, !consumers.isEmpty,
               consumers.isSubset(of: Set(current.tests)), consumers.allSatisfy({ graph.swiftTestingEntryRoots?[$0]?.isEmpty == false }) else {
             throw ImpactError("Missing or ambiguous compiler-bound consumers of " + prefix)
         }
-        return (callback, implementation, consumers)
+        return (callback, implementation, provider, consumers)
     }
 
     /// Bind the source entry and its construction before either a scope or
@@ -198,9 +201,9 @@ extension SwiftTestingReview {
     }
 
     private func verifyStorage(_ rule: SwiftTestingScopeRule, in module: String, implementation: FunctionNode,
-                               files: TestingReviewFiles) throws {
+                               provider: SwiftTestingScopeBindings.Provider, files: TestingReviewFiles) throws {
         guard let store = rule.store else { throw ImpactError("Missing concrete store") }
-        let address = try SwiftTestingScopeBindings(graph: graph).storage(implementation, store: store)
+        let address = try SwiftTestingScopeBindings(graph: graph).storage(implementation, store: store, provider: provider)
         let getters = Set(graph.functions.values.filter { $0.module == module && $0.name == "static " + store + ".current.getter" }.map(\.id))
         guard getters.count == 1, let getter = getters.first,
               graph.functions[getter]?.compilerReferences == [address, "$ss9TaskLocalC8get_aeicxyF"] else {
@@ -220,7 +223,8 @@ extension SwiftTestingReview {
         }
     }
 
-    private func verifyRunner(_ rule: SwiftTestingScopeRule, implementation: FunctionNode, files: TestingReviewFiles) throws {
+    private func verifyRunner(_ rule: SwiftTestingScopeRule, implementation: FunctionNode,
+                              provider: SwiftTestingScopeBindings.Provider, files: TestingReviewFiles) throws {
         guard let path = rule.runner, let blob = rule.runnerBlob, let app = rule.application,
               let evidence = try? files.pinned(path, blob: blob),
               let runner = try? JSONDecoder().decode([String: String].self, from: evidence),
@@ -233,6 +237,6 @@ extension SwiftTestingReview {
               cleanup.name == rule.trait + ".withCleanup(_:)", cleanup.regions.contains(where: { $0.path == rule.source }) else {
             throw ImpactError("Missing bound cleanup for " + rule.trait)
         }
-        try SwiftTestingScopeBindings(graph: graph).runner(implementation, cleanup: cleanup, effect: rule.effect)
+        try SwiftTestingScopeBindings(graph: graph).runner(implementation, cleanup: cleanup, effect: rule.effect, provider: provider)
     }
 }

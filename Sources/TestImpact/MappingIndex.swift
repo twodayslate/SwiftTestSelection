@@ -11,21 +11,24 @@ struct MappingIndex {
     init(_ mappings: UIFeatureMappings, snapshot: XcodeTestGraph, graph: DependencyGraph, index: DependencyIndex) {
         let capturedPaths = mappings.features.contains { !($0.when?.sourcePatterns.isEmpty ?? true) }
             ? UIConditionContext.Side(revision: "head", snapshot: snapshot, changed: []).sourcePaths : []
+        let lookup = SymbolLookup(mappings, graph: graph)
         for feature in mappings.features {
             var symbols = Set<String>()
-            let sourcePatterns = ((feature.sources ?? []) + (feature.when?.sourcePatterns ?? [])).map(Glob.init)
+            let boundaries = (feature.sources ?? []).map(Glob.init)
+            let conditions = (feature.when?.sourcePatterns ?? []).map(Glob.init)
+            let sourcePatterns = boundaries + conditions
             for (path, ids) in index.byFile where sourcePatterns.contains(where: { $0.matches(path) }) { symbols.formUnion(ids) }
-            for match in Self.symbolMatches(feature, graph: graph) {
+            for match in lookup.matches(feature) {
                 symbols.formUnion(match.roots)
                 if match.roots.isEmpty { unresolvedEntries[feature.name, default: []].append("symbols: " + match.pattern) }
             }
-            for pattern in feature.sources ?? [] where !index.byFile.keys.contains(where: { Glob(pattern).matches($0) }) {
-                unresolvedEntries[feature.name, default: []].append("sources: " + pattern)
+            for pattern in boundaries where !index.byFile.keys.contains(where: pattern.matches) {
+                unresolvedEntries[feature.name, default: []].append("sources: " + pattern.literal)
             }
             // Direct-change predicates resolve against captured sources, including
             // files with no emitted functions. Boundary roots still require SIL.
-            for pattern in feature.when?.sourcePatterns ?? [] where !capturedPaths.contains(where: { Glob(pattern).matches($0) }) {
-                unresolvedEntries[feature.name, default: []].append("sources: " + pattern)
+            for pattern in conditions where !capturedPaths.contains(where: pattern.matches) {
+                unresolvedEntries[feature.name, default: []].append("sources: " + pattern.literal)
             }
             roots[feature.name] = symbols
             var selected = Set<String>()
@@ -39,11 +42,33 @@ struct MappingIndex {
         }
     }
 
-    /// Preserve each entry's resolution independently of sibling/source roots.
-    static func symbolMatches(_ feature: UIFeatureMappings.Feature, graph: DependencyGraph) -> [(pattern: String, roots: Set<String>)] {
-        ((feature.symbols ?? []) + (feature.when?.symbolPatterns ?? [])).map { pattern in
-            let glob = Glob(pattern)
-            return (pattern, Set(graph.functions.values.lazy.filter { glob.matches($0.module + "." + $0.name) }.map(\.id)))
+    /// Resolve all requested literals in one pass. Keep every compiler ID for
+    /// a display name and report missing entries in their declaration order.
+    struct SymbolLookup {
+        private let graph: DependencyGraph
+        private var literals: [String: Set<String>] = [:]
+
+        init(_ mappings: UIFeatureMappings, graph: DependencyGraph) {
+            self.graph = graph
+            for feature in mappings.features {
+                for pattern in Self.patterns(feature) where !pattern.contains("*") { literals[pattern] = [] }
+            }
+            guard !literals.isEmpty else { return }
+            for node in graph.functions.values {
+                literals[node.module + "." + node.name]?.insert(node.id)
+            }
+        }
+
+        private static func patterns(_ feature: UIFeatureMappings.Feature) -> [String] {
+            (feature.symbols ?? []) + (feature.when?.symbolPatterns ?? [])
+        }
+
+        func matches(_ feature: UIFeatureMappings.Feature) -> [(pattern: String, roots: Set<String>)] {
+            Self.patterns(feature).map { pattern in
+                if let roots = literals[pattern] { return (pattern, roots) }
+                let glob = Glob(pattern)
+                return (pattern, Set(graph.functions.values.lazy.filter { glob.matches($0.module + "." + $0.name) }.map(\.id)))
+            }
         }
     }
 }

@@ -40,7 +40,8 @@ import Testing
         #expect(node.dependencies == ["callback"])
         #expect(node.dynamicDeclarations == ["Example.helper"])
         #expect(node.uncertainties == ["Dynamic dispatch: class_method Example.helper", "Indirect function invocation", "Global state access", "Shared state access"])
-        #expect(parsed.dispatchTargets == ["Example.helper": ["helper"]])
+        #expect(parsed.dispatchTargets == ["Example.helper": ["helper"],
+            SILModule.argumentInventoryPrefix + "Tests": ["version:1"]])
     }
 }
 
@@ -164,4 +165,102 @@ func receiverMetatypeInputsExcludeOnlyProvenUnusedValues(kind: String) {
     """
     let node = SILParser.parse(sil, module: "UI", sourceRoot: URL(fileURLWithPath: "/tmp")).functions["factory"]!
     #expect(node.receiverTypeOrigins?.contains("input:XCUIApplication") == !["unused", "samePrefix"].contains(kind))
+}
+
+@Test func silMetadataFastPathsPreserveDelimiterAndQuotationRules() {
+    let markers = ["", ", loc ", ", scope ", " // ", ", loc", ", scope", " //", " //x", ", locate ", ", loc \u{301}"]
+    for instruction in ["", "bb0:", "  %0 = load %1 : $*Int\t", "%2 = function_ref @Café", "%3 = apply %4<τ_0_0>()", "😀"] {
+        for first in markers {
+            for second in markers {
+                let line = instruction + first + "body" + second + "tail"
+                let expected = line.components(separatedBy: ", loc ")[0].components(separatedBy: ", scope ")[0]
+                    .components(separatedBy: " // ")[0]
+                #expect(line.silInstructionPrefix() == expected)
+                if let commentFree = line.asciiSILInstructionPrefix(keepingLocations: true) {
+                    #expect(commentFree == line.components(separatedBy: " // ")[0])
+                }
+            }
+        }
+    }
+    // A branch constant can include literal metadata bytes and escaped quotes.
+    let instruction = #"%1 = string_literal utf8 "a\" // b, loc c, scope d""#
+    #expect(SILBranchReferences.clean("  " + instruction + #", loc "/tmp/Test.swift":1:1"#) == instruction)
+    #expect(SILBranchReferences.clean("  %2 = apply %1() // comment") == "%2 = apply %1()")
+    for line in ["", " \t\r\n", " global_addr ", "xglobal_addr \u{301}", "global_addr 😀", "\u{A0}x\u{2003}"] {
+        #expect(line.containsASCII("global_addr ") == line.contains("global_addr "))
+        #expect(line.trimmingSILWhitespace() == line.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+}
+
+@Test func silOperandScanningPreservesEveryRegexMatch() throws {
+    let cases = [
+        "", "%", "@", "%%%12 %z_3%X %0 %0", "@@first @second:third @%1\t@last",
+        "apply %12<T>(%12, %1) : $@convention(thin) (@owned Foo) -> ()",
+        "store %value to [init] %3 : $*τ_0_0", "é @café:%été %\u{301} %17χ @α\u{2003}@β",
+        "string_literal utf8 \"%1@quoted:%_2\" // %trailing @comment",
+    ] + (0...127).compactMap { value in
+        UnicodeScalar(value).map { "%1\($0)X %2 @a\($0)b @c" }
+    }
+    for (token, pattern, group) in [(SILToken.value, #"%\w+"#, 0), (.symbol, #"@([^\s:]+)"#, 1)] {
+        let expression = try NSRegularExpression(pattern: pattern)
+        for line in cases {
+            var observed: [String] = []
+            token.forEach(in: line) { observed.append($0) }
+            let expected = expression.matches(in: line, range: NSRange(line.startIndex..., in: line))
+                .map { (line as NSString).substring(with: $0.range(at: group)) }
+            #expect(observed == expected, "\(line.debugDescription)")
+        }
+    }
+}
+
+@Test func silAssignmentAndKeywordScansPreserveBoundaries() {
+    let keys: [StaticString] = ["", " ", " = ", " = load", " = function_ref ", "_method", "apply", "="]
+    for line in ["", "=", " = ", "a = b = c", "%2 = load %1", "== = apply", "%τ = apply %a",
+                 " = \u{301}x = @name", " = function_ref ", " = function_ref \u{301}", "a_method",
+                 "apply\u{301}", "a =  =  = load", "apply\0apply", "x = loadé"] {
+        let expected = line.range(of: " = ").map { String(line[$0.upperBound...]) } ?? line
+        #expect(line.silRightHandSide() == expected)
+        for key in keys {
+            let literal = key.description
+            #expect(line.containsASCII(key) == (literal.isEmpty || line.contains(literal)))
+        }
+    }
+}
+
+@Test func simpleSILLocationsPreserveFirstMatchAndFullGrammar() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("File.swift").path
+    let next = " loc \"\(file)\":99:1"
+    let ordinary = " loc \"\(file)\":005:2, scope 1"
+    #expect(ordinary.simpleSILLocation()?.line == 5)
+    #expect(ordinary.simpleSILLocation()?.path == file)
+    #expect(" loc * \"\(file)\":8:1".simpleSILLocation()?.line == 8)
+    #expect(" loc \"@__swiftmacro_Test.swift\":7:1".simpleSILLocation()?.path == "@__swiftmacro_Test.swift")
+
+    let cases: [(String, Int?)] = [
+        (ordinary + next, 5), (" loc * \"\(file)\":7:0" + next, 7),
+        ("\tloc \"\(file)\":3:4", 3), (" alloc " + next, 99),
+        (" loc \"\(file)\":8:" + next, 99), (" loc \"\(file)\":9", nil),
+        (" loc \"\(file)\":99999999999999999999999999:8" + next, nil),
+        (" loc \"\(file)\":0:1" + next, nil),
+        (" loc \"relative.swift\":1:1" + next, nil),
+        (" loc \"@__swiftmacro_Test.swift\":7:1" + next, nil),
+        (" loc * \"@__swiftmacro_Test.swift\":7:1" + next, nil),
+        (" loc \"\":1:1" + next, 99),
+        (" loc \"\(file)\":9:99999999999999999999999", 9),
+        (" loc \"\(file)", nil), (" loc \"\(file)\":", nil)
+    ]
+    for (annotation, expected) in cases {
+        let body = """
+        sil hidden @read : $@convention(thin) () -> () {
+          %0 = integer_literal $Builtin.Int64, 1,\(annotation)
+        } // end sil function 'read'
+        """
+        let parsed = SILParser.parse(body, module: "Fixture", sourceRoot: root)
+        let node = try #require(parsed.functions["read"])
+        let regions = expected.map { [SourceRegion(path: "File.swift", startLine: $0, endLine: $0)] } ?? []
+        #expect(node.regions == regions, "\(annotation)")
+    }
 }

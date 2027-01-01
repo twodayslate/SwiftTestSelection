@@ -38,11 +38,15 @@ public struct XcodeBuildArtifact: Codable, Sendable {
     public var headOnlyBuildEvidence: HeadOnlyBuildEvidence? = nil
     public var helperBindingBuild: HelperBindingBuildEvidence? = nil
     public var helperBindingInputs: String? = nil
+    var macroLauncherFiles: [String: String]? = nil
+    var compilerPluginFiles: [String: String]? = nil
     public var helperFormattingBuild: HelperFormattingBuildEvidence? = nil
 
     mutating func captureBindingInputs(log: String, source: URL, sourceInputs: [String: String]? = nil,
-                                       captured: CapturedSIL?, inspectClangImports: ((String, [String], [[String: Any]], CASImportMap?) -> [String: String])? = nil) throws {
+                                       captured: CapturedSIL?, inspectClangImports: HelperBindingBuildEvidence.ClangInspection? = nil) throws {
         requiredCASMaps = captured?.requiredCASMaps
+        macroLauncherFiles = captured?.macroLauncherFiles.isEmpty == false ? captured?.macroLauncherFiles : nil
+        compilerPluginFiles = captured?.pluginBinaries.isEmpty == false ? captured?.pluginBinaries : nil
         linkedPlatformInputs = captured?.linkedInputs.filter { $0.value.failure == nil && $0.value.resolutions?.isEmpty == false }
         if let captured, !captured.missingCASModules.isEmpty {
             missingCASModules = captured.missingCASModules.sorted()
@@ -139,7 +143,7 @@ extension XcodeAnalysis {
         identity["discoveryContext"] = inputs.discoveryCache?.context
         let captured = try inputs.silCapture.map { try CapturedSIL.load(at: $0, root: root, inputs: inputs,
             logDigest: logDigest, settingsDigest: settingsDigest, products: fingerprints, toolchain: toolchain,
-            expectedXcodebuildArguments: options.additionalXcodebuildArguments) }
+            expectedXcodebuildArguments: options.additionalXcodebuildArguments, verificationWorkers: options.extractionWorkers) }
         identity["capture"] = try inputs.silCapture.map { try ArtifactFiles.digest($0.appendingPathComponent("build.json")) } ?? "replay"
         let cached = try cache?.load(identity)
         var graph: XcodeTestGraph
@@ -233,12 +237,34 @@ extension XcodeAnalysis {
         return result.status
     }
 
+    /// Validate a graph on disk and its live inputs in one execution pass.
+    /// Unlike an independent executionGraph load followed by a later verify,
+    /// this call has no intervening opportunity to reuse stale CAS evidence.
+    public func verifyBuild(_ report: ImpactReport, graphAt path: URL, productsDirectory: URL? = nil) throws -> URL {
+        guard RetainedXcodeBuild.hasMarker(for: path) else {
+            return try verifyBuild(report, using: Self.executionGraph(at: path), productsDirectory: productsDirectory)
+        }
+        let bytes = try RetainedXcodeBuild.sealedData(from: path)
+        let pending = try GraphArchive.PendingDependencies(bytes)
+        let graph = try pending?.metadata ?? GraphArchive.decode(bytes)
+        return try verifyBuild(report, using: graph, productsDirectory: productsDirectory, restoringInventory: true,
+            pending: pending)
+    }
+
     /// Validate a saved selection before handing its xctestrun to a custom runner.
     /// This performs no build or test execution. Empty selections remain empty.
     public func verifyBuild(_ report: ImpactReport, using graph: XcodeTestGraph, productsDirectory: URL? = nil) throws -> URL {
-        try validateMappings(in: graph, revision: graph.buildArtifact?.revision ?? report.headRevision ?? "HEAD")
+        try verifyBuild(report, using: graph, productsDirectory: productsDirectory, restoringInventory: false)
+    }
+
+    private func verifyBuild(_ report: ImpactReport, using graph: XcodeTestGraph, productsDirectory: URL?,
+                             restoringInventory: Bool, pending: GraphArchive.PendingDependencies? = nil) throws -> URL {
+        if !restoringInventory {
+            try validateMappings(in: graph, revision: graph.buildArtifact?.revision ?? report.headRevision ?? "HEAD")
+        }
         let root = try GitChanges.repositoryRoot(at: options.path.deletingLastPathComponent())
-        let artifact = try validateArtifactGraph(graph, root: root)
+        let artifact = try pending.map { try validateArtifactMetadata($0.metadata, root: root) }
+            ?? validateArtifactGraph(graph, root: root)
         guard report.headRevision == artifact.revision, report.buildArtifactID == artifact.id,
               Set(report.selectedTests).isSubset(of: Set(graph.tests)) else {
             throw ImpactError("Selection report does not match the captured head graph.")
@@ -250,7 +276,17 @@ extension XcodeAnalysis {
         guard try artifact.toolchain == ArtifactFiles.toolchain(at: root) else {
             throw ImpactError("Execution toolchain differs from the captured build.")
         }
-        try artifact.verifyCAS()
+        if restoringInventory {
+            var restored = graph
+            if let pending {
+                restored = try pending.finish { try $0.verifyAndRestoreCASRuntimeInventory() }
+            } else {
+                try restored.verifyAndRestoreCASRuntimeInventory()
+            }
+            try validateMappings(in: restored, revision: artifact.revision)
+        } else {
+            try artifact.verifyCAS()
+        }
         if let expected = artifact.simulatorRuntimes,
            try expected != ArtifactFiles.runtimeFingerprint(options: options, at: root) {
             throw ImpactError("Simulator runtimes differ from the captured build; build and select again.")
@@ -269,7 +305,14 @@ extension XcodeAnalysis {
     }
 
     func validateArtifactGraph(_ graph: XcodeTestGraph, root: URL) throws -> XcodeBuildArtifact {
-        guard graph.hasSupportedMappingSchema, graph.analysisKind == "xcode-sil-and-ui-mappings", graph.dependencies != nil,
+        guard graph.dependencies != nil else {
+            throw ImpactError("Graph lacks supported build-artifact provenance. Capture it with the existing-build graph options.")
+        }
+        return try validateArtifactMetadata(graph, root: root)
+    }
+
+    private func validateArtifactMetadata(_ graph: XcodeTestGraph, root: URL) throws -> XcodeBuildArtifact {
+        guard graph.hasSupportedMappingSchema, graph.analysisKind == "xcode-sil-and-ui-mappings",
               !graph.tests.isEmpty, let artifact = graph.buildArtifact, artifact.schemaVersion == 1,
               !artifact.id.isEmpty, !artifact.toolchain.isEmpty, artifact.context["sdkAndArchitecture"]?.isEmpty == false,
               !artifact.products.isEmpty, artifact.products[artifact.xctestrun] != nil,
@@ -305,7 +348,7 @@ enum ArtifactFiles {
             hash.update(data: data)
             return true
         }) {}
-        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+        return XcodeGraphCache.hex(hash.finalize())
         #else
         throw ImpactError("Xcode artifact capture requires macOS with CryptoKit.")
         #endif

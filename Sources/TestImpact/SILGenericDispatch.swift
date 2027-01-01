@@ -47,8 +47,6 @@ enum SILGenericDispatch {
     }
 
     private static let reference = try! NSRegularExpression(pattern: #"^(%\w+) = function_ref @([^\s:]+) : "#)
-    private static let values = try! NSRegularExpression(pattern: #"%\w+"#)
-    private static let symbols = try! NSRegularExpression(pattern: #"@([^\s:]+)"#)
     private static let apply = try! NSRegularExpression(pattern: #"^(?:apply|try_apply|begin_apply)(?: \[[^\]]*\])* (%\w+)<"#)
     private static let witness = try! NSRegularExpression(pattern: #"witness_method \$([\w.]+), #([^\s:]+)"#)
     private static let method = try! NSRegularExpression(pattern: #"\b\w+_method\b.*#([^\s:]+)"#)
@@ -94,9 +92,8 @@ enum SILGenericDispatch {
             }
         }
 
-        mutating func consume(_ raw: String) {
-            let line = raw.components(separatedBy: ", loc ")[0].components(separatedBy: ", scope ")[0]
-                .components(separatedBy: " // ")[0]
+        mutating func consume(_ raw: String, prefix: String? = nil) {
+            let line = prefix ?? raw.silInstructionPrefix()
             if let layout, line.hasPrefix("bb0(") {
                 guard entry == nil else { complete = false; return }
                 entry = layout.entryOperands(line)
@@ -106,7 +103,7 @@ enum SILGenericDispatch {
                 return
             }
             if line.hasPrefix("//") || line.hasPrefix("[") || line.hasPrefix("debug_value") { return }
-            if let fields = Pattern.groups(reference, in: line) {
+            if line.containsASCII(" = function_ref "), let fields = Pattern.groups(reference, in: line) {
                 var ref = Reference(symbol: fields[1])
                 if let layout, layout.binder == nil, let entry, let method = MethodLayout(declaration: line),
                    let operands = method.forwardedOperands(from: layout, entry: entry, receiver: pendingReceiver),
@@ -122,16 +119,16 @@ enum SILGenericDispatch {
                 pendingReceiver = receiver.adapted(by: line, type: layout.receiver, entry: entry)
             }
             if line.hasPrefix("bb") { return }
-            if let fields = Pattern.groups(resultCall, in: line), let callee = references[fields[1]]?.symbol {
+            if line.containsASCII(" = apply "), let fields = Pattern.groups(resultCall, in: line), let callee = references[fields[1]]?.symbol {
                 origins[fields[0]] = callee
-            } else if let fields = Pattern.groups(store, in: line) {
+            } else if line.hasPrefix("store "), let fields = Pattern.groups(store, in: line) {
                 origins[fields[1]] = origins[fields[0]]
-            } else if let fields = Pattern.groups(load, in: line) {
+            } else if line.containsASCII(" = load"), let fields = Pattern.groups(load, in: line) {
                 origins[fields[0]] = origins[fields[1]]
             }
-            let rhs = line.range(of: " = ").map { String(line[$0.upperBound...]) } ?? line
+            let rhs = line.silRightHandSide()
             var applied: String?
-            if let match = apply.firstMatch(in: rhs, range: NSRange(rhs.startIndex..., in: rhs)) {
+            if !references.isEmpty, rhs.utf8.contains(UInt8(ascii: "<")), let match = apply.firstMatch(in: rhs, range: NSRange(rhs.startIndex..., in: rhs)) {
                 let value = (rhs as NSString).substring(with: match.range(at: 1))
                 let tail = (rhs as NSString).substring(from: match.range.location + match.range.length)
                 // Compound substitutions, existentials and associated types
@@ -156,19 +153,19 @@ enum SILGenericDispatch {
                     }
                 }
             }
-            var consumedCallee = false
-            for match in values.matches(in: rhs, range: NSRange(rhs.startIndex..., in: rhs)) {
-                let value = (rhs as NSString).substring(with: match.range)
-                if value == applied && !consumedCallee { consumedCallee = true }
-                else { references[value]?.opaque = true }
+            if !references.isEmpty {
+                var consumedCallee = false
+                SILToken.value.forEach(in: rhs) { value in
+                    if value == applied && !consumedCallee { consumedCallee = true }
+                    else { references[value]?.opaque = true }
+                }
             }
-            for match in symbols.matches(in: rhs, range: NSRange(rhs.startIndex..., in: rhs)) {
-                opaqueSymbols.insert((rhs as NSString).substring(with: match.range(at: 1)))
-            }
+            SILToken.symbol.forEach(in: rhs) { opaqueSymbols.insert($0) }
             if rhs.hasPrefix("witness_method ") {
                 guard let fields = Pattern.groups(witness, in: line) else { complete = false; return }
                 witnesses[fields[1].components(separatedBy: "!")[0], default: []].insert(fields[0])
-            } else if let fields = Pattern.groups(method, in: line) {
+            } else if line.utf8.contains(UInt8(ascii: "#")), line.containsASCII("_method"),
+                      let fields = Pattern.groups(method, in: line) {
                 opaqueMethods.insert(fields[0].components(separatedBy: "!")[0])
             }
         }
@@ -569,6 +566,8 @@ enum SILGenericDispatch {
                 }
                 if complete && !targets.isEmpty {
                     node.dependencies.remove(callee); node.dependencies.formUnion(targets)
+                    node.independentDependencies?.formUnion(targets)
+                    node.branchReferences = nil
                 }
             }
             graph.functions[item.id] = node

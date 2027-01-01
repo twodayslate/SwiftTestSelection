@@ -79,6 +79,60 @@ func recoveredRoleRejectsIncompleteOrContradictoryEvidence(scenario: String) thr
     } else { #expect(throws: (any Error).self) { try evidence.role(module: "Core", list: f.list) } }
 }
 
+// Xcode's JSON project reader can assign the same build-file GUIDs to
+// different package references on each settings query in one DerivedData.
+@Test(arguments: ["permutation", "settings", "product", "reference", "order", "newID", "duplicateID",
+                  "reusedID", "flags", "phase", "thirdConflict", "duplicateSnapshot"])
+func packageFrameworkPIFSnapshotsRequireEquivalentEvidence(scenario: String) throws {
+    let f = try EvidenceFixture()
+    let ids = ["a", "b", "c", "d"].map { String(repeating: $0, count: 64) }
+    func phase(_ order: [Int]) -> [String: Any] {
+        let files = order.enumerated().map { index, id in
+            ["targetReference": "PACKAGE-PRODUCT:Pkg.Library\(index)", "guid": ids[id]]
+        }
+        return ["guid": "frameworks", "type": "com.apple.buildphase.frameworks", "buildFiles": files]
+    }
+    func add(_ snapshot: [String: Any], named name: String) throws {
+        let url = f.metadata.deletingLastPathComponent().appendingPathComponent("TARGET@v11_hash=\(name)-json")
+        try JSONSerialization.data(withJSONObject: snapshot).write(to: url)
+    }
+    f.record["buildPhases"] = [phase([0, 1, 2])]
+    if scenario == "reusedID" { f.record["otherReference"] = ids[0] }
+    try f.save()
+    let original = try f.boundary()
+    var snapshot = f.record
+    var frameworks = phase([1, 2, 0])
+    var files = try #require(frameworks["buildFiles"] as? [[String: String]])
+    switch scenario {
+    case "settings": snapshot["buildConfigurations"] = [["buildSettings": ["OTHER_SWIFT_FLAGS": "-DNEW"]]]
+    case "product": snapshot["productTypeIdentifier"] = "com.apple.product-type.app-extension"
+    case "reference": files[1]["targetReference"] = "PACKAGE-PRODUCT:Other.Library"
+    case "order": files.swapAt(0, 1)
+    case "newID": files[1]["guid"] = ids[3]
+    case "duplicateID": files[1]["guid"] = ids[1]
+    case "flags": files[0]["settings"] = "optional"
+    case "phase": frameworks["type"] = "com.apple.buildphase.sources"
+    default: break
+    }
+    frameworks["buildFiles"] = files
+    snapshot["buildPhases"] = [frameworks]
+    try add(snapshot, named: "second")
+    if scenario != "duplicateSnapshot" { snapshot["buildPhases"] = [phase([2, 0, 1])] }
+    if scenario == "thirdConflict" { snapshot["buildRules"] = ["different"] }
+    try add(snapshot, named: "third")
+    let evidence = try f.evidence()
+    if scenario == "permutation" {
+        #expect(try evidence.role(module: "Core", list: f.list).targetName == "Core")
+        #expect(try f.boundary() == original)
+        try evidence.validate(log: f.log)
+        try add(f.record, named: "second")
+        #expect(throws: (any Error).self) { try evidence.validate(log: f.log) }
+    } else {
+        #expect(throws: (any Error).self) { try evidence.role(module: "Core", list: f.list) }
+        #expect(throws: (any Error).self) { try f.boundary() }
+    }
+}
+
 @Test func generatedBoundaryIsStableAcrossBuildDirectoriesAndSwiftOnlyEdits() throws {
     let a = try EvidenceFixture(), b = try EvidenceFixture()
     #expect(try a.boundary() == b.boundary())

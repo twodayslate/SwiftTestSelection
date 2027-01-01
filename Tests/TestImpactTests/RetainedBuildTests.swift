@@ -116,12 +116,16 @@ func retainedCapturePublicationRequiresOriginalProductSnapshot(change: String) t
     default: break
     }
     var graph = XcodeTestGraph(targets: [], tests: [])
+    var events: [XcodeAnalysisEvent] = []
     func publish() throws -> URL {
         try RetainedXcodeBuild.publish(graph: &graph, revision: "head", context: ["testPlan": "All"], toolchain: "swift",
-            workspace: bundle, settings: settings, inputIdentity: [:], capture: capture)
+            workspace: bundle, settings: settings, inputIdentity: [:], capture: capture, measurement: { events.append($0) })
     }
     if change == "unchanged" || change == "partialCAS" {
         let file = try publish()
+        #expect(events.map(\.phase) == ["retainedProducts", "retainedFormatting", "retainedBindings",
+            "retainedMacros", "retainedRuntime", "retainedArchive"])
+        #expect(events.allSatisfy { $0.parentPhase == "retainBuild" && $0.revision == "head" && $0.seconds >= 0 })
         let restored = try RetainedXcodeBuild.load(from: file)
         let artifact = try #require(restored.buildArtifact)
         #expect(artifact.products == capture.buildSeal?.products)
@@ -138,4 +142,57 @@ func retainedCapturePublicationRequiresOriginalProductSnapshot(change: String) t
         #expect(!FileManager.default.fileExists(atPath: bundle.appendingPathComponent("complete.json").path))
         #expect(!FileManager.default.fileExists(atPath: bundle.appendingPathComponent("head-graph.json").path))
     }
+}
+
+@Test func concurrentVerificationRequiresFullDependenciesAndLiveEvidence() throws {
+    var original = XcodeTestGraph(targets: [], tests: ["T/S/test()"])
+    original.dependencies = DependencyGraph(functions: ["entry": FunctionNode(id: "entry", module: "T", name: "entry")])
+    let bytes = try GraphArchive.encode(original)
+    let pending = try #require(try GraphArchive.PendingDependencies(bytes))
+    let complete = try pending.finish { $0.diagnostics = ["live check ran"] }
+    #expect(complete.dependencies?.functions == original.dependencies?.functions)
+    #expect(complete.diagnostics == ["live check ran"])
+    #expect(throws: ImpactError.self) { try pending.finish { _ in throw ImpactError("stale CAS") } }
+    #expect(try GraphArchive.PendingDependencies(JSONEncoder().encode(original)) == nil)
+
+    // Keep both the metadata and checksum valid. The independently parsed
+    // dependency body is still mandatory, even if all live checks succeed.
+    let magic = Data("STIGRAPH1\n".utf8)
+    var envelope = try #require(try PropertyListSerialization.propertyList(from: bytes.dropFirst(magic.count + 64), format: nil) as? [String: Any])
+    var body = try #require(envelope["graph"] as? [String: Any])
+    body["nodes"] = Data([0])
+    envelope["graph"] = body
+    let payload = try PropertyListSerialization.data(fromPropertyList: envelope, format: .binary, options: 0)
+    let damaged = try #require(try GraphArchive.PendingDependencies(magic + Data(XcodeGraphCache.digest(payload).utf8) + payload))
+    #expect(throws: ImpactError.self) { try damaged.finish { _ in } }
+}
+
+@Test(arguments: ["source", "product", "fragment"], [1, 4])
+func retainedCaptureRehashesAllInputsAtEveryBarrier(change: String, workers: Int) throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let fm = FileManager.default
+    defer { try? fm.removeItem(at: root) }
+    var inputs: [String: String] = [:]
+    for name in ["source", "product", "fragment"] {
+        let directory = root.appendingPathComponent(name)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        for i in 0..<8 {
+            let file = directory.appendingPathComponent("value-\(i)")
+            try Data("original".utf8).write(to: file)
+            if name == "fragment" { inputs[file.path] = try ArtifactFiles.digest(file) }
+        }
+    }
+    let source = root.appendingPathComponent("source"), products = root.appendingPathComponent("product")
+    var captured = CapturedSIL(modules: [:], fingerprints: inputs, verificationWorkers: workers, diagnostics: [])
+    captured.exportedSources = (source, try ArtifactFiles.manifest(at: source))
+    captured.buildSeal = (products, try ArtifactFiles.manifest(at: products), "log", "settings")
+    try captured.validateFiles()
+    let changed = root.appendingPathComponent(change).appendingPathComponent("value-7")
+    let attributes = try fm.attributesOfItem(atPath: changed.path)
+    let date = try #require(attributes[.modificationDate] as? Date)
+    try Data("modified".utf8).write(to: changed)
+    try fm.setAttributes([.modificationDate: date], ofItemAtPath: changed.path)
+    #expect(throws: ImpactError.self) { try captured.validateFiles() }
+    try Data("original".utf8).write(to: changed)
+    try captured.validateFiles()
 }

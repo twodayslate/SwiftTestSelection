@@ -8,13 +8,35 @@ import Foundation
 struct XcodeBuildTimeCapture {
     let helper: URL
     let identity: String
+    let bootstrapIdentity: String
 
-    init(helper: URL) throws {
+    init(helper: URL, environment: [String: String] = ProcessInfo.processInfo.environment) throws {
         self.helper = helper.standardizedFileURL.resolvingSymlinksInPath()
         let scripts = [self.helper, self.helper.deletingLastPathComponent().appendingPathComponent("Experimental/prepare_sil_capture.py"),
             self.helper.deletingLastPathComponent().appendingPathComponent("Experimental/capture_swiftc.py"),
-            self.helper.deletingLastPathComponent().appendingPathComponent("Experimental/capture_inputs.py")]
+            self.helper.deletingLastPathComponent().appendingPathComponent("Experimental/capture_inputs.py"),
+            self.helper.deletingLastPathComponent().appendingPathComponent("Experimental/macro_launcher.py")]
         identity = try XcodeGraphCache.key(Dictionary(uniqueKeysWithValues: scripts.map { ($0.lastPathComponent, try ArtifactFiles.digest($0)) }))
+        let requested = environment["IMPACT_CAPTURE_MACRO_TEXT_ENCODING"]
+        let encoding = requested == "inherit" ? environment["__CF_USER_TEXT_ENCODING"] : requested
+        if requested != nil {
+            guard let encoding,
+                  encoding.range(of: #"^0x[0-9a-fA-F]+:0x[0-9a-fA-F]+:0x[0-9a-fA-F]+$"#, options: .regularExpression) == (encoding.startIndex..<encoding.endIndex),
+                  let uid = encoding.split(separator: ":").first,
+                  UInt64(uid.dropFirst(2), radix: 16) == UInt64(getuid()) else {
+                throw ImpactError("Macro text encoding must be an explicit hex triple for the current UID")
+            }
+        }
+        let activity = environment["IMPACT_CAPTURE_MACRO_ACTIVITY_MODE"]
+        for policy in [activity] where policy != nil {
+            guard policy == "disable", encoding != nil else {
+                throw ImpactError("Macro activity mode requires disable and an explicit encoding bootstrap")
+            }
+        }
+        // A cache hit must not substitute a different plugin environment or
+        // bypass malformed policy validation. Helper bytes remain a separate
+        // identity because Python independently authenticates those bytes.
+        bootstrapIdentity = try XcodeGraphCache.key(["encoding": encoding ?? "none", "activity": activity ?? "none"])
     }
 
     struct Result {
@@ -35,7 +57,7 @@ struct XcodeBuildTimeCapture {
         let helperLog = diagnostics.appendingPathComponent("capture.log")
         let manifest = diagnostics.appendingPathComponent("source-export.json")
         do {
-            let sourceFiles = try ArtifactFiles.manifest(at: source)
+            let sourceFiles = try ArtifactFiles.manifest(at: source, workers: options.extractionWorkers)
             let export: [String: Any] = ["root": source.path, "revision": revision, "files": sourceFiles]
             try JSONSerialization.data(withJSONObject: export, options: [.sortedKeys]).write(to: manifest, options: .atomic)
             let digest = try ArtifactFiles.digest(manifest)
@@ -48,6 +70,9 @@ struct XcodeBuildTimeCapture {
             try XcodebuildArguments.validate(options.additionalXcodebuildArguments)
             arguments += options.additionalXcodebuildArguments.map { "--xcodebuild-arg=" + $0 }
             progress("Capturing supplementary SIL during build-for-testing; diagnostics: \(diagnostics.path)")
+            let summaries = options.extractionWorkers > 1 ? BuildSILSummaries(source: source) : nil
+            summaries?.start(session: session)
+            defer { summaries?.finish() }
             let run = try CommandRunner.run("python3", arguments, at: source, allowFailure: true, combinedLog: helperLog)
             // Preserve the usual retained log paths on both success and failure.
             for (original, destination) in [("build.log", "build.log"), ("settings.json", "build-settings.json")] {
@@ -57,8 +82,11 @@ struct XcodeBuildTimeCapture {
                 }
             }
             guard run.status == 0 else { throw ImpactError("Build-time SIL capture failed (exit \(run.status)):\n\(run.text.suffix(8000))") }
-            guard try sourceFiles == ArtifactFiles.manifest(at: source), try digest == ArtifactFiles.digest(manifest),
-                  try identity == Self(helper: helper).identity else { throw ImpactError("Source export or capture helper changed during build") }
+            let freshHelper = try Self(helper: helper)
+            guard try sourceFiles == ArtifactFiles.manifest(at: source, workers: options.extractionWorkers), try digest == ArtifactFiles.digest(manifest),
+                  identity == freshHelper.identity, bootstrapIdentity == freshHelper.bootstrapIdentity else {
+                throw ImpactError("Source export, capture helper or macro bootstrap changed during build")
+            }
             let logFile = session.appendingPathComponent("build.log"), settingsFile = session.appendingPathComponent("settings.json")
             let products = derived.appendingPathComponent("Build/Products")
             let runs = try FileManager.default.contentsOfDirectory(at: products, includingPropertiesForKeys: nil).filter { $0.pathExtension == "xctestrun" }
@@ -73,9 +101,10 @@ struct XcodeBuildTimeCapture {
             let inputs = XcodeBuildInputs(derivedData: derived, buildLog: logFile, buildSettings: settingsFile, xctestrun: runs[0], revision: revision)
             var captured = try CapturedSIL.load(at: session, root: source, inputs: inputs,
                 logDigest: ArtifactFiles.digest(logFile), settingsDigest: ArtifactFiles.digest(settingsFile),
-                products: ArtifactFiles.manifest(at: products), toolchain: ArtifactFiles.toolchain(at: source),
+                products: ArtifactFiles.manifest(at: products, workers: options.extractionWorkers), toolchain: ArtifactFiles.toolchain(at: source),
                 exportedRevision: revision, sourceExportDigest: digest, expectedContext: context, expectedHelper: identity,
-                expectedXcodebuildArguments: options.additionalXcodebuildArguments)
+                expectedXcodebuildArguments: options.additionalXcodebuildArguments, verificationWorkers: options.extractionWorkers)
+            captured.summaries = summaries
             captured.exportedSources = (source, sourceFiles)
             captured.fingerprints[manifest.path] = digest
             let seal = try JSONDecoder().decode(CapturedSIL.Seal.self, from: Data(contentsOf: session.appendingPathComponent("build.json")))

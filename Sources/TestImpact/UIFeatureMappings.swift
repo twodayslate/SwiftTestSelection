@@ -60,15 +60,21 @@ public struct UIFeatureMappings: Codable, Sendable {
         case version, sourceLocationPolicy, runtimeDependencyPolicy, ignoredDocumentation, helperBindingContracts
         case helperFormattingContracts, fixtureStates, testRuntimeBoundaries, fixtures, features
         case swiftTestingDiscoveryRules, swiftTestingScopeRules
+        case launchEnvironmentRules
+        case testFileInputs, literalInputs, testBundleIsolation
         case ownershipEntries = "helperOwnershipRules"
     }
     public var swiftTestingDiscoveryRules: [SwiftTestingDiscoveryRule]? = nil
     public var swiftTestingScopeRules: [SwiftTestingScopeRule]? = nil
+    public var launchEnvironmentRules: [LaunchEnvironmentRule]? = nil
+    public var literalInputs: ReviewedLiteralInputs? = nil
+    public var testFileInputs: [TestFileInput]? = nil
     private var ownershipEntries: [HelperOwnershipRuleEntry]?
     public var helperOwnershipRules: [HelperOwnershipRule]? {
         get { ownershipEntries?.flatMap(\.rules) }
         set { ownershipEntries = newValue?.map(HelperOwnershipRuleEntry.init) }
     }
+    public var testBundleIsolation: [TestBundleIsolation]? = nil
     public var testRuntimeBoundaries: [TestRuntimeBoundary]? = nil
     public var fixtures: [String: [String]]?
     public var features: [Feature]
@@ -83,6 +89,9 @@ public struct UIFeatureMappings: Codable, Sendable {
     public func validate() throws {
         guard (1...3).contains(version) else { throw ImpactError("Unsupported UI mapping version: \(version)") }
         try validateTestingEffects()
+        try validateLaunchEnvironmentRules()
+        try validateTestFileInputs()
+        try literalInputs?.validate(in: self)
         for pattern in ignoredDocumentation ?? [] {
             guard !pattern.hasPrefix("/"), pattern.hasSuffix(".md"),
                   !pattern.split(separator: "/").contains("..") else {
@@ -107,6 +116,16 @@ public struct UIFeatureMappings: Codable, Sendable {
             }
         }
         let names = Set(features.map(\.name))
+        var isolatedTargets = Set<String>()
+        for contract in testBundleIsolation ?? [] {
+            let name = contract.target
+            guard version == 3, runtimeDependencyPolicy == .declared,
+                  !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !name.contains("/"), !name.contains("*"), isolatedTargets.insert(name).inserted,
+                  !contract.rationale.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw ImpactError("Test bundle isolation requires mapping version 3, declared runtime dependencies, a unique target and an isolation rationale")
+            }
+        }
         let boundaries = testRuntimeBoundaries ?? []
         guard Set(boundaries.map(\.target)).count == boundaries.count else {
             throw ImpactError("Test runtime boundary targets must be unique")

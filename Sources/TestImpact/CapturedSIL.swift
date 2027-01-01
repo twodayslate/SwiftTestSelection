@@ -8,6 +8,8 @@ import Foundation
 struct CapturedSIL: Sendable {
     let modules: [String: [URL]]
     var fingerprints: [String: String]
+    // Runtime budget supplied by the caller, never read from an input seal.
+    var verificationWorkers = 1
     let diagnostics: [String]
     /// Exact frontend executable and SDK/target arguments shared by the sealed jobs.
     var moduleInterfaceCommands: [String: [String]] = [:]
@@ -20,6 +22,8 @@ struct CapturedSIL: Sendable {
     var systemClangInputs: [String: String] = [:]
     var linkedInputs: [String: LinkedAvailabilityInputs] = [:]
     var pluginBinaries: [String: String] = [:]
+    var sdkMacroLibraries: [String: Set<String>] = [:]
+    var macroLauncherFiles: [String: String] = [:]
     // Keep the sealed requirement even when partial coverage forces replay.
     // Such maps cannot establish the complete compiler input inventory.
     var casMaps: [String: CASImportMap] = [:]
@@ -32,6 +36,7 @@ struct CapturedSIL: Sendable {
         guard !casMaps.isEmpty || !replayCASMaps.isEmpty else { return nil }
         return casMaps.merging(replayCASMaps) { _, replay in replay }
     }
+    var summaries: BuildSILSummaries?
     var moduleSources: [String: [String]] = [:]
 
     var buildSeal: (productsDirectory: URL, products: [String: String], logDigest: String, settingsDigest: String)? = nil
@@ -47,7 +52,7 @@ struct CapturedSIL: Sendable {
     }
 
     struct Seal: Decodable {
-        struct Identity: Decodable { var context: String?; var helper: String?; var xcodebuildArguments: [String]? }
+        struct Identity: Decodable { var context: String?; var helper: String?; var xcodebuildArguments: [String]?; var macroTextEncoding: String?; var macroActivityMode: String? }
         var inputIdentity: Identity?
         var schemaVersion: Int
         var root: String
@@ -66,6 +71,7 @@ struct CapturedSIL: Sendable {
         var packageClangInputs: PackageClangSeal?
         var systemClangInputs: [String: String]?
         var linkedInputs: [String: LinkedAvailabilityInputs]?
+        var macroLaunchers: [String: String]?
     }
     struct Job: Decodable {
         var status: String
@@ -98,7 +104,7 @@ struct CapturedSIL: Sendable {
     }
     static func load(at directory: URL, root: URL, inputs: XcodeBuildInputs,
                      logDigest: String, settingsDigest: String, products: [String: String], toolchain: String, exportedRevision: String? = nil, sourceExportDigest: String? = nil, expectedContext: String? = nil, expectedHelper: String? = nil,
-                     expectedXcodebuildArguments: [String]? = nil) throws -> Self {
+                     expectedXcodebuildArguments: [String]? = nil, verificationWorkers: Int = 1) throws -> Self {
         let sealPath = directory.appendingPathComponent("build.json")
         let seal = try JSONDecoder().decode(Seal.self, from: Data(contentsOf: sealPath))
         guard seal.schemaVersion == 1, URL(fileURLWithPath: seal.root).resolvingSymlinksInPath() == root.resolvingSymlinksInPath(),
@@ -158,8 +164,24 @@ struct CapturedSIL: Sendable {
         for (path, digest) in responses { try record(path, digest) }
         var invalid = Set<String>(), diagnostics: [String] = []
         var pluginBinaries: [String: String] = [:]
+        var wrappedPlugins = Set<String>()
+        var launcherFiles: [String: String] = [:]
+        for (path, hash) in seal.macroLaunchers ?? [:] {
+            let receipt = URL(fileURLWithPath: path)
+            guard try ArtifactFiles.digest(receipt) == hash else { throw ImpactError("Captured macro launcher receipt changed") }
+            let launcher = try JSONDecoder().decode(CapturedMacroLauncher.self, from: Data(contentsOf: receipt))
+            let files = try launcher.verifiedFiles(receipt: receipt, session: directory, encoding: seal.inputIdentity?.macroTextEncoding,
+                activity: seal.inputIdentity?.macroActivityMode,
+                products: inputs.derivedData.appendingPathComponent("Build/Products"), productManifest: products)
+            try record(path, hash)
+            launcherFiles[path] = hash
+            for (path, hash) in files { try record(path, hash); launcherFiles[path] = hash }
+            pluginBinaries[launcher.binary] = launcher.binarySHA256
+            wrappedPlugins.insert(launcher.binary)
+        }
         var maps: [String: Set<CASImportMap?>] = [:]
         var printingArguments: [String: [String]] = [:], conflictingArguments = Set<String>()
+        var sdkMacroLibraries: [String: Set<String>] = [:]
         for (relative, digest) in seal.manifests.sorted(by: { $0.key < $1.key }) {
             let path = directory.appendingPathComponent(relative).standardizedFileURL.resolvingSymlinksInPath()
             guard path.path.hasPrefix(directory.resolvingSymlinksInPath().path + "/"), try ArtifactFiles.digest(path) == digest else {
@@ -170,19 +192,44 @@ struct CapturedSIL: Sendable {
             guard let i = job.arguments.firstIndex(of: "-module-name"), i + 1 < job.arguments.count else { throw ImpactError("Captured job has no module") }
             let module = job.arguments[i + 1]
             maps[module, default: []].insert(try CASImportMap(arguments: job.arguments, compiler: job.compiler, derived: inputs.derivedData))
-            if seal.macroInputs != nil {
+            do {
                 let arguments = job.arguments.filter { $0 != "-Xfrontend" }
                 var loaded = Set<String>()
+                var executables = Set<String>()
                 for index in arguments.indices {
                     let parts = arguments[index].split(separator: "=", maxSplits: 1).map(String.init)
-                    guard let flag = parts.first, ["-load-plugin-executable", "-load-plugin-library"].contains(flag) else { continue }
+                    guard let flag = parts.first, ["-load-plugin-executable", "-load-plugin-library", "-load-resolved-plugin"].contains(flag) else { continue }
                     var operand = parts.count == 2 ? parts[1] : index + 1 < arguments.count ? arguments[index + 1] : ""
-                    if flag == "-load-plugin-executable", let separator = operand.lastIndex(of: "#") { operand = String(operand[..<separator]) }
+                    var paths: [String]
+                    var executable: String?
+                    if flag == "-load-resolved-plugin" {
+                        let fields = operand.split(separator: "#", omittingEmptySubsequences: false).map(String.init)
+                        guard fields.count == 3, !fields[0].isEmpty || !fields[1].isEmpty, !fields[2].isEmpty else {
+                            throw ImpactError("Module \(module): malformed resolved macro plugin operand")
+                        }
+                        paths = fields.prefix(2).filter { !$0.isEmpty }
+                        if fields[0].isEmpty { executable = fields[1] }
+                    } else {
+                        if flag == "-load-plugin-executable" {
+                            guard let separator = operand.lastIndex(of: "#"), separator < operand.index(before: operand.endIndex) else {
+                                throw ImpactError("Module \(module): missing executable macro module")
+                            }
+                            operand = String(operand[..<separator]); executable = operand
+                        }
+                        paths = [operand]
+                    }
                     guard !operand.isEmpty, !operand.hasPrefix("-") else { throw ImpactError("Module \(module): missing captured macro plugin operand") }
-                    loaded.insert(canonical(URL(fileURLWithPath: operand, relativeTo: URL(fileURLWithPath: job.directory)).path))
+                    for path in paths {
+                        let binary = canonical(URL(fileURLWithPath: path, relativeTo: URL(fileURLWithPath: job.directory)).path)
+                        loaded.insert(binary)
+                        if path == executable { executables.insert(binary) }
+                    }
                 }
-                guard let binaries = job.pluginBinaries, Set(binaries.keys) == loaded else {
+                guard Set(job.pluginBinaries?.keys.map { $0 } ?? []) == loaded else {
                     throw ImpactError("Module \(module): missing exact loaded macro plugin binary inventory")
+                }
+                if seal.inputIdentity?.macroTextEncoding != nil, !executables.isSubset(of: wrappedPlugins) {
+                    throw ImpactError("Module \(module): missing sealed encoding launcher for an executable macro")
                 }
             }
             for (binary, hash) in job.pluginBinaries ?? [:] {
@@ -207,6 +254,8 @@ struct CapturedSIL: Sendable {
             let sources = Set(job.sourceFiles.map { absolute($0).path })
             guard sources == Set((seal.inventory[module] ?? []).map(canonical)) else { invalid.insert(module); continue }
             for (source, hash) in job.sources { try record(absolute(source).path, hash) }
+            let sdkLibraries = SDKMacroLibraries.authenticated(arguments: job.arguments, compiler: job.compiler, files: job.pluginBinaries ?? [:])
+            sdkMacroLibraries[module] = sdkMacroLibraries[module].map { $0.intersection(sdkLibraries) } ?? sdkLibraries
             if let command = job.moduleInterfaceCommand(), printingArguments[module].map({ $0 == command }) != false {
                 printingArguments[module] = command
             } else {
@@ -263,9 +312,12 @@ struct CapturedSIL: Sendable {
             result.fingerprints[path] = digest
         }
         result.pluginBinaries = pluginBinaries
+        result.sdkMacroLibraries = sdkMacroLibraries.filter { modules[$0.key] != nil }
+        result.macroLauncherFiles = launcherFiles
         result.moduleInterfaceCommands = printingArguments.filter { modules[$0.key] != nil && !conflictingArguments.contains($0.key) }
         result.buildSeal = (inputs.derivedData.appendingPathComponent("Build/Products"), products, logDigest, settingsDigest)
         try result.macroInputs?.validate(root: root, derived: inputs.derivedData)
+        result.verificationWorkers = verificationWorkers
         try result.validateFiles()
         return result
     }
@@ -295,13 +347,15 @@ struct CapturedSIL: Sendable {
             try macroInputs.validate(root: URL(fileURLWithPath: macroInputs.contract).deletingLastPathComponent(),
                 derived: buildSeal.productsDirectory.deletingLastPathComponent().deletingLastPathComponent())
         }
-        if let buildSeal, try ArtifactFiles.manifest(at: buildSeal.productsDirectory) != buildSeal.products {
+        if let buildSeal, try ArtifactFiles.manifest(at: buildSeal.productsDirectory, workers: verificationWorkers) != buildSeal.products {
             throw ImpactError("Test products changed after SIL capture")
         }
-        if let exportedSources, try ArtifactFiles.manifest(at: exportedSources.root) != exportedSources.files {
+        if let exportedSources, try ArtifactFiles.manifest(at: exportedSources.root, workers: verificationWorkers) != exportedSources.files {
             throw ImpactError("Exported sources changed after capture")
         }
-        for (path, digest) in fingerprints {
+        // Each barrier hashes live files again. Only independent reads within
+        // the same barrier overlap, returning no file data to the caller.
+        _ = try BoundedWork.map(Array(fingerprints), workers: verificationWorkers) { path, digest in
             guard try ArtifactFiles.digest(URL(fileURLWithPath: path)) == digest else {
                 throw ImpactError("SIL capture input/output changed: \(path)")
             }
@@ -316,17 +370,27 @@ struct CapturedSIL: Sendable {
         try FunctionFreeSIL.validate(file)
     }
 
-    func parse(module: String, sourceRoot: URL) throws -> SILModule? {
+    func parse(module: String, sourceRoot: URL, workers: Int = 1,
+               cancellation: XcodeExtractionCancellation = .init()) throws -> SILModule? {
         guard let files = modules[module] else { return nil }
-        var result = SILModule(importedSymbols: [], sharedSymbols: [], functions: [:], dispatchTargets: [:])
-        for file in files.sorted(by: { $0.path < $1.path }) {
+        @Sendable func parsePrimary(_ file: URL) throws -> SILModule {
+            try cancellation.check()
             // A changed/missing sealed file is an integrity failure, not a
             // layout fallback. Do not silently replay a tampered capture.
             if let expected = fingerprints[file.path], try ArtifactFiles.digest(file) != expected {
                 throw ImpactError("SIL capture input/output changed: \(file.path)")
             }
+            if let digest = fingerprints[file.path],
+               let fragment = summaries?.take(file, module: module, sourceRoot: sourceRoot, digest: digest) {
+                return fragment
+            }
             let parsed = try SILParser.parse(file: file, module: module, sourceRoot: sourceRoot)
             if parsed.functions.isEmpty { try Self.validateEmptyFragment(file) }
+            return parsed
+        }
+
+        var result = SILModule(importedSymbols: [], sharedSymbols: [], functions: [:], dispatchTargets: [:])
+        func merge(_ parsed: SILModule) {
             result.sharedSymbols!.formUnion(parsed.sharedSymbols ?? [])
             for (id, node) in parsed.functions {
                 if parsed.importedSymbols?.contains(id) == true {
@@ -342,6 +406,40 @@ struct CapturedSIL: Sendable {
             if result.externalWitnesses == nil { result.externalWitnesses = [:] }
             for (key, owners) in parsed.externalWitnesses ?? [:] { result.externalWitnesses![key, default: []].formUnion(owners) }
         }
+
+        // Retain at most one batch of primaries. Use file sizes only for
+        // scheduling. Every fragment is still hashed and parsed independently.
+        // Oversized or unknown-size inputs run alone. Both errors and evidence
+        // merge in the same path order as a single worker.
+        let limit = min(max(1, workers), 8)
+        // Give each worker a few small primaries to pull from while a larger
+        // one is still parsing. The active worker and aggregate byte limits
+        // stay fixed, and BoundedWork reports results in input order.
+        let window = 4 * limit
+        let budget = 48 * 1024 * 1024
+        var batch: [URL] = [], remaining = budget
+        func flush() throws {
+            if batch.count == 1, let file = batch.first {
+                merge(try parsePrimary(file))
+            } else {
+                for parsed in try BoundedWork.map(batch, workers: limit, parsePrimary) { merge(parsed) }
+            }
+            batch.removeAll(keepingCapacity: true)
+            remaining = budget
+        }
+        for file in files.sorted(by: { $0.path < $1.path }) {
+            if limit == 1 {
+                merge(try parsePrimary(file))
+                continue
+            }
+            let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize
+            let cost = size.flatMap { (0...budget).contains($0) ? max($0, 1) : nil } ?? budget
+            if !batch.isEmpty, cost > remaining { try flush() }
+            batch.append(file)
+            remaining -= cost
+            if batch.count == window || remaining == 0 { try flush() }
+        }
+        if !batch.isEmpty { try flush() }
         return result
     }
 }

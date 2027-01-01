@@ -45,8 +45,6 @@ p.add_argument('--keep-work', action='store_true')
 p.add_argument('--testing-runtime', action='store_true', help='Use guarded/deferred scope forwarding, scalar-array arguments and an unrelated entry edit')
 p.add_argument('--baseline-tool', type=Path, help='Compare the saved head graph with this pre-runtime-proof tool')
 a = p.parse_args()
-if a.testing_runtime and not a.baseline_tool:
-    p.error('--testing-runtime requires --baseline-tool for the before/after control')
 tool = a.tool.resolve(strict=True)
 directory = Path(tempfile.mkdtemp(prefix='impact-retained-archive-')).resolve()
 source = directory / 'source'
@@ -143,7 +141,7 @@ struct Other { @Test func two() { #expect(true, "before") } }
     exported = directory / 'legacy.json'
     run([tool, 'graph', '--head-graph', original, '--output', exported])
     baseline = None
-    if a.testing_runtime:
+    if a.testing_runtime and a.baseline_tool:
         baseline = json.loads(run([a.baseline_tool.resolve(strict=True), 'select', *common, *comparison, '--head-graph', original]).stdout)
         assert baseline['selectedTests'] == ['UnitTests/Other/two()', 'UnitTests/Scoped/one(_:)'], baseline['selectedTests']
         assert any(d['code'] == 'head_only_unresolved_test' for d in baseline['diagnostics'])
@@ -204,6 +202,31 @@ struct Other { @Test func two() { #expect(true, "before") } }
                                  '--mappings', mapping, '--selection-scopes', scopes]).stdout)
         (directory / f'{name}-review.json').write_text(json.dumps(review))
         reviews.append(review)
+        if a.testing_runtime:
+            # Test IDs come from this fixture's independent dependency review,
+            # never from the selected report being evaluated.
+            expectation = dict(version=1, baseRevision=base, headRevision=head,
+                buildArtifactID=report['buildArtifactID'], graphDigest=hashlib.sha256(data).hexdigest(),
+                mappingsDigest=hashlib.sha256(mapping.read_bytes()).hexdigest(), changedFiles=[unit],
+                tests=['UnitTests/Other/two()'], scopes=[
+                    dict(scope=dict(name='unit', paths=[unit], excludedTestEntries=[]), tests=['UnitTests/Other/two()']),
+                    dict(scope=dict(name='ui', paths=[], excludedTestEntries=[]), tests=[])],
+                rationale='Only Other.two changes. The scoped lifecycle and its arguments are unchanged; the UI scope is empty.')
+            expectation_path = directory / f'{name}-expectations.json'
+            expectation_path.write_text(json.dumps(expectation))
+            accuracy_command = [tool, 'mapping-review', '--graph', graph, '--repository', source, '--base', base,
+                                '--mappings', mapping, '--selection-scopes', scopes, '--expectations', expectation_path]
+            accuracy = json.loads(run(accuracy_command).stdout)['selectionAccuracy']
+            assert accuracy['passed'] and accuracy['primary']['falsePositives'] == [] and accuracy['primary']['falseNegatives'] == []
+            for wanted, field in [([], 'falsePositives'), (['UnitTests/Other/two()', 'UnitTests/Scoped/one(_:)'], 'falseNegatives')]:
+                expectation_path.write_text(json.dumps(dict(expectation, tests=wanted)))
+                rejected = run(accuracy_command, failure=True)
+                assert rejected.returncode == 2, rejected.stderr
+                failed = json.loads(rejected.stdout)['selectionAccuracy']
+                assert not failed['passed'] and failed['primary'][field], failed
+            expectation_path.write_text(json.dumps(expectation))
+            run([*accuracy_command, '--output', expectation_path], failure=True)
+            assert json.loads(expectation_path.read_text()) == expectation, 'Accuracy output overwrote its evidence'
         results[name] = dict(bytes=len(data), selectionSeconds=selection_seconds, verificationSeconds=verification_seconds,
                              executionSeconds=execution_seconds, selectedTests=replay['selectedTests'], executedTests=executed,
                              scopes=replay['selectionScopes'])

@@ -1,0 +1,81 @@
+{
+  "analyzerExecutable": "64fb2dcd1ab94af6d1a374a2e36c5e4de624b0b6e6c96729b8f58c2f53f665d4",
+  "artifact": "BC46F09E-0C67-4A1D-B4AF-A574E0BEA0C4",
+  "base": "62704e1e8cee3d712fc8a788472fa79cfadfe4e6",
+  "baseBuilds": 0,
+  "captureHelper": "30c0488fefbd35920a2837e3d53d74f6d22f15d13aafcaf817ecf76041ddce54",
+  "capturedModules": [
+    "ImpactDemo",
+    "UnitTests",
+    "CheckoutUITests"
+  ],
+  "compilerReplays": 0,
+  "exactSelectionProven": false,
+  "excluded": [
+    "CheckoutUITests/Journeys/notes()",
+    "CheckoutUITests/Journeys/removed()"
+  ],
+  "featureCandidates": [
+    "CheckoutUITests/Journeys/relaunch()",
+    "CheckoutUITests/Journeys/removeAfterRelaunch()",
+    "CheckoutUITests/Journeys/settings()",
+    "CheckoutUITests/Journeys/unknown()"
+  ],
+  "fixtureTestCount": 7,
+  "graphDigest": "4920c7048c997225eb14c3ec0ad92b2fb0c08053c69bc5e70800c61ca92e8317",
+  "head": "824573906bf6b39a1e18106517953a77749497ea",
+  "headBuilds": 1,
+  "independentFallbacks": [
+    "UnitTests/independent()"
+  ],
+  "launchDecision": {
+    "absentValueTests": [
+      "CheckoutUITests/Journeys/removeAfterRelaunch()",
+      "CheckoutUITests/Journeys/removed()"
+    ],
+    "key": "MODE",
+    "reason": "Literal overrides and explicit removals are compiler-bound; unmodified keys stay unknown.",
+    "status": "validated",
+    "target": "CheckoutUITests",
+    "unprovenTests": {
+      "CheckoutUITests/Journeys/unknown()": "Not every launch has a dominating explicit environment override"
+    },
+    "valuesByTest": {
+      "CheckoutUITests/Journeys/notes()": [
+        "notes"
+      ],
+      "CheckoutUITests/Journeys/relaunch()": [
+        "notes",
+        "settings"
+      ],
+      "CheckoutUITests/Journeys/removeAfterRelaunch()": [
+        "settings"
+      ],
+      "CheckoutUITests/Journeys/removed()": [],
+      "CheckoutUITests/Journeys/settings()": [
+        "settings"
+      ]
+    }
+  },
+  "nativeExecution": {
+    "executed": [
+      "CheckoutUITests/Journeys/relaunch()",
+      "CheckoutUITests/Journeys/removeAfterRelaunch()",
+      "CheckoutUITests/Journeys/settings()",
+      "CheckoutUITests/Journeys/unknown()",
+      "UnitTests/independent()"
+    ],
+    "result": "verified-native.xcresult",
+    "verifiedBeforeAndAfter": true
+  },
+  "retainedProductsVerified": true,
+  "scope": "Finite launch-environment fixture; whole-consumer exactness and CI savings are not established.",
+  "selected": [
+    "CheckoutUITests/Journeys/relaunch()",
+    "CheckoutUITests/Journeys/removeAfterRelaunch()",
+    "CheckoutUITests/Journeys/settings()",
+    "CheckoutUITests/Journeys/unknown()",
+    "UnitTests/independent()"
+  ],
+  "toolSourceRevision": "038fd7cc8ea78d566be5b3f197fa47b0b40de8e3"
+}

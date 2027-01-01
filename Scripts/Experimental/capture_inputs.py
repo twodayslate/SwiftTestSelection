@@ -23,16 +23,24 @@ def plugin_binaries(arguments, directory):
     result = {}
     for index, argument in enumerate(arguments):
         flag, separator, value = argument.partition('=')
-        if flag not in ['-load-plugin-executable', '-load-plugin-library']:
+        if flag not in ['-load-plugin-executable', '-load-plugin-library', '-load-resolved-plugin']:
             continue
         if not separator:
             if index + 1 == len(arguments): raise ValueError('Missing plugin binary: ' + flag)
             value = arguments[index + 1]
-        if flag == '-load-plugin-executable':
+        values = [value]
+        if flag == '-load-resolved-plugin':
+            parts = value.split('#')
+            if len(parts) != 3 or not (parts[0] or parts[1]) or not parts[2]:
+                raise ValueError('Malformed resolved plugin operand: ' + value)
+            values = [part for part in parts[:2] if part]
+        elif flag == '-load-plugin-executable':
             value, separator, module = value.rpartition('#')
             if not separator or not module: raise ValueError('Missing plugin module: ' + argument)
-        path = (pathlib.Path(directory) / value).resolve(strict=True)
-        result[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
+            values = [value]
+        for value in values:
+            path = (pathlib.Path(directory) / value).resolve(strict=True)
+            result[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
     return result
 
 
@@ -236,10 +244,12 @@ def package_clang_snapshot(root, derived):
 
 def platform_link_resolution(value, compiler, words):
     """The one XCTest reexport layout, rooted in this link's toolchain/SDK."""
-    marker = '/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang'
-    if not compiler.endswith(marker) or words.count('-isysroot') != 1:
+    driver = next((name for name in ['clang', 'swiftc'] if compiler.endswith('/Toolchains/XcodeDefault.xctoolchain/usr/bin/' + name)), None)
+    marker = '/Toolchains/XcodeDefault.xctoolchain/usr/bin/' + str(driver)
+    flag = '-sdk' if driver == 'swiftc' else '-isysroot'
+    if driver is None or sum(words.count(name) for name in ['-sdk', '-isysroot']) != 1 or words.count(flag) != 1:
         raise ValueError('Missing selected platform for link input: ' + value)
-    sdk = words[words.index('-isysroot') + 1]
+    sdk = words[words.index(flag) + 1]
     developer = compiler[:-len(marker)]
     match = re.fullmatch(re.escape(developer) + r'/Platforms/([^/]+\.platform)/Developer/SDKs/[^/]+\.sdk', sdk)
     if not match: raise ValueError('Unsupported selected platform: ' + sdk)
@@ -273,14 +283,17 @@ def linked_input_snapshot(log, root):
             directory = shlex.split(lines[i + 1])
             args = shlex.split(lines[i + 2])
             if len(directory) != 2 or directory[0] != 'cd' or not args: continue
-            words, cursor = [], 0
+            words, cursor, response_files = [], 0, []
             while cursor < len(args):
                 word = args[cursor]
                 if word in ['-Xlinker', '-Xclang-linker']:
                     cursor += 1
                     words.append(args[cursor])
                 elif word.startswith('-Wl,'): words.extend(word[4:].split(','))
-                else: words.append(word)
+                else:
+                    if word.startswith('@/') and pathlib.Path(args[0]).name == 'swiftc':
+                        response_files.append(pathlib.Path(word[1:]))
+                    words.append(word)
                 cursor += 1
             if words.count('-map') != 1 or words.count('-o') != 1: continue
             output = pathlib.Path(words[words.index('-o') + 1])
@@ -293,11 +306,32 @@ def linked_input_snapshot(log, root):
             if not args[0].startswith('/'): raise ValueError('Relative link compiler: ' + args[0])
             compiler = pathlib.Path(args[0]).resolve(strict=True)
             files[str(compiler)] = hashlib.sha256(compiler.read_bytes()).hexdigest()
+            for response in response_files:
+                if response.suffix != '.LinkFileList': raise ValueError('Unsupported Swift link response file: ' + str(response))
+                files[str(response)] = hashlib.sha256(response.read_bytes()).hexdigest()
+                operands = shlex.split(response.read_text())
+                if not operands: raise ValueError('Empty Swift link response file: ' + str(response))
+                for operand in operands:
+                    path = pathlib.Path(operand)
+                    if not path.is_absolute() or path.suffix not in ['.o', '.a']:
+                        raise ValueError('Unsupported Swift link response operand: ' + operand)
+                    files[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
             for flag in ['-filelist', '-dependency_info', '-add_ast_path', '-bundle_loader']:
                 for pos, word in enumerate(words):
                     if word == flag:
                         auxiliary = pathlib.Path(words[pos + 1])
                         files[str(auxiliary)] = hashlib.sha256(auxiliary.read_bytes()).hexdigest()
+            # ld embeds section bytes directly. Entitlements/DER inputs are not
+            # ordinary objects and must be sealed even when absent from its map.
+            # Capturing a section is not authorization for its runtime effects;
+            # the native consumer independently validates supported sections.
+            for pos, word in enumerate(words):
+                if word != '-sectcreate': continue
+                if pos + 3 >= len(words): raise ValueError('Incomplete embedded link section')
+                section = pathlib.Path(words[pos + 3])
+                if not section.is_absolute() or '..' in section.parts or section.is_symlink():
+                    raise ValueError('Unverified embedded link section: ' + str(section))
+                files[str(section)] = hashlib.sha256(section.read_bytes()).hexdigest()
             resolutions = {}
             in_objects = False
             for row in contents.splitlines():
